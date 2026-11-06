@@ -10,7 +10,7 @@ Environment="PYTHONUNBUFFERED=1"
 ExecStart=/bin/bash "/home/zwannfrederick/Masaüstü/Sektor/Coding/mamba fix/scripts/run_argus_studio.sh"
 StandardOutput=append:/home/zwannfrederick/.argus_runtime/gateway.log
 StandardError=append:/home/zwannfrederick/.argus_runtime/gateway.log
-Restart=always
+Restart=on-failure
 RestartSec=2
 TimeoutStopSec=10
 

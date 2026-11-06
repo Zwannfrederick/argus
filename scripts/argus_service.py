@@ -417,6 +417,33 @@ def _start_llama_server(args) -> None:
     print(f"   ⚠️  llama-server did not answer within {timeout_s}s.")
 
 
+SYSTEMD_UNITS = ("argus-studio.service", "argus-llm.service", "argus.target")
+
+
+def _systemd_managed() -> bool:
+    """Whether the stack is installed as systemd user units.
+
+    Then start/stop must go through systemctl: killing the PIDs of a unit makes
+    systemd see a dead service and start it again.
+    """
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", "cat", "argus.target"], capture_output=True, timeout=5
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _wait_ready(args, timeout_s: float = 300.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if _llama_server_answering(args.llama_server_port) and get_detailed_status(args.port, args.upstream)["gateway_ok"]:
+            break
+        time.sleep(1.0)
+    print(f"✅ Service State: {get_detailed_status(args.port, args.upstream)['status_text']}")
+    print(f"   ARGUS Studio WebUI: http://127.0.0.1:{args.port}")
+
+
 def cmd_start(args) -> None:
     ensure_runtime_dir()
     apply_config(args)
@@ -424,6 +451,11 @@ def cmd_start(args) -> None:
 
     if info["state"] == "READY":
         print(f"⚠️  ARGUS Studio is already running and READY (Port: {args.port}).")
+        return
+    if _systemd_managed():
+        print("🚀 Starting ARGUS via systemd (argus.target)...")
+        subprocess.run(["systemctl", "--user", "start", "argus.target"], check=False)
+        _wait_ready(args)
         return
 
     backend_ok, _ = check_backend_health(args.upstream)
@@ -460,6 +492,10 @@ def cmd_start(args) -> None:
 
 
 def cmd_stop(args) -> None:
+    if _systemd_managed():
+        subprocess.run(["systemctl", "--user", "stop", *SYSTEMD_UNITS], check=False)
+        print("✅ ARGUS stopped (systemd units down; they stay down until started again).")
+        return
     pid = get_stored_pid(PID_FILE)
     print(f"🛑 Stopping ARGUS Gateway (PID: {pid or 'all'})...")
 
@@ -496,6 +532,11 @@ def cmd_stop(args) -> None:
 
 
 def cmd_restart(args) -> None:
+    if _systemd_managed():
+        apply_config(args)
+        subprocess.run(["systemctl", "--user", "restart", "argus-llm.service", "argus-studio.service"], check=False)
+        _wait_ready(args)
+        return
     cmd_stop(args)
     time.sleep(0.5)
     cmd_start(args)

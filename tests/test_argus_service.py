@@ -118,3 +118,16 @@ def test_get_vram_metrics_skips_nvidia_smi_when_dgpu_is_suspended(tmp_path, monk
 
     assert called is False
     assert metrics["available"] is False
+
+
+def test_stop_goes_through_systemd_when_the_units_are_installed(monkeypatch):
+    """Killing the PIDs of a systemd-managed stack made systemd restart it at once
+    (Restart= saw a dead service, not a user who wanted it off)."""
+    calls = []
+    monkeypatch.setattr(argus_service, "_systemd_managed", lambda: True)
+    monkeypatch.setattr(argus_service.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or argus_service.subprocess.CompletedProcess(cmd, 0))
+    monkeypatch.setattr(argus_service.os, "kill", lambda *a: (_ for _ in ()).throw(AssertionError("must not kill PIDs")))
+
+    argus_service.cmd_stop(_Args())
+
+    assert calls == [["systemctl", "--user", "stop", "argus-studio.service", "argus-llm.service", "argus.target"]]
