@@ -12,7 +12,26 @@
   tokens 13.4 -> 7.5 s, a 7K chat turn 22.2 -> 16.1 s; tokens reprocessed per turn are
   unchanged.
 
+### Fixed
+- **The llama.cpp patches reproduce the build again.** `v08-kv.patch` no longer applied to
+  the pinned revision (its `qwen35moe.cpp` hunk failed) and both it and `argus.patch` carried
+  an older P3 than the fork that was built and measured. Both are regenerated from that
+  fork; applying `host-kv`, `cuda-kv`, `v08-kv` and `p3-coalesce` in order, or `argus.patch`
+  alone, to revision `54315813` now yields its sources byte for byte.
+- `tests/test_native_llama_paged.py::test_cuda_tier_migration_and_attention` did not link
+  since the v0.8 kernels started reporting through K1's stats registry; it now links K1.
+  Native suite: 21 passed.
+
 ### Removed
+- **Approximate attention and the hot-expert cache.** E1 bounded-mass skipping and its
+  Multipole and Top-r bounds (`ARGUS_KV_SKIP_EPS`, `ARGUS_E1`, `ARGUS_MULTIPOLE`,
+  `ARGUS_TOP_R`) and the hot-expert `mlock` cache (`ARGUS_MOE_CACHE`, `ARGUS_HOT_EXPERTS`)
+  are gone. All were off by default; E1 traded accuracy for speed only on the CPU K1 path
+  that the shipped configuration does not use, Top-r was slower and less accurate on
+  QK-Norm models, and the hot-expert cache gained 2 % at 32K and needed a raised
+  `ulimit -l`. Setting any of these variables now stops the process with a message instead
+  of silently running exact. K1 and S1 are exact only; their attention-time counters
+  remain (`argus_k1_stats`).
 - **The HuggingFace research path and the torch extension.** `argus_cache.core`,
   `.backends`, `.models`, `.plugins` (`PagedDynamicKVCache`, `patch_model_with_argus`,
   `AdaptiveCachePolicy`, the quantizer plugins and JL tiers), the `argus_cpp_backend`

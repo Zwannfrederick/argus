@@ -492,157 +492,10 @@ constexpr int max_moe_experts = 512;
 struct MoeLayerState {
     std::vector<ggml_tensor *> tensors;
     int n_experts = 0;
-    int hot_count = 0;
-    std::array<uint32_t, max_moe_experts> freq{};
-    std::array<uint8_t, max_moe_experts> is_hot{};
-    std::array<uint8_t, max_moe_experts> is_locked{};
 };
 
 std::mutex moe_lock;
 std::array<MoeLayerState, max_moe_layers> moe_layers;
-int moe_max_hot_per_layer = 32;
-size_t moe_mlock_budget = 0;
-size_t moe_mlock_used = 0;
-
-std::atomic<uint64_t> stat_moe_routed{0};
-std::atomic<uint64_t> stat_moe_hot_hits{0};
-std::atomic<uint64_t> stat_moe_promotions{0};
-std::atomic<uint64_t> stat_moe_demotions{0};
-std::atomic<uint64_t> stat_moe_advised_tensors{0};
-std::atomic<uint64_t> stat_moe_advised_bytes{0};
-std::atomic<uint64_t> stat_moe_locked_bytes{0};
-
-bool try_lock_expert_slice(void * ptr, size_t len, bool lock) {
-#ifdef __linux__
-    if (!ptr || len == 0) { return false; }
-    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    const uintptr_t raw = reinterpret_cast<uintptr_t>(ptr);
-    // Inward page rounding guarantees disjoint page ranges across adjacent expert slices.
-    const uintptr_t beg = (raw + page_sz - 1) & ~(page_sz - 1);
-    const uintptr_t end = (raw + len) & ~(page_sz - 1);
-    if (end <= beg) { return false; }
-    const size_t aligned_len = end - beg;
-    if (lock) {
-        if (moe_mlock_used + aligned_len > moe_mlock_budget) { return false; }
-        if (mlock(reinterpret_cast<const void *>(beg), aligned_len) == 0) {
-            moe_mlock_used += aligned_len;
-            stat_moe_locked_bytes.store(moe_mlock_used, std::memory_order_relaxed);
-            return true;
-        }
-        return false;
-    }
-    if (munlock(reinterpret_cast<const void *>(beg), aligned_len) == 0 && moe_mlock_used >= aligned_len) {
-        moe_mlock_used -= aligned_len;
-        stat_moe_locked_bytes.store(moe_mlock_used, std::memory_order_relaxed);
-    }
-    return true;
-#else
-    (void) ptr; (void) len; (void) lock;
-    return false;
-#endif
-}
-
-void promote_expert(MoeLayerState & st, int e) {
-    bool locked_any = false;
-    if (moe_mlock_used < moe_mlock_budget) {
-        for (ggml_tensor * t : st.tensors) {
-            if (!t || !t->data || e >= t->ne[2]) { continue; }
-            char * slice = static_cast<char *>(t->data) + static_cast<size_t>(e) * t->nb[2];
-            const size_t slice_bytes = t->nb[2];
-            if (try_lock_expert_slice(slice, slice_bytes, true)) { locked_any = true; }
-        }
-    }
-    st.is_hot[e] = 1;
-    st.is_locked[e] = locked_any ? 1 : 0;
-    ++st.hot_count;
-    stat_moe_promotions.fetch_add(1, std::memory_order_relaxed);
-}
-
-void demote_expert(MoeLayerState & st, int e) {
-    if (st.is_locked[e]) {
-        for (ggml_tensor * t : st.tensors) {
-            if (!t || !t->data || e >= t->ne[2]) { continue; }
-            char * slice = static_cast<char *>(t->data) + static_cast<size_t>(e) * t->nb[2];
-            const size_t slice_bytes = t->nb[2];
-            (void) try_lock_expert_slice(slice, slice_bytes, false);
-        }
-    }
-    st.is_hot[e] = 0;
-    st.is_locked[e] = 0;
-    --st.hot_count;
-    stat_moe_demotions.fetch_add(1, std::memory_order_relaxed);
-}
-
-void unlock_all_moe_slices_locked() {
-    for (auto & st : moe_layers) {
-        for (int e = 0; e < st.n_experts && e < max_moe_experts; ++e) {
-            if (st.is_hot[e]) { demote_expert(st, e); }
-        }
-        st.freq.fill(0);
-        st.is_hot.fill(0);
-        st.is_locked.fill(0);
-        st.hot_count = 0;
-    }
-    moe_mlock_used = 0;
-    stat_moe_locked_bytes.store(0, std::memory_order_relaxed);
-    stat_moe_demotions.store(0, std::memory_order_relaxed);
-}
-
-void moe_routing_custom_op(ggml_tensor * dst, const ggml_tensor * a, const ggml_tensor * b,
-                           int ith, int nth, void * userdata) {
-    (void) dst; (void) a; (void) nth;
-    if (ith != 0 || !b || !b->data || b->type != GGML_TYPE_I32) { return; }
-    const int il = static_cast<int>(reinterpret_cast<intptr_t>(userdata));
-    if (il < 0 || il >= max_moe_layers) { return; }
-    std::lock_guard<std::mutex> guard(moe_lock);
-    MoeLayerState & st = moe_layers[il];
-    if (st.n_experts <= 0) { return; }
-
-    // Memory Pressure Controller: periodically release mlock slices if host RAM pressure rises.
-    static uint32_t pressure_tick = 0;
-    if ((++pressure_tick & 63u) == 0 && moe_mlock_used > 0) {
-        const ArgusHardwareProfile hw = argus_probe_hardware();
-        if (hw.ram_pressure >= ARGUS_PRESSURE_ELEVATED) {
-            unlock_all_moe_slices_locked();
-            moe_mlock_budget = 0;
-        }
-    }
-
-    const int64_t n_used = b->ne[0], n_tok = b->ne[1];
-    uint64_t routed = 0, hits = 0;
-    for (int64_t tok = 0; tok < n_tok; ++tok) {
-        const char * row = static_cast<const char *>(b->data) + tok * b->nb[1];
-        for (int64_t k = 0; k < n_used; ++k) {
-            const int32_t e = *reinterpret_cast<const int32_t *>(row + k * b->nb[0]);
-            if (e < 0 || e >= st.n_experts || e >= max_moe_experts) { continue; }
-            ++routed;
-            const uint32_t f = ++st.freq[e];
-            if (st.is_hot[e]) {
-                ++hits;
-                continue;
-            }
-            if (moe_max_hot_per_layer <= 0 || f < 2) { continue; }
-            if (st.hot_count < moe_max_hot_per_layer) {
-                promote_expert(st, e);
-            } else {
-                int victim = -1;
-                uint32_t min_f = f;
-                for (int cand = 0; cand < st.n_experts; ++cand) {
-                    if (st.is_hot[cand] && st.freq[cand] < min_f) {
-                        min_f = st.freq[cand];
-                        victim = cand;
-                    }
-                }
-                if (victim >= 0 && f >= min_f + 3) {
-                    demote_expert(st, victim);
-                    promote_expert(st, e);
-                }
-            }
-        }
-    }
-    if (routed) { stat_moe_routed.fetch_add(routed, std::memory_order_relaxed); }
-    if (hits)   { stat_moe_hot_hits.fetch_add(hits, std::memory_order_relaxed); }
-}
 std::atomic<int> active_decodes{0};
 
 void warm_layer_active_pages(int il) {
@@ -824,7 +677,6 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
     bool start_watchdog = false;
     {
         std::lock_guard<std::mutex> guard(moe_lock);
-        unlock_all_moe_slices_locked();
         const int layers = std::min(n_layer, max_moe_layers);
         moe_total_layers = layers;
         moe_pinned_layers.store(-1, std::memory_order_relaxed);
@@ -850,8 +702,6 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
                 }
             }
             moe_was_random_advised = false;
-            stat_moe_advised_tensors.store(count, std::memory_order_relaxed);
-            stat_moe_advised_bytes.store(total_bytes, std::memory_order_relaxed);
             if (count > 0) {
                 std::fprintf(stderr, "ARGUS Hetero Mem: %zu host expert tensors resident in active RAM (%.1f MiB, buffer=%s, zero SSD faults)\n",
                              count, total_bytes / 1048576.0, ggml_backend_buffer_name(sample_buf));
@@ -859,7 +709,7 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
             return;
         }
         if (sample_host_ptr && moe_is_file_mapped) { reclaim_non_host_gguf_pages(model_tensors, layers, sample_host_ptr); }
-        if (!cfg.madv_random && !cfg.moe_cache_enabled) {
+        if (!cfg.madv_random) {
             const bool use_seq = (cfg.mmap_policy == 2);
             size_t count = 0, total_bytes = 0;
             for (int il = 0; il < layers; ++il) {
@@ -873,41 +723,27 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
                 }
             }
             moe_was_random_advised = false;
-            stat_moe_advised_tensors.store(count, std::memory_order_relaxed);
-            stat_moe_advised_bytes.store(total_bytes, std::memory_order_relaxed);
             if (count > 0) {
-                std::fprintf(stderr, "ARGUS MoE Cache: %s applied to %zu host expert tensors (%.1f MiB)\n",
+                std::fprintf(stderr, "ARGUS MoE: %s applied to %zu host expert tensors (%.1f MiB)\n",
                              use_seq ? "MADV_SEQUENTIAL" : "MADV_NORMAL", count, total_bytes / 1048576.0);
             }
             rebalance_ram_locked(true);
             start_watchdog = cfg.dynamic_ram && moe_is_file_mapped;
         } else {
-            moe_max_hot_per_layer = cfg.moe_cache_enabled ? std::min(cfg.hot_experts_per_layer, max_moe_experts) : 0;
-#ifdef __linux__
-            struct rlimit rl{};
-            if (cfg.moe_cache_enabled && getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur > (512ULL << 10)) {
-                moe_mlock_budget = std::min<size_t>(rl.rlim_cur - (512ULL << 10), size_t(2) << 30);
-            } else {
-                moe_mlock_budget = 0;
-            }
-#endif
             size_t count = 0, total_bytes = 0;
-            const bool apply_random = cfg.madv_random || cfg.moe_cache_enabled;
             for (int il = 0; il < layers; ++il) {
                 for (ggml_tensor * t : moe_layers[il].tensors) {
                     if (!t || !t->data) { continue; }
                     const size_t nbytes = ggml_nbytes(t);
-                    if (apply_random) { advise_range(t->data, nbytes, false, false, true, false); }
+                    advise_range(t->data, nbytes, false, false, true, false);
                     ++count;
                     total_bytes += nbytes;
                 }
             }
-            if (apply_random && count > 0) {
+            if (count > 0) {
                 moe_was_random_advised = true;
-                stat_moe_advised_tensors.store(count, std::memory_order_relaxed);
-                stat_moe_advised_bytes.store(total_bytes, std::memory_order_relaxed);
-                std::fprintf(stderr, "ARGUS MoE Cache: MADV_RANDOM applied to %zu host expert tensors (%.1f MiB, top-%d hot experts/layer)\n",
-                             count, total_bytes / 1048576.0, moe_max_hot_per_layer);
+                std::fprintf(stderr, "ARGUS MoE: MADV_RANDOM applied to %zu host expert tensors (%.1f MiB)\n",
+                             count, total_bytes / 1048576.0);
             }
         }
     }
@@ -943,56 +779,3 @@ ArgusMoeLayerResidency argus_moe_layer_residency(int il) {
     return res;
 }
 
-void argus_moe_evict_layer_pages(int il) {
-    if (il < 0 || il >= max_moe_layers) { return; }
-    std::lock_guard<std::mutex> guard(moe_lock);
-#ifdef __linux__
-    const int fd = !moe_vma_path.empty() ? open(moe_vma_path.c_str(), O_RDONLY) : -1;
-    for (ggml_tensor * t : moe_layers[il].tensors) { drop_tensor_file_pages(t, fd); }
-    if (fd >= 0) { close(fd); }
-#endif
-}
-
-ggml_tensor * argus_moe_observe_routing(ggml_context * ctx, ggml_tensor * cur, ggml_tensor * selected_experts,
-                                        ggml_tensor * up_exps, ggml_tensor * gate_exps,
-                                        ggml_tensor * down_exps, ggml_tensor * gate_up_exps, int il) {
-    if (!cur || !selected_experts || il < 0 || il >= max_moe_layers || !argus_get_config().moe_cache_enabled) {
-        return cur;
-    }
-    {
-        std::lock_guard<std::mutex> guard(moe_lock);
-        MoeLayerState & st = moe_layers[il];
-        if (st.tensors.empty()) {
-            for (ggml_tensor * t : {up_exps, gate_exps, down_exps, gate_up_exps}) {
-                if (t && t->data && (!t->buffer || ggml_backend_buffer_is_host(t->buffer)) && t->ne[2] > 1) {
-                    st.tensors.push_back(t);
-                    st.n_experts = std::max(st.n_experts, static_cast<int>(t->ne[2]));
-                }
-            }
-        }
-        if (st.n_experts <= 0) { return cur; }
-    }
-    return ggml_map_custom2_inplace(ctx, cur, selected_experts, moe_routing_custom_op, 1,
-                                    reinterpret_cast<void *>(static_cast<intptr_t>(il)));
-}
-
-ArgusMoeStats argus_moe_stats() {
-    return {
-        stat_moe_routed.load(std::memory_order_relaxed),
-        stat_moe_hot_hits.load(std::memory_order_relaxed),
-        stat_moe_promotions.load(std::memory_order_relaxed),
-        stat_moe_demotions.load(std::memory_order_relaxed),
-        stat_moe_advised_tensors.load(std::memory_order_relaxed),
-        stat_moe_advised_bytes.load(std::memory_order_relaxed),
-        stat_moe_locked_bytes.load(std::memory_order_relaxed),
-    };
-}
-
-void argus_moe_reset_stats() {
-    std::lock_guard<std::mutex> guard(moe_lock);
-    stat_moe_routed.store(0, std::memory_order_relaxed);
-    stat_moe_hot_hits.store(0, std::memory_order_relaxed);
-    stat_moe_promotions.store(0, std::memory_order_relaxed);
-    stat_moe_demotions.store(0, std::memory_order_relaxed);
-    unlock_all_moe_slices_locked();
-}

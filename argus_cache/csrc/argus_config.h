@@ -27,12 +27,7 @@ struct ArgusConfig {
     bool margin_explicit = false;    // True when ARGUS_KV_VRAM_MARGIN was set by caller
     bool prefill_on_gpu = false;     // ARGUS_KV_PREFILL=gpu (or auto_mode)
     bool layer_prefill = false;      // ARGUS_PREFILL=layers (or auto_mode)
-    float skip_eps = 0.0f;           // ARGUS_KV_SKIP_EPS: E1 bounded-mass page/cell skipping threshold (0 = exact)
     bool madv_random = false;        // ARGUS_MADV_RANDOM=1: apply POSIX_MADV_RANDOM to host MoE expert tensors
-    bool moe_cache_enabled = false;  // ARGUS_MOE_CACHE=1: track and pin top-K hot MoE experts per layer
-    int hot_experts_per_layer = 32;  // ARGUS_HOT_EXPERTS: top-K hot experts per layer pinned in active RAM
-    bool multipole_enabled = false;  // ARGUS_MULTIPOLE=1: V-centroid compensation + monopole/dipole K-box check (opt-in)
-    bool top_r_enabled = false;      // ARGUS_TOP_R=1: Top-r channel + Cauchy-Schwarz tail bound for K-boxes (opt-in)
     bool hetero_sched = false;       // ARGUS_HETERO_SCHED=1: adaptive VRAM/ubatch reservation + async split DMA (or auto_mode)
     bool hetero_overlap = false;     // ARGUS_HETERO_OVERLAP=1: parallel GPU shared-expert & CPU routed-expert execution (or auto_mode)
     int64_t p3_min_tokens = 128;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (64/128/256/512 or "auto")
@@ -149,17 +144,13 @@ inline ArgusConfig argus_get_config() {
         cfg.layer_prefill = cfg.auto_mode;
     }
 
-    if (const char * eps = std::getenv("ARGUS_KV_SKIP_EPS"); eps && *eps) {
-        char * end = nullptr;
-        const float val = std::strtof(eps, &end);
-        if (end == eps || *end || !std::isfinite(val) || val < 0.0f || val >= 1.0f) {
-            throw std::runtime_error("ARGUS_KV_SKIP_EPS must be a finite float in [0, 1)");
+    // Removed in 1.0 (approximate attention, hot-expert pinning): refuse rather than run exact
+    // while the caller believes otherwise.
+    for (const char * gone : {"ARGUS_KV_SKIP_EPS", "ARGUS_E1", "ARGUS_MULTIPOLE", "ARGUS_TOP_R", "ARGUS_MOE_CACHE",
+                              "ARGUS_HOT_EXPERTS"}) {
+        if (const char * v = std::getenv(gone); v && *v) {
+            throw std::runtime_error(std::string(gone) + " was removed in ARGUS 1.0; unset it");
         }
-        cfg.skip_eps = val;
-    } else if (const char * e1 = std::getenv("ARGUS_E1"); e1 && *e1) {
-        if (std::string(e1) == "1" || std::string(e1) == "on") { cfg.skip_eps = 1e-4f; }
-        else if (std::string(e1) == "0" || std::string(e1) == "off") { cfg.skip_eps = 0.0f; }
-        else { throw std::runtime_error("ARGUS_E1 must be 0, 1, off, or on"); }
     }
 
     if (const char * mr = std::getenv("ARGUS_MADV_RANDOM"); mr && *mr) {
@@ -168,39 +159,6 @@ inline ArgusConfig argus_get_config() {
         else { throw std::runtime_error("ARGUS_MADV_RANDOM must be 0, 1, off, or on"); }
     } else {
         cfg.madv_random = cfg.auto_mode || cfg.k1_enabled;
-    }
-
-    if (const char * mc = std::getenv("ARGUS_MOE_CACHE"); mc && *mc) {
-        if (std::string(mc) == "1" || std::string(mc) == "on") { cfg.moe_cache_enabled = true; }
-        else if (std::string(mc) == "0" || std::string(mc) == "off") { cfg.moe_cache_enabled = false; }
-        else { throw std::runtime_error("ARGUS_MOE_CACHE must be 0, 1, off, or on"); }
-    } else {
-        cfg.moe_cache_enabled = false;
-    }
-
-    if (const char * he = std::getenv("ARGUS_HOT_EXPERTS"); he && *he) {
-        char * end = nullptr;
-        const long val = std::strtol(he, &end, 10);
-        if (end == he || *end || val < 0) {
-            throw std::runtime_error("ARGUS_HOT_EXPERTS must be a non-negative integer");
-        }
-        cfg.hot_experts_per_layer = static_cast<int>(val);
-    }
-
-    if (const char * mp = std::getenv("ARGUS_MULTIPOLE"); mp && *mp) {
-        if (std::string(mp) == "1" || std::string(mp) == "on") { cfg.multipole_enabled = true; }
-        else if (std::string(mp) == "0" || std::string(mp) == "off") { cfg.multipole_enabled = false; }
-        else { throw std::runtime_error("ARGUS_MULTIPOLE must be 0, 1, off, or on"); }
-    } else {
-        cfg.multipole_enabled = false;
-    }
-
-    if (const char * tr = std::getenv("ARGUS_TOP_R"); tr && *tr) {
-        if (std::string(tr) == "1" || std::string(tr) == "on") { cfg.top_r_enabled = true; }
-        else if (std::string(tr) == "0" || std::string(tr) == "off") { cfg.top_r_enabled = false; }
-        else { throw std::runtime_error("ARGUS_TOP_R must be 0, 1, off, or on"); }
-    } else {
-        cfg.top_r_enabled = false;
     }
 
     if (const char * hs = std::getenv("ARGUS_HETERO_SCHED"); hs && *hs) {

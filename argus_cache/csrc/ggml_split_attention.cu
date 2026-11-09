@@ -16,7 +16,6 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -35,91 +34,15 @@ void check(cudaError_t status) {
     if (status != cudaSuccess) { throw std::runtime_error(std::string("ARGUS split attention: ") + cudaGetErrorString(status)); }
 }
 
-struct GpuKeyBoxSheet {
-    const char * k_base = nullptr;
-    int heads_kv = 0;
-    int dk = 0;
-    int max_blocks = 0;
-    uint64_t * d_tags = nullptr;
-    __half2 * d_boxes = nullptr;
-    __half2 * d_v_boxes = nullptr;
-    float * d_tail_norms = nullptr;
-
-    GpuKeyBoxSheet(const char * base, int h_kv, int d, int blocks)
-        : k_base(base), heads_kv(h_kv), dk(d), max_blocks(blocks) {
-        const size_t n_slots = static_cast<size_t>(h_kv) * blocks;
-        check(cudaMalloc(&d_tags, n_slots * sizeof(uint64_t)));
-        check(cudaMemset(d_tags, 0, n_slots * sizeof(uint64_t)));
-        check(cudaMalloc(&d_boxes, n_slots * static_cast<size_t>(d) * sizeof(__half2)));
-        check(cudaMalloc(&d_v_boxes, n_slots * static_cast<size_t>(d / 2) * sizeof(__half2)));
-        check(cudaMalloc(&d_tail_norms, n_slots * sizeof(float)));
-    }
-    GpuKeyBoxSheet(const GpuKeyBoxSheet &) = delete;
-    GpuKeyBoxSheet & operator=(const GpuKeyBoxSheet &) = delete;
-    ~GpuKeyBoxSheet() {
-        if (d_tags) { cudaFree(d_tags); }
-        if (d_boxes) { cudaFree(d_boxes); }
-        if (d_v_boxes) { cudaFree(d_v_boxes); }
-        if (d_tail_norms) { cudaFree(d_tail_norms); }
-    }
-};
-
-std::mutex gpu_sheet_lock;
-std::deque<GpuKeyBoxSheet> gpu_box_sheets;
-unsigned long long * h_mapped_stats = nullptr;
-unsigned long long * d_mapped_stats = nullptr;
 std::atomic<uint64_t> gpu_kernel_ns[ARGUS_MAX_TRACKED_LAYERS];
 
 ArgusK1Stats get_gpu_layer_stats(int il) {
-    if (!h_mapped_stats || il < 0 || il >= ARGUS_MAX_TRACKED_LAYERS) { return {}; }
-    const unsigned long long * s = h_mapped_stats + il * 5;
-    return {
-        static_cast<uint64_t>(s[0]),
-        static_cast<uint64_t>(s[1]),
-        static_cast<uint64_t>(s[2]),
-        static_cast<uint64_t>(s[3]),
-        static_cast<uint64_t>(s[4]),
-        gpu_kernel_ns[il].load(std::memory_order_relaxed),
-    };
+    if (il < 0 || il >= ARGUS_MAX_TRACKED_LAYERS) { return {}; }
+    return {gpu_kernel_ns[il].load(std::memory_order_relaxed)};
 }
 
-void reset_gpu_stats_and_sheets() {
-    std::lock_guard<std::mutex> guard(gpu_sheet_lock);
-    if (h_mapped_stats) {
-        cudaDeviceSynchronize();
-        std::memset(h_mapped_stats, 0, ARGUS_MAX_TRACKED_LAYERS * 5 * sizeof(unsigned long long));
-    }
-    for (int i = 0; i < ARGUS_MAX_TRACKED_LAYERS; ++i) {
-        gpu_kernel_ns[i].store(0, std::memory_order_relaxed);
-    }
-}
-
-unsigned long long * ensure_mapped_stats() {
-    std::lock_guard<std::mutex> guard(gpu_sheet_lock);
-    if (!h_mapped_stats) {
-        const size_t bytes = ARGUS_MAX_TRACKED_LAYERS * 5 * sizeof(unsigned long long);
-        if (cudaHostAlloc(&h_mapped_stats, bytes, cudaHostAllocMapped) == cudaSuccess) {
-            std::memset(h_mapped_stats, 0, bytes);
-            cudaHostGetDevicePointer(&d_mapped_stats, h_mapped_stats, 0);
-            argus_register_external_stats(get_gpu_layer_stats, reset_gpu_stats_and_sheets);
-        }
-    }
-    return d_mapped_stats;
-}
-
-GpuKeyBoxSheet * get_gpu_box_sheet(const char * k_base, int heads_kv, int dk, int cells, int tile_t) {
-    const int needed = std::max(256, (cells + tile_t - 1) / tile_t);
-    std::lock_guard<std::mutex> guard(gpu_sheet_lock);
-    for (auto & s : gpu_box_sheets) {
-        if (s.k_base == k_base && s.heads_kv == heads_kv && s.dk == dk && s.max_blocks >= needed) {
-            return &s;
-        }
-    }
-    if (gpu_box_sheets.size() >= 64) {
-        gpu_box_sheets.pop_front();
-    }
-    gpu_box_sheets.emplace_back(k_base, heads_kv, dk, std::max(needed, 1024));
-    return &gpu_box_sheets.back();
+void reset_gpu_stats() {
+    for (auto & ns : gpu_kernel_ns) { ns.store(0, std::memory_order_relaxed); }
 }
 
 struct Problem {
@@ -128,14 +51,8 @@ struct Problem {
     const char * v; size_t v_head, v_cell;
     const char * mask; size_t mask_token; bool mask_f16; long long mask_cell0;
     int cells, rows, group, heads_kv;
-    float scale, skip_eps;
-    bool multipole, top_r;
-    int layer_il, max_blocks;
-    uint64_t * box_tags;
-    __half2 * boxes;
-    __half2 * v_boxes;
-    float * tail_norms;
-    unsigned long long * stats_out;
+    float scale;
+    int layer_il;
     int k_type, v_type;  // GGML_TYPE_F16, or Q8_0 / Q4_0 for a mirror kept in the host's blocks
 };
 
@@ -156,13 +73,6 @@ __device__ float bias_at(const Problem & p, int token, int cell) {
     const long long column = p.mask_cell0 + cell;
     return p.mask_f16 ? __half2float(reinterpret_cast<const __half *>(row)[column])
                       : reinterpret_cast<const float *>(row)[column];
-}
-
-__device__ uint64_t gpu_block_tag(const char * base, size_t stride_bytes, int n) {
-    const uint64_t w0 = *reinterpret_cast<const uint64_t *>(base);
-    const uint64_t wn = *reinterpret_cast<const uint64_t *>(base + (n - 1) * stride_bytes);
-    const uint64_t h = (w0 ^ ((wn << 13) | (wn >> 51))) * 0x9e3779b97f4a7c15ULL;
-    return ((h >> 16) | 1ULL) | (static_cast<uint64_t>(n) << 48);
 }
 
 // Pair w of a Q8_0 / Q4_0 row, rounded to F16 exactly as dequant_mirror_kernel rounds it, so a
@@ -205,28 +115,6 @@ __device__ void load_tile(const char * base, size_t head_stride, size_t cell_str
     }
 }
 
-template <int D>
-__device__ void load_tile_masked(const char * base, size_t head_stride, size_t cell_stride, int type, int head_kv,
-                                 int first, int n, uint32_t active_mask, __half2 (*tile)[row_words<D>]) {
-    if (type != GGML_TYPE_F16) {
-        for (int i = threadIdx.x; i < n * (D / 2); i += blockDim.x) {
-            const int c = i / (D / 2), w = i % (D / 2);
-            if (!(active_mask & (1u << c))) { continue; }
-            tile[c][w] = quant_pair(base + head_kv * head_stride + (first + c) * cell_stride, type, w);
-        }
-        return;
-    }
-    constexpr int units = D / 8;
-    for (int i = threadIdx.x; i < n * units; i += blockDim.x) {
-        const int c = i / units, u = i % units;
-        if (!(active_mask & (1u << c))) { continue; }
-        const uint4 raw = *reinterpret_cast<const uint4 *>(base + head_kv * head_stride + (first + c) * cell_stride + u * 16);
-        const __half2 * pairs = reinterpret_cast<const __half2 *>(&raw);
-        #pragma unroll
-        for (int j = 0; j < 4; ++j) { tile[c][4 * u + j] = pairs[j]; }
-    }
-}
-
 // grid (chunks, heads_kv, row groups), block 8 warps. partials[chunk][head_kv * rows + row][D + 2].
 template <int D>
 __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p, float * partials) {
@@ -235,9 +123,6 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
     __shared__ float q_shared[rows_per_block][D];
     __shared__ __half2 tile[T][row_words<D>];
     __shared__ float weights[rows_per_block][T];
-    __shared__ float cell_floors[rows_per_block];
-    __shared__ float shared_r_sq[rows_per_block];
-    __shared__ uint32_t shared_active_mask;
     __shared__ int shared_last_valid_cell;
 
     const int lane = threadIdx.x % 32, r = threadIdx.x / 32;
@@ -273,7 +158,6 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
     }
     __syncthreads();
     const int last_valid_cell = shared_last_valid_cell;
-    const int last_blk = last_valid_cell / T;
 
     float m = -INFINITY, l = 0.0f, acc[E];
     #pragma unroll
@@ -281,196 +165,11 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
     const int c0 = chunk * chunk_cells, c1 = min(min(c0 + chunk_cells, p.cells), last_valid_cell + 1);
     const int cell = lane / lanes_per_cell, part = lane % lanes_per_cell;
 
-    float wm_m = -INFINITY, wm_l = 0.0f;
-    if (p.skip_eps > 0.0f && last_valid_cell >= 2 * T) {
-        const int last_ref_t0 = last_blk * T;
-        int refs[3] = {0, last_ref_t0 - T, last_ref_t0};
-        int n_refs = 0;
-        refs[n_refs++] = 0;
-        if (last_blk >= 2) { refs[n_refs++] = (last_blk - 1) * T; }
-        if (last_blk >= 1) { refs[n_refs++] = last_blk * T; }
-        for (int ri = 0; ri < n_refs; ++ri) {
-            const int t_ref = refs[ri], n_ref = min(T, last_valid_cell + 1 - t_ref);
-            __syncthreads();
-            load_tile<D>(p.k, p.k_head, p.k_cell, p.k_type, head_kv, t_ref, n_ref, tile);
-            __syncthreads();
-            if (active) {
-                float dot = 0.0f;
-                if (cell < n_ref) {
-                    const float2 * q2 = reinterpret_cast<const float2 *>(q_shared[r]);
-                    #pragma unroll 8
-                    for (int w = part * part_words; w < (part + 1) * part_words; ++w) {
-                        const float2 k2 = __half22float2(tile[cell][w]);
-                        const float2 qq = q2[w];
-                        dot = fmaf(qq.x, k2.x, fmaf(qq.y, k2.y, dot));
-                    }
-                }
-                #pragma unroll
-                for (int offset = lanes_per_cell / 2; offset > 0; offset /= 2) { dot += __shfl_xor_sync(0xffffffffu, dot, offset); }
-                float score = -INFINITY;
-                if (cell < n_ref) {
-                    const float bias = bias_at(p, token, t_ref + cell);
-                    if (bias != -INFINITY) { score = fmaf(dot, p.scale, bias); }
-                }
-                const float top = fmaxf(wm_m, warp_max(score));
-                const float weight = score == -INFINITY ? 0.0f : expf(score - top);
-                const float keep = wm_m == -INFINITY ? 0.0f : expf(wm_m - top);
-                wm_l = wm_l * keep + warp_sum(part == 0 ? weight : 0.0f);
-                wm_m = top;
-            }
-        }
-    }
-
-    int best_e = 0;
-    float q_tail_norm = 0.0f;
-    if (active && p.skip_eps > 0.0f) {
-        float max_abs = -1.0f, tail_sq = 0.0f;
-        #pragma unroll
-        for (int e = 0; e < E; ++e) {
-            const float qv = q_shared[r][e * 32 + lane];
-            const float aq = fabsf(qv);
-            tail_sq = fmaf(qv, qv, tail_sq);
-            if (aq > max_abs) { max_abs = aq; best_e = e; }
-        }
-        tail_sq = fmaxf(0.0f, tail_sq - max_abs * max_abs);
-        q_tail_norm = sqrtf(warp_sum(tail_sq));
-    }
-
-    unsigned int k_tot = 0, k_skip = 0, v_blk_skip = 0, v_tot = 0, v_skip = 0;
-
     for (int t0 = c0; t0 < c1; t0 += T) {
         const int n = min(T, c1 - t0);
-        const int blk = t0 / T;
-        if (threadIdx.x == 0) {
-            ++k_tot;
-            v_tot += static_cast<unsigned int>(n);
-        }
-        uint64_t tag = 0;
-        size_t slot = 0;
-        const bool can_box = (p.skip_eps > 0.0f) && (0 < blk) && (blk < last_blk - 1) && (n == T) &&
-                             (p.box_tags != nullptr) && (blk < p.max_blocks);
-        bool has_box = false;
-        if (can_box) {
-            slot = static_cast<size_t>(head_kv) * p.max_blocks + blk;
-            tag = gpu_block_tag(p.k + head_kv * p.k_head + t0 * p.k_cell, p.k_cell, n);
-            has_box = (p.box_tags[slot] == tag);
-            if (has_box) {
-                bool mono_ok = true;
-                float c_dot = 0.0f, mean_score = -INFINITY, exp_mean = 0.0f, mono_mass = 0.0f, max_bias = -INFINITY;
-                if (active) {
-                    const float b_val = cell < n ? bias_at(p, token, t0 + cell) : -INFINITY;
-                    max_bias = warp_max(b_val);
-                    if (max_bias != -INFINITY) {
-                        const __half2 * box_mu = p.boxes + slot * D;
-                        const float2 * q2 = reinterpret_cast<const float2 *>(q_shared[r]);
-                        #pragma unroll
-                        for (int e2 = 0; e2 < E / 2; ++e2) {
-                            const float2 mv = __half22float2(box_mu[e2 * 32 + lane]);
-                            const float2 qv = q2[e2 * 32 + lane];
-                            c_dot = fmaf(qv.x, mv.x, fmaf(qv.y, mv.y, c_dot));
-                        }
-                        c_dot = warp_sum(c_dot);
-                        mean_score = fmaf(c_dot, p.scale, max_bias);
-                        exp_mean = expf(mean_score - wm_m);
-                        mono_mass = float(n) * exp_mean;
-                        mono_ok = (wm_l > 0.0f && mean_score < wm_m && mono_mass <= 16.0f * p.skip_eps * wm_l);
-                    }
-                }
-                if (__syncthreads_and(!active || max_bias == -INFINITY || mono_ok)) {
-                    bool row_skip = true;
-                    if (active && max_bias != -INFINITY) {
-                        const __half2 * box_rad = p.boxes + slot * D + (D / 2);
-                        float ub_dot = c_dot;
-                        if (p.top_r) {
-                            const int top_idx = best_e * 32 + lane;
-                            const float q_top = q_shared[r][top_idx];
-                            const float r_top = __half2float(reinterpret_cast<const __half *>(box_rad)[top_idx]);
-                            const float l1_top = warp_sum(fabsf(q_top * r_top));
-                            const float tail_bound = p.tail_norms ? q_tail_norm * p.tail_norms[slot] : INFINITY;
-                            ub_dot = c_dot + l1_top + tail_bound;
-                        } else {
-                            const float2 * q2 = reinterpret_cast<const float2 *>(q_shared[r]);
-                            float l1_r = 0.0f, l2_r = 0.0f;
-                            #pragma unroll
-                            for (int e2 = 0; e2 < E / 2; ++e2) {
-                                const float2 rv = __half22float2(box_rad[e2 * 32 + lane]);
-                                const float2 qv = q2[e2 * 32 + lane];
-                                const float qr_x = fabsf(qv.x * rv.x);
-                                const float qr_y = fabsf(qv.y * rv.y);
-                                l1_r += qr_x + qr_y;
-                                l2_r = fmaf(qr_x, qr_x, fmaf(qr_y, qr_y, l2_r));
-                            }
-                            l1_r = warp_sum(l1_r);
-                            l2_r = warp_sum(l2_r);
-                            ub_dot = c_dot + fminf(l1_r, 1.15f * sqrtf(l2_r));
-                        }
-                        const float ub_score = fmaf(ub_dot, p.scale, max_bias);
-                        const float n_tail = float(min(4, n));
-                        const float exp_ub = expf(ub_score - wm_m);
-                        const float dipole_mass = n_tail * fmaxf(0.0f, exp_ub - exp_mean);
-                        row_skip = (ub_score < wm_m && dipole_mass <= p.skip_eps * wm_l);
-                    }
-                    if (__syncthreads_and(!active || max_bias == -INFINITY || row_skip)) {
-                        if (active && p.multipole && max_bias != -INFINITY && mono_mass > 1e-6f * p.skip_eps * wm_l && p.v_boxes != nullptr) {
-                            const float top = fmaxf(m, mean_score);
-                            const float keep = m == -INFINITY ? 0.0f : expf(m - top);
-                            const float w_mp = float(n) * expf(mean_score - top);
-                            l = l * keep + w_mp;
-                            m = top;
-                            const __half2 * v_box = p.v_boxes + slot * (D / 2);
-                            #pragma unroll
-                            for (int e2 = 0; e2 < E / 2; ++e2) {
-                                const float2 mv = __half22float2(v_box[e2 * 32 + lane]);
-                                acc[2 * e2 + 0] = fmaf(w_mp, mv.x, acc[2 * e2 + 0] * keep);
-                                acc[2 * e2 + 1] = fmaf(w_mp, mv.y, acc[2 * e2 + 1] * keep);
-                            }
-                        }
-                        if (threadIdx.x == 0) {
-                            ++k_skip;
-                            ++v_blk_skip;
-                            v_skip += static_cast<unsigned int>(n);
-                        }
-                        continue;
-                    }
-                }
-            }
-        }
-        const bool need_build_box = can_box && !has_box;
         __syncthreads();  // the previous tile's V is no longer read
         load_tile<D>(p.k, p.k_head, p.k_cell, p.k_type, head_kv, t0, n, tile);
         __syncthreads();
-        if (need_build_box) {
-            __half2 * box_mu  = p.boxes + slot * D;
-            __half2 * box_rad = box_mu + (D / 2);
-            const float inv_n = 1.0f / float(n);
-            float r_sq_local = 0.0f;
-            for (int w = threadIdx.x; w < D / 2; w += blockDim.x) {
-                float2 vmin = __half22float2(tile[0][w]);
-                float2 vmax = vmin;
-                float2 vsum = vmin;
-                for (int c = 1; c < n; ++c) {
-                    const float2 kv = __half22float2(tile[c][w]);
-                    vmin.x = fminf(vmin.x, kv.x); vmin.y = fminf(vmin.y, kv.y);
-                    vmax.x = fmaxf(vmax.x, kv.x); vmax.y = fmaxf(vmax.y, kv.y);
-                    vsum.x += kv.x;               vsum.y += kv.y;
-                }
-                const float mu_x = vsum.x * inv_n, rad_x = fmaxf(vmax.x - mu_x, mu_x - vmin.x);
-                const float mu_y = vsum.y * inv_n, rad_y = fmaxf(vmax.y - mu_y, mu_y - vmin.y);
-                box_mu[w]  = __floats2half2_rn(mu_x, mu_y);
-                box_rad[w] = __floats2half2_rn(rad_x, rad_y);
-                r_sq_local = fmaf(rad_x, rad_x, fmaf(rad_y, rad_y, r_sq_local));
-            }
-            r_sq_local = warp_sum(r_sq_local);
-            if (lane == 0) { shared_r_sq[r] = r_sq_local; }
-            __syncthreads();
-            if (threadIdx.x == 0 && p.tail_norms != nullptr) {
-                float tot_r_sq = 0.0f;
-                for (int rr = 0; rr < rows_per_block; ++rr) { tot_r_sq += shared_r_sq[rr]; }
-                p.tail_norms[slot] = sqrtf(tot_r_sq);
-            }
-        }
-        float score = -INFINITY;
-        float tile_max = -INFINITY;
         if (active) {
             float dot = 0.0f;
             if (cell < n) {
@@ -484,148 +183,23 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
             }
             #pragma unroll
             for (int offset = lanes_per_cell / 2; offset > 0; offset /= 2) { dot += __shfl_xor_sync(0xffffffffu, dot, offset); }
+            float score = -INFINITY;
             if (cell < n) {
                 const float bias = bias_at(p, token, t0 + cell);
                 if (bias != -INFINITY) { score = fmaf(dot, p.scale, bias); }
             }
-            tile_max = warp_max(score);
-        }
-        if (p.skip_eps > 0.0f && !need_build_box) {
-            const bool v_tile_skip = !active || (tile_max == -INFINITY) ||
-                (wm_l > 0.0f && tile_max < wm_m && float(n) * expf(tile_max - wm_m) <= p.skip_eps * wm_l);
-            if (__syncthreads_and(v_tile_skip)) {
-                if (active && p.multipole && has_box && tile_max != -INFINITY && p.v_boxes != nullptr) {
-                    const float top = fmaxf(m, tile_max);
-                    const float weight = score == -INFINITY ? 0.0f : expf(score - top);
-                    const float keep = m == -INFINITY ? 0.0f : expf(m - top);
-                    const float tile_sum = warp_sum(part == 0 ? weight : 0.0f);
-                    if (tile_sum > 0.0f) {
-                        l = l * keep + tile_sum;
-                        m = top;
-                        const __half2 * v_box = p.v_boxes + slot * (D / 2);
-                        #pragma unroll
-                        for (int e2 = 0; e2 < E / 2; ++e2) {
-                            const float2 mv = __half22float2(v_box[e2 * 32 + lane]);
-                            acc[2 * e2 + 0] = fmaf(tile_sum, mv.x, acc[2 * e2 + 0] * keep);
-                            acc[2 * e2 + 1] = fmaf(tile_sum, mv.y, acc[2 * e2 + 1] * keep);
-                        }
-                    }
-                }
-                if (threadIdx.x == 0) {
-                    ++v_blk_skip;
-                    v_skip += static_cast<unsigned int>(n);
-                }
-                continue;
-            }
-        }
-        float row_tile_sum = 0.0f;
-        if (active) {
-            const float top = fmaxf(m, tile_max);
+            const float top = fmaxf(m, warp_max(score));
             const float weight = score == -INFINITY ? 0.0f : expf(score - top);
             const float keep = m == -INFINITY ? 0.0f : expf(m - top);
-            const float tile_sum = warp_sum(part == 0 ? weight : 0.0f);
-            row_tile_sum = tile_sum;
-            l = l * keep + tile_sum;
+            l = l * keep + warp_sum(part == 0 ? weight : 0.0f);
             m = top;
             #pragma unroll
             for (int e = 0; e < E; ++e) { acc[e] *= keep; }
             if (part == 0) { weights[r][cell] = weight; }
-            if (p.skip_eps > 0.0f) {
-                if (blk > 0 && blk < last_blk - 1) {
-                    const float wm_top = fmaxf(wm_m, tile_max);
-                    wm_l = wm_l * (wm_m == -INFINITY ? 0.0f : expf(wm_m - wm_top)) +
-                           tile_sum * (top == -INFINITY ? 0.0f : expf(top - wm_top));
-                    wm_m = wm_top;
-                }
-                if (lane == 0) {
-                    const float denom = fmaxf(l, wm_l * expf(wm_m - m));
-                    cell_floors[r] = (p.skip_eps / float(T)) * denom;
-                }
-            }
         }
         __syncthreads();  // every warp is done with K
-        if (p.skip_eps > 0.0f && T == 32 && !need_build_box) {
-            if (r == 0) {
-                bool cell_hot = false;
-                if (lane < n) {
-                    for (int rr = 0; rr < rows; ++rr) {
-                        if (weights[rr][lane] > cell_floors[rr]) { cell_hot = true; break; }
-                    }
-                }
-                const uint32_t mask = __ballot_sync(0xffffffffu, cell_hot);
-                if (lane == 0) { shared_active_mask = mask; }
-            }
-            __syncthreads();
-            const uint32_t active_mask = shared_active_mask;
-            if (active_mask == 0u) {
-                if (active && p.multipole && has_box && row_tile_sum > 0.0f && p.v_boxes != nullptr) {
-                    const __half2 * v_box = p.v_boxes + slot * (D / 2);
-                    #pragma unroll
-                    for (int e2 = 0; e2 < E / 2; ++e2) {
-                        const float2 mv = __half22float2(v_box[e2 * 32 + lane]);
-                        acc[2 * e2 + 0] = fmaf(row_tile_sum, mv.x, acc[2 * e2 + 0]);
-                        acc[2 * e2 + 1] = fmaf(row_tile_sum, mv.y, acc[2 * e2 + 1]);
-                    }
-                }
-                if (threadIdx.x == 0) {
-                    ++v_blk_skip;
-                    v_skip += static_cast<unsigned int>(n);
-                }
-                continue;
-            }
-            if (threadIdx.x == 0) {
-                v_skip += static_cast<unsigned int>(n - __popc(active_mask));
-            }
-            load_tile_masked<D>(p.v, p.v_head, p.v_cell, p.v_type, head_kv, t0, n, active_mask, tile);
-            __syncthreads();
-            if (active) {
-                float hot_sum = 0.0f;
-                uint32_t mask_iter = active_mask;
-                while (mask_iter) {
-                    const int c = __ffs(mask_iter) - 1;
-                    mask_iter &= mask_iter - 1;
-                    const float weight = weights[r][c];
-                    if (weight == 0.0f) { continue; }
-                    hot_sum += weight;
-                    #pragma unroll
-                    for (int e2 = 0; e2 < E / 2; ++e2) {
-                        const float2 v2 = __half22float2(tile[c][e2 * 32 + lane]);
-                        acc[2 * e2 + 0] = fmaf(weight, v2.x, acc[2 * e2 + 0]);
-                        acc[2 * e2 + 1] = fmaf(weight, v2.y, acc[2 * e2 + 1]);
-                    }
-                }
-                const float skipped_sum = fmaxf(0.0f, row_tile_sum - hot_sum);
-                if (p.multipole && has_box && skipped_sum > 0.0f && p.v_boxes != nullptr) {
-                    const __half2 * v_box = p.v_boxes + slot * (D / 2);
-                    #pragma unroll
-                    for (int e2 = 0; e2 < E / 2; ++e2) {
-                        const float2 mv = __half22float2(v_box[e2 * 32 + lane]);
-                        acc[2 * e2 + 0] = fmaf(skipped_sum, mv.x, acc[2 * e2 + 0]);
-                        acc[2 * e2 + 1] = fmaf(skipped_sum, mv.y, acc[2 * e2 + 1]);
-                    }
-                }
-            }
-            continue;
-        }
         load_tile<D>(p.v, p.v_head, p.v_cell, p.v_type, head_kv, t0, n, tile);
         __syncthreads();
-        if (need_build_box) {
-            if (p.v_boxes != nullptr) {
-                __half2 * v_box = p.v_boxes + slot * (D / 2);
-                const float inv_n = 1.0f / float(n);
-                for (int w = threadIdx.x; w < D / 2; w += blockDim.x) {
-                    float2 vsum = __half22float2(tile[0][w]);
-                    for (int c = 1; c < n; ++c) {
-                        const float2 vv = __half22float2(tile[c][w]);
-                        vsum.x += vv.x;
-                        vsum.y += vv.y;
-                    }
-                    v_box[w] = __floats2half2_rn(vsum.x * inv_n, vsum.y * inv_n);
-                }
-            }
-            __threadfence();
-            if (threadIdx.x == 0) { p.box_tags[slot] = tag; }
-        }
         if (active) {
             for (int c = 0; c < n; ++c) {
                 const float weight = weights[r][c];
@@ -638,14 +212,6 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
                 }
             }
         }
-    }
-    if (threadIdx.x == 0 && p.stats_out && p.layer_il >= 0 && p.layer_il < ARGUS_MAX_TRACKED_LAYERS) {
-        unsigned long long * dst_stats = p.stats_out + p.layer_il * 5;
-        atomicAdd(&dst_stats[0], static_cast<unsigned long long>(k_tot));
-        atomicAdd(&dst_stats[1], static_cast<unsigned long long>(k_skip));
-        atomicAdd(&dst_stats[2], static_cast<unsigned long long>(v_blk_skip));
-        atomicAdd(&dst_stats[3], static_cast<unsigned long long>(v_tot));
-        atomicAdd(&dst_stats[4], static_cast<unsigned long long>(v_skip));
     }
     if (active) {
         float * out = partials + (static_cast<size_t>(chunk) * p.heads_kv * p.rows + head_kv * p.rows + row) * (D + 2);
@@ -757,31 +323,16 @@ __global__ void tier_append(const char * rows, size_t row_stride, const int64_t 
 
 Problem problem_of(const ggml_tensor * dst) {
     const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2], * mask = dst->src[3];
-    const ArgusConfig cfg = argus_get_config();
-    const float skip_eps = cfg.skip_eps;
-    const int layer_il = argus_parse_layer_il(k);
-    const int cells = static_cast<int>(k->ne[2]);
-    const int heads_kv = static_cast<int>(k->ne[1]);
-    const int dk = static_cast<int>(k->ne[0]);
-    const int tile_t = dk >= 512 ? 16 : 32;
-    GpuKeyBoxSheet * sheet = skip_eps > 0.0f
-        ? get_gpu_box_sheet(static_cast<const char *>(k->data), heads_kv, dk, cells, tile_t)
-        : nullptr;
-    unsigned long long * stats_out = ensure_mapped_stats();
+    static std::once_flag registered;
+    std::call_once(registered, [] { argus_register_external_stats(get_gpu_layer_stats, reset_gpu_stats); });
     return {static_cast<const char *>(q->data), q->nb[1], q->nb[2],
             static_cast<const char *>(k->data), k->nb[1], k->nb[2],
             static_cast<const char *>(v->data), v->nb[1], v->nb[2],
             static_cast<const char *>(mask->data), mask->nb[1], mask->type == GGML_TYPE_F16,
             static_cast<long long>(argus_cuda_external_extra(dst)),
-            cells, static_cast<int>(q->ne[2] * (q->ne[1] / k->ne[1])),
-            static_cast<int>(q->ne[1] / k->ne[1]), heads_kv,
-            argus_cuda_external_scale(dst), skip_eps, cfg.multipole_enabled, cfg.top_r_enabled, layer_il,
-            sheet ? sheet->max_blocks : 0,
-            sheet ? sheet->d_tags : nullptr,
-            sheet ? sheet->d_boxes : nullptr,
-            sheet ? sheet->d_v_boxes : nullptr,
-            sheet ? sheet->d_tail_norms : nullptr,
-            stats_out, static_cast<int>(k->type), static_cast<int>(v->type)};
+            static_cast<int>(k->ne[2]), static_cast<int>(q->ne[2] * (q->ne[1] / k->ne[1])),
+            static_cast<int>(q->ne[1] / k->ne[1]), static_cast<int>(k->ne[1]),
+            argus_cuda_external_scale(dst), argus_parse_layer_il(k), static_cast<int>(k->type), static_cast<int>(v->type)};
 }
 
 template <int D>
@@ -876,7 +427,7 @@ namespace {
 ggml_tensor * decode_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
                            int64_t mask_cell0, float scale, bool final) {
     const int64_t d = k->ne[0];
-    // F16 rows take 16-byte loads; quantized rows need 8-byte strides for gpu_block_tag's reads.
+    // F16 rows take 16-byte loads; quantized rows are read in 2-byte units, kept to 8-byte strides.
     const auto kv_ok = [](const ggml_tensor * t) {
         if (t->type == GGML_TYPE_F16) {
             return t->nb[0] == sizeof(ggml_fp16_t) && t->nb[1] % 16 == 0 && t->nb[2] % 16 == 0;

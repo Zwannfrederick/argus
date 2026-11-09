@@ -5,9 +5,7 @@
 // inside the FMA loops (each element once per call); other types are dequantized once
 // per block. Blocks merge by online softmax, chunks by log-sum-exp in a fixed order.
 #include "ggml_decode_attention.h"
-#include "ggml_decode_e1.h"
 #include "ggml_decode_simd.h"
-#include "ggml_layer_prefill.h"
 #include "argus_config.h"
 
 #include "ggml-backend.h"
@@ -36,22 +34,11 @@ constexpr int64_t block = 32;   // cells per block
 constexpr int max_rows = 8;     // query rows per register block
 constexpr float minus_inf = -std::numeric_limits<float>::infinity();
 
-struct AtomicStats {
-    std::atomic<uint64_t> total_blocks{0};
-    std::atomic<uint64_t> skipped_k_blocks{0};
-    std::atomic<uint64_t> skipped_v_blocks{0};
-    std::atomic<uint64_t> total_v_cells{0};
-    std::atomic<uint64_t> skipped_v_cells{0};
-    std::atomic<uint64_t> kernel_ns{0};
-};
-
-AtomicStats stat_global;
-AtomicStats stat_layers[ARGUS_MAX_TRACKED_LAYERS];
+// Wall time of K1 calls, per layer; the GPU side (S1) registers its own.
+std::atomic<uint64_t> kernel_ns_global{0};
+std::atomic<uint64_t> kernel_ns_layers[ARGUS_MAX_TRACKED_LAYERS];
 ArgusK1Stats (*ext_get_layer_fn)(int il) = nullptr;
 void (*ext_reset_fn)() = nullptr;
-
-std::mutex sheet_lock;
-std::deque<KeyBoxSheet> box_sheets;
 
 // The L2 streamer stops at 4 KiB pages, a handful of cells here, so every row of the block
 // after this one is requested while this one is computed.
@@ -232,160 +219,26 @@ void fma_row(float * dst, float keep, const float * src, float add, int64_t d) {
 }
 
 struct Scratch {
-    std::vector<float> q, out, max, sum, wm_max, wm_sum, init_wm_max, init_wm_sum, bias, keys, values, scores;
-    std::vector<QueryTopR> q_top_r;
-    const char * wm_k_ptr = nullptr;
-    int64_t wm_n_kv = -1;
-    uint64_t wm_q_tag = 0;
-    float wm_skip_eps = -1.0f;
-    int64_t last_valid_cell = 0;
-    int64_t last_valid_blk = 0;
-    uint64_t total_blocks = 0;
-    uint64_t skipped_k_blocks = 0;
-    uint64_t skipped_v_blocks = 0;
-    uint64_t total_v_cells = 0;
-    uint64_t skipped_v_cells = 0;
+    std::vector<float> q, out, max, sum, bias, keys, values, scores;
 };
-
-template <typename TK, typename TV>
-bool check_or_update_key_box(const ArgusK1Problem & p, KeyBoxSheet * sheet, Scratch & s, int64_t head_kv,
-                             int64_t first, int64_t base, int rows, int64_t G,
-                             const TK * keys, size_t key_stride, const TV * values, size_t value_stride, int64_t n) {
-    if (p.skip_eps <= 0.0f || n < 2 || !sheet) { return false; }
-    const int64_t blk_idx = first / block;
-    const int64_t global_blk_idx = (first + p.mask_cell0) / block;
-    const int64_t last_blk_idx = s.last_valid_blk;
-    if (global_blk_idx <= 0 || blk_idx >= last_blk_idx - 1 || blk_idx >= sheet->max_blocks) { return false; }
-    const size_t slot = static_cast<size_t>(head_kv * sheet->max_blocks + blk_idx);
-    const uint64_t tag = fast_block_tag(keys, key_stride * sizeof(TK), n);
-    float * box_base = sheet->boxes.data() + slot * static_cast<size_t>(2 * p.dk);
-    float * mu_v     = sheet->v_centroids.data() + slot * static_cast<size_t>(p.dv);
-    const float * mu  = box_base;
-    const float * rad = box_base + p.dk;
-    if (sheet->tags[slot].load(std::memory_order_acquire) == tag) {
-        bool all_negligible = true;
-        const float n_tail = static_cast<float>(std::min<int64_t>(4, n));
-        const float n_f    = static_cast<float>(n);
-        const float block_tail_norm = sheet->tail_norms[slot];
-        float row_mean_scores[max_rows];
-        float row_mono_mass[max_rows];
-        for (int r = 0; r < rows; ++r) {
-            row_mean_scores[r] = minus_inf;
-            row_mono_mass[r] = 0.0f;
-            const int64_t row = base + r;
-            if (s.wm_sum[row] <= 0.0f) { all_negligible = false; break; }
-            const float * bias_r = s.bias.data() + (r / G) * block;
-            float max_bias = minus_inf;
-            for (int64_t c = 0; c < n; ++c) { max_bias = std::max(max_bias, bias_r[c]); }
-            if (max_bias == minus_inf) { continue; }
-            const float fast_ub_cutoff = (s.wm_max[row] + std::log(p.skip_eps * s.wm_sum[row] / n_f) - max_bias) / p.scale;
-            const auto [c_dot, ub_dot] = box_dot_bounds(s.q.data() + row * p.dk, s.q_top_r[row], mu, rad,
-                                                        block_tail_norm, p.dk, fast_ub_cutoff, p.top_r);
-            const float mean_score = c_dot * p.scale + max_bias;
-            const float ub_score   = ub_dot * p.scale + max_bias;
-            const float exp_mean   = std::exp(mean_score - s.wm_max[row]);
-            const float exp_ub     = std::exp(ub_score - s.wm_max[row]);
-            const float dipole_mass = n_tail * std::max(0.0f, exp_ub - exp_mean);
-            const float mono_mass   = n_f * exp_mean;
-            if (ub_score >= s.wm_max[row] || dipole_mass > p.skip_eps * s.wm_sum[row] ||
-                mono_mass > 16.0f * p.skip_eps * s.wm_sum[row]) {
-                all_negligible = false;
-                break;
-            }
-            row_mean_scores[r] = mean_score;
-            row_mono_mass[r]   = mono_mass;
-        }
-        if (all_negligible) {
-            if (p.multipole) {
-                for (int r = 0; r < rows; ++r) {
-                    const int64_t row = base + r;
-                    if (row_mean_scores[r] == minus_inf || row_mono_mass[r] <= 1e-6f * p.skip_eps * s.wm_sum[row]) {
-                        continue;
-                    }
-                    const float merged = std::max(s.max[row], row_mean_scores[r]);
-                    const float keep   = s.max[row] == minus_inf ? 0.0f : std::exp(s.max[row] - merged);
-                    const float w_mp   = n_f * std::exp(row_mean_scores[r] - merged);
-                    fma_row(s.out.data() + row * p.dv, keep, mu_v, w_mp, p.dv);
-                    s.sum[row] = s.sum[row] * keep + w_mp;
-                    s.max[row] = merged;
-                }
-            }
-            ++s.skipped_k_blocks;
-            ++s.skipped_v_blocks;
-            s.skipped_v_cells += static_cast<uint64_t>(n);
-            return true;
-        }
-        return false;
-    }
-    sheet->tail_norms[slot] = compute_key_box(keys, key_stride, n, p.dk, box_base, box_base + p.dk);
-    if (p.multipole) {
-        compute_value_centroid(values, value_stride, n, p.dv, mu_v);
-    }
-    sheet->tags[slot].store(tag, std::memory_order_release);
-    return false;
-}
 
 // One KV head over n cells of a block: update the head's rows by online softmax.
 template <typename TK, typename TV>
-void attend_head(const ArgusK1Problem & p, KeyBoxSheet * sheet, Scratch & s, int64_t head_kv, int64_t first,
-                 const TK * keys, size_t key_stride, const TV * values, size_t value_stride, int64_t n) {
+void attend_head(const ArgusK1Problem & p, Scratch & s, int64_t head_kv, const TK * keys, size_t key_stride,
+                 const TV * values, size_t value_stride, int64_t n) {
     const int64_t G = p.group(), R = p.rows(), base = head_kv * R;
-    const int64_t blk_idx = first / block;
+    int cells[block];
+    for (int c = 0; c < static_cast<int>(n); ++c) { cells[c] = c; }
     for (int64_t r0 = 0; r0 < R; r0 += max_rows) {
         const int rows = static_cast<int>(std::min<int64_t>(max_rows, R - r0));
-        ++s.total_blocks;
-        s.total_v_cells += static_cast<uint64_t>(n);
-        if (p.skip_eps > 0.0f) {
-            if (check_or_update_key_box(p, sheet, s, head_kv, first, base + r0, rows, G, keys, key_stride, values, value_stride, n)) {
-                continue;
-            }
-        }
-        const float * mu_v = (sheet && p.multipole) ? sheet->v_centroid(head_kv, blk_idx) : nullptr;
         float * scores = s.scores.data();
         dot_block(rows, s.q.data() + (base + r0) * p.dk, keys, key_stride, n, p.dk, scores);
-        float row_best[max_rows];
-        bool skip_v = p.skip_eps > 0.0f;
         for (int r = 0; r < rows; ++r) {
             const int64_t row = base + r0 + r;
             float * row_scores = scores + r * block;
             const float best = bias_block(row_scores, s.bias.data() + (r0 + r) / G * block, n, p.scale);
-            row_best[r] = best;
-            if (best == minus_inf) { continue; }
-            if (skip_v) {
-                if (s.wm_sum[row] <= 0.0f || best >= s.wm_max[row] ||
-                    static_cast<float>(n) * std::exp(best - s.wm_max[row]) > p.skip_eps * s.wm_sum[row]) {
-                    skip_v = false;
-                }
-            }
-        }
-        if (skip_v) {
-            if (mu_v) {
-                for (int r = 0; r < rows; ++r) {
-                    const int64_t row = base + r0 + r;
-                    const float best = row_best[r];
-                    if (best == minus_inf) { continue; }
-                    const float merged = std::max(s.max[row], best);
-                    const float keep = s.max[row] == minus_inf ? 0.0f : std::exp(s.max[row] - merged);
-                    const float block_sum = exp_block(scores + r * block, n, merged);
-                    fma_row(s.out.data() + row * p.dv, keep, mu_v, block_sum, p.dv);
-                    s.sum[row] = s.sum[row] * keep + block_sum;
-                    s.max[row] = merged;
-                }
-            }
-            ++s.skipped_v_blocks;
-            s.skipped_v_cells += static_cast<uint64_t>(n);
-            continue;
-        }
-        float cell_floor[max_rows];
-        float row_block_sum[max_rows];
-        for (int r = 0; r < rows; ++r) {
-            const int64_t row = base + r0 + r;
-            float * row_scores = scores + r * block;
-            const float best = row_best[r];
             if (best == minus_inf) {
                 std::fill_n(row_scores, n, 0.0f);
-                cell_floor[r] = 0.0f;
-                row_block_sum[r] = 0.0f;
                 continue;
             }
             const float merged = std::max(s.max[row], best);
@@ -394,56 +247,10 @@ void attend_head(const ArgusK1Problem & p, KeyBoxSheet * sheet, Scratch & s, int
                 scale_row(s.out.data() + row * p.dv, keep, p.dv);
             }
             const float block_sum = exp_block(row_scores, n, merged);
-            row_block_sum[r] = block_sum;
             s.sum[row] = s.sum[row] * keep + block_sum;
             s.max[row] = merged;
-            const int64_t global_blk_idx = (first + p.mask_cell0) / block;
-            if (global_blk_idx > 0 && blk_idx < s.last_valid_blk - 1) {
-                const float wm_merged = std::max(s.wm_max[row], merged);
-                s.wm_sum[row] = s.wm_sum[row] * std::exp(s.wm_max[row] - wm_merged) + block_sum * std::exp(merged - wm_merged);
-                s.wm_max[row] = wm_merged;
-            }
-            const float denom = std::max(s.sum[row], s.wm_sum[row] * std::exp(s.wm_max[row] - s.max[row]));
-            cell_floor[r] = (p.skip_eps / static_cast<float>(block)) * denom;
         }
-        int active_c[block];
-        int n_active = 0;
-        if (p.skip_eps <= 0.0f) {
-            for (int c = 0; c < static_cast<int>(n); ++c) { active_c[n_active++] = c; }
-        } else {
-            for (int c = 0; c < static_cast<int>(n); ++c) {
-                bool hot = false;
-                for (int r = 0; r < rows; ++r) {
-                    if (scores[r * block + c] > cell_floor[r]) { hot = true; break; }
-                }
-                if (hot) { active_c[n_active++] = c; }
-            }
-            if (n_active == 0) {
-                if (mu_v) {
-                    for (int r = 0; r < rows; ++r) {
-                        if (row_block_sum[r] > 0.0f) {
-                            add_scaled_row(s.out.data() + (base + r0 + r) * p.dv, mu_v, row_block_sum[r], p.dv);
-                        }
-                    }
-                }
-                ++s.skipped_v_blocks;
-                s.skipped_v_cells += static_cast<uint64_t>(n);
-                continue;
-            }
-            if (mu_v && n_active < static_cast<int>(n)) {
-                for (int r = 0; r < rows; ++r) {
-                    float active_sum = 0.0f;
-                    const float * row_scores = scores + r * block;
-                    for (int idx = 0; idx < n_active; ++idx) { active_sum += row_scores[active_c[idx]]; }
-                    const float w_skipped = std::max(0.0f, row_block_sum[r] - active_sum);
-                    if (w_skipped > 0.0f) {
-                        add_scaled_row(s.out.data() + (base + r0 + r) * p.dv, mu_v, w_skipped, p.dv);
-                    }
-                }
-            }
-            s.skipped_v_cells += static_cast<uint64_t>(n - n_active);
-        }
-        mad_block(rows, scores, values, value_stride, active_c, n_active, p.dv, s.out.data() + (base + r0) * p.dv);
+        mad_block(rows, scores, values, value_stride, cells, static_cast<int>(n), p.dv, s.out.data() + (base + r0) * p.dv);
     }
 }
 
@@ -485,47 +292,6 @@ std::pair<int64_t, int64_t> block_bias(const ArgusK1Problem & p, int64_t b0, int
     return {first, last};
 }
 
-// Seed read-only watermarks (wm_max, wm_sum) from a reference boundary block [b0, b1) without
-// modifying the chunk's partial output (out, max, sum) or block counters.
-void seed_watermark_block(const ArgusK1Problem & p, Scratch & s, int64_t b0, int64_t b1, bool in_place) {
-    const auto [first, last] = block_bias(p, b0, b1, s.bias.data());
-    if (first >= last) { return; }
-    const int64_t n = last - first, G = p.group(), R = p.rows();
-    for (int64_t head_kv = 0; head_kv < p.n_head_kv; ++head_kv) {
-        const char * k = p.k + head_kv * p.k_head_stride + first * p.k_cell_stride;
-        const int64_t base = head_kv * R;
-        for (int64_t r0 = 0; r0 < R; r0 += max_rows) {
-            const int rows = static_cast<int>(std::min<int64_t>(max_rows, R - r0));
-            float * scores = s.scores.data();
-            if (in_place) {
-                with_row_type(p.k_type, [&](auto key_type) {
-                    using TK = std::remove_const_t<std::remove_pointer_t<decltype(key_type)>>;
-                    dot_block(rows, s.q.data() + (base + r0) * p.dk, reinterpret_cast<const TK *>(k),
-                              p.k_cell_stride / sizeof(TK), n, p.dk, scores);
-                });
-            } else {
-                s.keys.resize(block * p.dk);
-                for (int64_t c = 0; c < n; ++c) {
-                    const char * key = k + c * p.k_cell_stride;
-                    if (p.k_type == GGML_TYPE_F32) { std::memcpy(s.keys.data() + c * p.dk, key, p.dk * sizeof(float)); }
-                    else { ggml_get_type_traits(p.k_type)->to_float(key, s.keys.data() + c * p.dk, p.dk); }
-                }
-                dot_block(rows, s.q.data() + (base + r0) * p.dk, s.keys.data(), p.dk, n, p.dk, scores);
-            }
-            for (int r = 0; r < rows; ++r) {
-                const int64_t row = base + r0 + r;
-                float * row_scores = scores + r * block;
-                const float best = bias_block(row_scores, s.bias.data() + (r0 + r) / G * block, n, p.scale);
-                if (best == minus_inf) { continue; }
-                const float wm_merged = std::max(s.wm_max[row], best);
-                const float block_sum = exp_block(row_scores, n, wm_merged);
-                s.wm_sum[row] = s.wm_sum[row] * std::exp(s.wm_max[row] - wm_merged) + block_sum;
-                s.wm_max[row] = wm_merged;
-            }
-        }
-    }
-}
-
 int64_t find_last_valid_cell(const ArgusK1Problem & p) {
     if (!p.mask || p.n_kv <= 0) { return p.n_kv - 1; }
     for (int64_t cell = p.n_kv - 1; cell >= 0; --cell) {
@@ -549,58 +315,13 @@ void attend_chunk(const ArgusK1Problem & p, int64_t c0, int64_t c1, float * part
     s.sum.assign(rows, 0.0f);
     s.bias.resize(p.n_tokens * block);
     s.scores.resize(max_rows * block);
-    s.total_blocks = 0;
-    s.skipped_k_blocks = 0;
-    s.skipped_v_blocks = 0;
-    s.total_v_cells = 0;
-    s.skipped_v_cells = 0;
-    uint64_t q_tag = 14695981039346656037ULL;
     for (int64_t row = 0; row < rows; ++row) {
         const int64_t head_kv = row / p.rows(), r = row % p.rows();
         const int64_t token = r / G, head = head_kv * G + r % G;
-        float * q_row = s.q.data() + row * p.dk;
-        std::memcpy(q_row, p.q + head * p.q_head_stride + token * p.q_token_stride, p.dk * sizeof(float));
-        uint32_t bits = 0;
-        std::memcpy(&bits, q_row, sizeof(uint32_t));
-        q_tag = (q_tag ^ bits) * 1099511628211ULL;
+        std::memcpy(s.q.data() + row * p.dk, p.q + head * p.q_head_stride + token * p.q_token_stride, p.dk * sizeof(float));
     }
     const bool in_place = with_row_type(p.k_type, [](auto) {}) && with_row_type(p.v_type, [](auto) {});
-    const bool wm_cached = (s.wm_k_ptr == p.k && s.wm_n_kv == p.n_kv && s.wm_q_tag == q_tag &&
-                            s.wm_skip_eps == p.skip_eps && s.init_wm_max.size() == static_cast<size_t>(rows));
-    if (!wm_cached) {
-        s.q_top_r.resize(rows);
-        if (p.skip_eps > 0.0f) {
-            for (int64_t row = 0; row < rows; ++row) {
-                s.q_top_r[row] = prepare_query_top_r(s.q.data() + row * p.dk, p.dk);
-            }
-        }
-        s.last_valid_cell = find_last_valid_cell(p);
-        s.last_valid_blk = s.last_valid_cell / block;
-        s.wm_max.assign(rows, minus_inf);
-        s.wm_sum.assign(rows, 0.0f);
-        if (p.skip_eps > 0.0f && (s.last_valid_cell >= 2 * block || p.mask_cell0 >= block)) {
-            const int64_t sink0 = p.mask_cell0 >= block ? -p.mask_cell0 : 0;
-            seed_watermark_block(p, s, sink0, sink0 + std::min<int64_t>(block, s.last_valid_cell + p.mask_cell0 + 1), in_place);
-            const int64_t last_global_b0 = (s.last_valid_cell / block) * block;
-            if (last_global_b0 >= 2 * block || (p.mask_cell0 >= block && last_global_b0 >= block)) {
-                seed_watermark_block(p, s, last_global_b0 - block, last_global_b0, in_place);
-            }
-            if (last_global_b0 >= block || p.mask_cell0 >= block) {
-                seed_watermark_block(p, s, last_global_b0, s.last_valid_cell + 1, in_place);
-            }
-        }
-        s.init_wm_max = s.wm_max;
-        s.init_wm_sum = s.wm_sum;
-        s.wm_k_ptr = p.k;
-        s.wm_n_kv = p.n_kv;
-        s.wm_q_tag = q_tag;
-        s.wm_skip_eps = p.skip_eps;
-    } else {
-        s.wm_max = s.init_wm_max;
-        s.wm_sum = s.init_wm_sum;
-    }
-    const int64_t c1_valid = std::min(c1, s.last_valid_cell + 1);
-    KeyBoxSheet * sheet = p.skip_eps > 0.0f ? get_box_sheet(p, sheet_lock, box_sheets) : nullptr;
+    const int64_t c1_valid = std::min(c1, find_last_valid_cell(p) + 1);
     const auto for_block = [&](int64_t first, int64_t n) {
         for (int64_t head_kv = 0; head_kv < p.n_head_kv; ++head_kv) {
             const char * k = p.k + head_kv * p.k_head_stride + first * p.k_cell_stride;
@@ -610,7 +331,7 @@ void attend_chunk(const ArgusK1Problem & p, int64_t c0, int64_t c1, float * part
                     with_row_type(p.v_type, [&](auto value_type) {
                         using TK = std::remove_const_t<std::remove_pointer_t<decltype(key_type)>>;
                         using TV = std::remove_const_t<std::remove_pointer_t<decltype(value_type)>>;
-                        attend_head(p, sheet, s, head_kv, first, reinterpret_cast<const TK *>(k), p.k_cell_stride / sizeof(TK),
+                        attend_head(p, s, head_kv, reinterpret_cast<const TK *>(k), p.k_cell_stride / sizeof(TK),
                                     reinterpret_cast<const TV *>(v), p.v_cell_stride / sizeof(TV), n);
                     });
                 });
@@ -625,15 +346,13 @@ void attend_chunk(const ArgusK1Problem & p, int64_t c0, int64_t c1, float * part
                 if (p.v_type == GGML_TYPE_F32) { std::memcpy(s.values.data() + c * p.dv, value, p.dv * sizeof(float)); }
                 else { ggml_get_type_traits(p.v_type)->to_float(value, s.values.data() + c * p.dv, p.dv); }
             }
-            attend_head(p, nullptr, s, head_kv, first, s.keys.data(), p.dk, s.values.data(), p.dv, n);
+            attend_head(p, s, head_kv, s.keys.data(), p.dk, s.values.data(), p.dv, n);
         }
     };
     for (int64_t b0 = c0; b0 < c1_valid; b0 += block) {
         const auto [first, last] = block_bias(p, b0, std::min(b0 + block, c1_valid), s.bias.data());
         if (first < last) { for_block(first, last - first); }
     }
-    argus_k1_record_layer_stats(p.layer_il, s.total_blocks, s.skipped_k_blocks, s.skipped_v_blocks,
-                                s.total_v_cells, s.skipped_v_cells);
     const int64_t stride = argus_k1_partial_floats(p);
     for (int64_t row = 0; row < rows; ++row) {
         float * partial = partials + row * stride;
@@ -680,11 +399,7 @@ ArgusK1Problem problem_of(const Call & call, const ggml_tensor * q, const ggml_t
     p.v = static_cast<const char *>(v->data); p.v_head_stride = v->nb[1]; p.v_cell_stride = v->nb[2];
     p.mask = static_cast<const char *>(mask->data) + call.mask_cell0 * ggml_type_size(mask->type);
     p.mask_type = mask->type; p.mask_token_stride = mask->nb[1];
-    const ArgusConfig cfg = argus_get_config();
     p.scale = call.scale;
-    p.skip_eps = cfg.skip_eps;
-    p.multipole = cfg.multipole_enabled;
-    p.top_r = cfg.top_r_enabled;
     if (call.mask_cell0 > 0 && k->view_src && k->view_offs >= static_cast<size_t>(call.mask_cell0) * k->nb[2]) {
         p.mask_cell0 = call.mask_cell0;
     }
@@ -712,9 +427,9 @@ void partials_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     if (ith == 0) {
         const uint64_t ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-        stat_global.kernel_ns.fetch_add(ns, std::memory_order_relaxed);
+        kernel_ns_global.fetch_add(ns, std::memory_order_relaxed);
         if (p.layer_il >= 0 && p.layer_il < ARGUS_MAX_TRACKED_LAYERS) {
-            stat_layers[p.layer_il].kernel_ns.fetch_add(ns, std::memory_order_relaxed);
+            kernel_ns_layers[p.layer_il].fetch_add(ns, std::memory_order_relaxed);
         }
     }
 }
@@ -735,9 +450,9 @@ void reduce_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     if (ith == 0) {
         const uint64_t ns = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-        stat_global.kernel_ns.fetch_add(ns, std::memory_order_relaxed);
+        kernel_ns_global.fetch_add(ns, std::memory_order_relaxed);
         if (p.layer_il >= 0 && p.layer_il < ARGUS_MAX_TRACKED_LAYERS) {
-            stat_layers[p.layer_il].kernel_ns.fetch_add(ns, std::memory_order_relaxed);
+            kernel_ns_layers[p.layer_il].fetch_add(ns, std::memory_order_relaxed);
         }
     }
 }
@@ -763,23 +478,6 @@ int argus_parse_layer_il(const ggml_tensor * k) {
         }
     }
     return 0;
-}
-
-void argus_k1_record_layer_stats(int il, uint64_t total_blocks, uint64_t skipped_k_blocks,
-                                 uint64_t skipped_v_blocks, uint64_t total_v_cells, uint64_t skipped_v_cells) {
-    if (total_blocks == 0 && total_v_cells == 0) { return; }
-    stat_global.total_blocks.fetch_add(total_blocks, std::memory_order_relaxed);
-    stat_global.skipped_k_blocks.fetch_add(skipped_k_blocks, std::memory_order_relaxed);
-    stat_global.skipped_v_blocks.fetch_add(skipped_v_blocks, std::memory_order_relaxed);
-    stat_global.total_v_cells.fetch_add(total_v_cells, std::memory_order_relaxed);
-    stat_global.skipped_v_cells.fetch_add(skipped_v_cells, std::memory_order_relaxed);
-    if (il >= 0 && il < ARGUS_MAX_TRACKED_LAYERS) {
-        stat_layers[il].total_blocks.fetch_add(total_blocks, std::memory_order_relaxed);
-        stat_layers[il].skipped_k_blocks.fetch_add(skipped_k_blocks, std::memory_order_relaxed);
-        stat_layers[il].skipped_v_blocks.fetch_add(skipped_v_blocks, std::memory_order_relaxed);
-        stat_layers[il].total_v_cells.fetch_add(total_v_cells, std::memory_order_relaxed);
-        stat_layers[il].skipped_v_cells.fetch_add(skipped_v_cells, std::memory_order_relaxed);
-    }
 }
 
 int64_t argus_k1_chunk_cells(int64_t n_kv) {
@@ -868,86 +566,24 @@ void argus_register_external_stats(ArgusK1Stats (*get_layer_fn)(int il), void (*
 }
 
 ArgusK1Stats argus_k1_stats() {
-    ArgusK1Stats total{
-        stat_global.total_blocks.load(std::memory_order_relaxed),
-        stat_global.skipped_k_blocks.load(std::memory_order_relaxed),
-        stat_global.skipped_v_blocks.load(std::memory_order_relaxed),
-        stat_global.total_v_cells.load(std::memory_order_relaxed),
-        stat_global.skipped_v_cells.load(std::memory_order_relaxed),
-        stat_global.kernel_ns.load(std::memory_order_relaxed),
-    };
+    ArgusK1Stats total{kernel_ns_global.load(std::memory_order_relaxed)};
     if (ext_get_layer_fn) {
-        for (int il = 0; il < ARGUS_MAX_TRACKED_LAYERS; ++il) {
-            const ArgusK1Stats ext = ext_get_layer_fn(il);
-            total.total_blocks     += ext.total_blocks;
-            total.skipped_k_blocks += ext.skipped_k_blocks;
-            total.skipped_v_blocks += ext.skipped_v_blocks;
-            total.total_v_cells    += ext.total_v_cells;
-            total.skipped_v_cells  += ext.skipped_v_cells;
-            total.kernel_ns        += ext.kernel_ns;
-        }
+        for (int il = 0; il < ARGUS_MAX_TRACKED_LAYERS; ++il) { total.kernel_ns += ext_get_layer_fn(il).kernel_ns; }
     }
     return total;
 }
 
 ArgusK1Stats argus_k1_layer_stats(int il) {
     if (il < 0 || il >= ARGUS_MAX_TRACKED_LAYERS) { return {}; }
-    ArgusK1Stats res{
-        stat_layers[il].total_blocks.load(std::memory_order_relaxed),
-        stat_layers[il].skipped_k_blocks.load(std::memory_order_relaxed),
-        stat_layers[il].skipped_v_blocks.load(std::memory_order_relaxed),
-        stat_layers[il].total_v_cells.load(std::memory_order_relaxed),
-        stat_layers[il].skipped_v_cells.load(std::memory_order_relaxed),
-        stat_layers[il].kernel_ns.load(std::memory_order_relaxed),
-    };
-    if (ext_get_layer_fn) {
-        const ArgusK1Stats ext = ext_get_layer_fn(il);
-        res.total_blocks     += ext.total_blocks;
-        res.skipped_k_blocks += ext.skipped_k_blocks;
-        res.skipped_v_blocks += ext.skipped_v_blocks;
-        res.total_v_cells    += ext.total_v_cells;
-        res.skipped_v_cells  += ext.skipped_v_cells;
-        res.kernel_ns        += ext.kernel_ns;
-    }
+    ArgusK1Stats res{kernel_ns_layers[il].load(std::memory_order_relaxed)};
+    if (ext_get_layer_fn) { res.kernel_ns += ext_get_layer_fn(il).kernel_ns; }
     return res;
 }
 
 void argus_k1_reset_stats() {
-    stat_global.total_blocks.store(0, std::memory_order_relaxed);
-    stat_global.skipped_k_blocks.store(0, std::memory_order_relaxed);
-    stat_global.skipped_v_blocks.store(0, std::memory_order_relaxed);
-    stat_global.total_v_cells.store(0, std::memory_order_relaxed);
-    stat_global.skipped_v_cells.store(0, std::memory_order_relaxed);
-    stat_global.kernel_ns.store(0, std::memory_order_relaxed);
-    for (int i = 0; i < ARGUS_MAX_TRACKED_LAYERS; ++i) {
-        stat_layers[i].total_blocks.store(0, std::memory_order_relaxed);
-        stat_layers[i].skipped_k_blocks.store(0, std::memory_order_relaxed);
-        stat_layers[i].skipped_v_blocks.store(0, std::memory_order_relaxed);
-        stat_layers[i].total_v_cells.store(0, std::memory_order_relaxed);
-        stat_layers[i].skipped_v_cells.store(0, std::memory_order_relaxed);
-        stat_layers[i].kernel_ns.store(0, std::memory_order_relaxed);
-    }
+    kernel_ns_global.store(0, std::memory_order_relaxed);
+    for (auto & ns : kernel_ns_layers) { ns.store(0, std::memory_order_relaxed); }
     if (ext_reset_fn) { ext_reset_fn(); }
-}
-
-void argus_k1_print_summary() {
-    const ArgusK1Stats s = argus_k1_stats();
-    const ArgusMoeStats m = argus_moe_stats ? argus_moe_stats() : ArgusMoeStats{};
-    if (s.total_blocks > 0 || s.total_v_cells > 0) {
-        const double k_pct = s.total_blocks ? 100.0 * double(s.skipped_k_blocks) / double(s.total_blocks) : 0.0;
-        const double v_pct = s.total_v_cells ? 100.0 * double(s.skipped_v_cells) / double(s.total_v_cells) : 0.0;
-        std::fprintf(stderr,
-                     "[ARGUS Telemetry] K-blocks skipped: %llu / %llu (%.2f%%) | V-cells skipped: %llu / %llu (%.2f%%)\n",
-                     (unsigned long long) s.skipped_k_blocks, (unsigned long long) s.total_blocks, k_pct,
-                     (unsigned long long) s.skipped_v_cells, (unsigned long long) s.total_v_cells, v_pct);
-    }
-    if (m.total_routed > 0) {
-        const double hit_pct = 100.0 * double(m.hot_hits) / double(m.total_routed);
-        std::fprintf(stderr,
-                     "[ARGUS MoE Cache] Hot-expert hits: %llu / %llu (%.2f%%) | Promotions: %llu | Demotions: %llu\n",
-                     (unsigned long long) m.hot_hits, (unsigned long long) m.total_routed, hit_pct,
-                     (unsigned long long) m.promotions, (unsigned long long) m.demotions);
-    }
 }
 
 ggml_tensor * argus_ggml_decode_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,

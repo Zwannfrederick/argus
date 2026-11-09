@@ -19,16 +19,6 @@
 
 using ArgusNamedTensors = std::vector<std::pair<std::string, ggml_tensor *>>;
 
-struct ArgusMoeStats {
-    uint64_t total_routed = 0;
-    uint64_t hot_hits = 0;
-    uint64_t promotions = 0;
-    uint64_t demotions = 0;
-    uint64_t advised_tensors = 0;
-    uint64_t advised_bytes = 0;
-    uint64_t locked_bytes = 0;
-};
-
 struct ArgusMoeLayerResidency {
     size_t total_bytes = 0;
     size_t resident_bytes = 0;
@@ -44,24 +34,12 @@ bool argus_layer_prefill_requested();
 bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch);
 uint64_t argus_p3_engaged_calls();
 
-// Apply POSIX_MADV_RANDOM to all host-resident MoE expert tensors and initialize
-// per-layer hot-expert tracking tables.
+// Record each layer's host-resident MoE expert tensors and apply the configured madvise policy
+// (POSIX_MADV_RANDOM under ARGUS_MADV_RANDOM, otherwise ARGUS_MMAP_POLICY).
 void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_layer);
 
 // Query OS page-cache residency (via mincore) of one layer's host MoE expert tensors.
 ArgusMoeLayerResidency argus_moe_layer_residency(int il);
-
-// Evict one layer's host MoE expert pages from OS page cache (MADV_DONTNEED) for cold-cache I/O benchmarks.
-void argus_moe_evict_layer_pages(int il);
-
-// Attach an in-place CPU routing observer on `cur` that reads `selected_experts` and maintains
-// the per-layer top-K hot expert working set in active OS page cache.
-ggml_tensor * argus_moe_observe_routing(ggml_context * ctx, ggml_tensor * cur, ggml_tensor * selected_experts,
-                                        ggml_tensor * up_exps, ggml_tensor * gate_exps,
-                                        ggml_tensor * down_exps, ggml_tensor * gate_up_exps, int il);
-
-__attribute__((weak)) ArgusMoeStats argus_moe_stats();
-__attribute__((weak)) void argus_moe_reset_stats();
 
 // Host-resident expert tensors ("blk.<layer>.*_exps*") of one layer; empty if none.
 std::vector<ggml_tensor *> argus_layer_experts(const ArgusNamedTensors & model_tensors, int layer);

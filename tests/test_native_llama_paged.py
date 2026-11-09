@@ -199,6 +199,8 @@ def test_cuda_tier_migration_and_attention(tmp_path):
                       ["-DARGUS_CUDA", f"-I{cuda}/include", str(ROOT / "argus_cache/csrc/ggml_disk_buffer.cpp"),
                        str(ROOT / "argus_cache/csrc/ggml_disk_gpu.cpp"),
                        str(ROOT / "argus_cache/csrc/ggml_kv_policy.cpp"),
+                       # S1 records kernel time and layer ids through K1's stats registry.
+                       str(ROOT / "argus_cache/csrc/ggml_decode_attention.cpp"),
                        *map(str, objects), f"-L{cuda}/lib64", f"-Wl,-rpath,{cuda}/lib64",
                        "-Wl,--wrap=pwrite", "-Wl,--wrap=pread", "-pthread"],
                       ["-lggml-base", "-lggml-cpu", "-lggml", "-lcudart"])
