@@ -136,6 +136,7 @@ struct Problem {
     __half2 * v_boxes;
     float * tail_norms;
     unsigned long long * stats_out;
+    int k_type, v_type;  // GGML_TYPE_F16, or Q8_0 / Q4_0 for a mirror kept in the host's blocks
 };
 
 __device__ float warp_sum(float x) {
@@ -164,10 +165,36 @@ __device__ uint64_t gpu_block_tag(const char * base, size_t stride_bytes, int n)
     return ((h >> 16) | 1ULL) | (static_cast<uint64_t>(n) << 48);
 }
 
-// n rows of one KV head, from cell `first`, into the shared tile (16-byte global loads).
+// Pair w of a Q8_0 / Q4_0 row, rounded to F16 exactly as dequant_mirror_kernel rounds it, so a
+// quantized mirror yields the same tile, and the same output, as the F16 mirror it replaces.
+__device__ __half2 quant_pair(const char * row, int type, int w) {
+    const int e = 2 * w, blk = e / 32, lane = e % 32;
+    if (type == GGML_TYPE_Q8_0) {
+        const char * b = row + blk * 34;
+        const float d = __half2float(*reinterpret_cast<const __half *>(b));
+        const int8_t * qs = reinterpret_cast<const int8_t *>(b + 2);
+        return __halves2half2(__float2half_rn(d * static_cast<float>(qs[lane])),
+                              __float2half_rn(d * static_cast<float>(qs[lane + 1])));
+    }
+    const char * b = row + blk * 18;
+    const float d = __half2float(*reinterpret_cast<const __half *>(b));
+    const uint8_t * qs = reinterpret_cast<const uint8_t *>(b + 2);
+    const int lo = lane < 16 ? (qs[lane] & 0x0F) : (qs[lane - 16] >> 4);
+    const int hi = lane < 16 ? (qs[lane + 1] & 0x0F) : (qs[lane - 15] >> 4);
+    return __halves2half2(__float2half_rn(d * static_cast<float>(lo - 8)), __float2half_rn(d * static_cast<float>(hi - 8)));
+}
+
+// n rows of one KV head, from cell `first`, into the shared tile (16-byte global loads for F16).
 template <int D>
-__device__ void load_tile(const char * base, size_t head_stride, size_t cell_stride, int head_kv, int first, int n,
-                          __half2 (*tile)[row_words<D>]) {
+__device__ void load_tile(const char * base, size_t head_stride, size_t cell_stride, int type, int head_kv, int first,
+                          int n, __half2 (*tile)[row_words<D>]) {
+    if (type != GGML_TYPE_F16) {
+        for (int i = threadIdx.x; i < n * (D / 2); i += blockDim.x) {
+            const int c = i / (D / 2), w = i % (D / 2);
+            tile[c][w] = quant_pair(base + head_kv * head_stride + (first + c) * cell_stride, type, w);
+        }
+        return;
+    }
     constexpr int units = D / 8;  // 16-byte units per row
     for (int i = threadIdx.x; i < n * units; i += blockDim.x) {
         const int c = i / units, u = i % units;
@@ -179,8 +206,16 @@ __device__ void load_tile(const char * base, size_t head_stride, size_t cell_str
 }
 
 template <int D>
-__device__ void load_tile_masked(const char * base, size_t head_stride, size_t cell_stride, int head_kv, int first, int n,
-                                 uint32_t active_mask, __half2 (*tile)[row_words<D>]) {
+__device__ void load_tile_masked(const char * base, size_t head_stride, size_t cell_stride, int type, int head_kv,
+                                 int first, int n, uint32_t active_mask, __half2 (*tile)[row_words<D>]) {
+    if (type != GGML_TYPE_F16) {
+        for (int i = threadIdx.x; i < n * (D / 2); i += blockDim.x) {
+            const int c = i / (D / 2), w = i % (D / 2);
+            if (!(active_mask & (1u << c))) { continue; }
+            tile[c][w] = quant_pair(base + head_kv * head_stride + (first + c) * cell_stride, type, w);
+        }
+        return;
+    }
     constexpr int units = D / 8;
     for (int i = threadIdx.x; i < n * units; i += blockDim.x) {
         const int c = i / units, u = i % units;
@@ -257,7 +292,7 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
         for (int ri = 0; ri < n_refs; ++ri) {
             const int t_ref = refs[ri], n_ref = min(T, last_valid_cell + 1 - t_ref);
             __syncthreads();
-            load_tile<D>(p.k, p.k_head, p.k_cell, head_kv, t_ref, n_ref, tile);
+            load_tile<D>(p.k, p.k_head, p.k_cell, p.k_type, head_kv, t_ref, n_ref, tile);
             __syncthreads();
             if (active) {
                 float dot = 0.0f;
@@ -402,7 +437,7 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
         }
         const bool need_build_box = can_box && !has_box;
         __syncthreads();  // the previous tile's V is no longer read
-        load_tile<D>(p.k, p.k_head, p.k_cell, head_kv, t0, n, tile);
+        load_tile<D>(p.k, p.k_head, p.k_cell, p.k_type, head_kv, t0, n, tile);
         __syncthreads();
         if (need_build_box) {
             __half2 * box_mu  = p.boxes + slot * D;
@@ -541,7 +576,7 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
             if (threadIdx.x == 0) {
                 v_skip += static_cast<unsigned int>(n - __popc(active_mask));
             }
-            load_tile_masked<D>(p.v, p.v_head, p.v_cell, head_kv, t0, n, active_mask, tile);
+            load_tile_masked<D>(p.v, p.v_head, p.v_cell, p.v_type, head_kv, t0, n, active_mask, tile);
             __syncthreads();
             if (active) {
                 float hot_sum = 0.0f;
@@ -572,7 +607,7 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
             }
             continue;
         }
-        load_tile<D>(p.v, p.v_head, p.v_cell, head_kv, t0, n, tile);
+        load_tile<D>(p.v, p.v_head, p.v_cell, p.v_type, head_kv, t0, n, tile);
         __syncthreads();
         if (need_build_box) {
             if (p.v_boxes != nullptr) {
@@ -669,25 +704,34 @@ __global__ void reduce_partials(const float * partials, float * out, int chunks,
 // grid (rows, ceil(width / 256)), block 256: row r of `rows` (F32) goes, rounded to F16 like
 // GGML's CPU conversion (to nearest, ties to even), to mirror row min(indices[r], cells)
 // and to host row indices[r] (F16, Q8_0, or Q4_0).
+// A mirror of the host's type (mirror_quant) gets the same blocks as the host row; an F16 mirror
+// gets the row rounded to F16.
 __global__ void tier_append(const char * rows, size_t row_stride, const int64_t * indices, int width,
-                            char * host, size_t host_row_bytes, int host_type, __half * mirror, long long cells) {
+                            char * host, size_t host_row_bytes, int host_type, char * mirror, bool mirror_quant,
+                            long long cells) {
     const int r = blockIdx.x, e = blockIdx.y * blockDim.x + threadIdx.x;
     if (e >= width) { return; }
     const long long target = indices[r];
     const float x = reinterpret_cast<const float *>(rows + r * row_stride)[e];
     const __half value = __float2half_rn(x);
-    mirror[min(target, cells) * width + e] = value;
+    if (!mirror_quant) { reinterpret_cast<__half *>(mirror)[min(target, cells) * width + e] = value; }
     if (host_type == GGML_TYPE_F16) {
         reinterpret_cast<__half *>(host + target * host_row_bytes)[e] = value;
         return;
     }
     const int lane = threadIdx.x % 32, blk = e / 32;
+    char * const mrow = mirror_quant ? mirror + min(target, cells) * host_row_bytes : nullptr;
     if (host_type == GGML_TYPE_Q8_0) {
         const float amax = warp_max(fabsf(x));
         const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
-        char * dst = host + target * host_row_bytes + blk * 34;
-        if (lane == 0) { *reinterpret_cast<__half *>(dst) = __float2half_rn(d); }
-        reinterpret_cast<int8_t *>(dst + 2)[lane] = static_cast<int8_t>(roundf(x * id));
+        const __half dh = __float2half_rn(d);
+        const int8_t q = static_cast<int8_t>(roundf(x * id));
+        char * const dsts[2] = {host + target * host_row_bytes + blk * 34, mrow ? mrow + blk * 34 : nullptr};
+        for (char * dst : dsts) {
+            if (!dst) { continue; }
+            if (lane == 0) { *reinterpret_cast<__half *>(dst) = dh; }
+            reinterpret_cast<int8_t *>(dst + 2)[lane] = q;
+        }
     } else if (host_type == GGML_TYPE_Q4_0) {
         float amax = fabsf(x), vmax = x;
         #pragma unroll
@@ -699,12 +743,14 @@ __global__ void tier_append(const char * rows, size_t row_stride, const int64_t 
         }
         const float d = vmax / -8.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
         const float x_hi = __shfl_down_sync(0xffffffffu, x, 16);
-        char * dst = host + target * host_row_bytes + blk * 18;
-        if (lane == 0) { *reinterpret_cast<__half *>(dst) = __float2half_rn(d); }
-        if (lane < 16) {
-            const uint8_t q0 = static_cast<uint8_t>(min(15, max(0, static_cast<int>(x * id + 8.5f))));
-            const uint8_t q1 = static_cast<uint8_t>(min(15, max(0, static_cast<int>(x_hi * id + 8.5f))));
-            reinterpret_cast<uint8_t *>(dst + 2)[lane] = static_cast<uint8_t>(q0 | (q1 << 4));
+        const __half dh = __float2half_rn(d);
+        const uint8_t q0 = static_cast<uint8_t>(min(15, max(0, static_cast<int>(x * id + 8.5f))));
+        const uint8_t q1 = static_cast<uint8_t>(min(15, max(0, static_cast<int>(x_hi * id + 8.5f))));
+        char * const dsts[2] = {host + target * host_row_bytes + blk * 18, mrow ? mrow + blk * 18 : nullptr};
+        for (char * dst : dsts) {
+            if (!dst) { continue; }
+            if (lane == 0) { *reinterpret_cast<__half *>(dst) = dh; }
+            if (lane < 16) { reinterpret_cast<uint8_t *>(dst + 2)[lane] = static_cast<uint8_t>(q0 | (q1 << 4)); }
         }
     }
 }
@@ -735,7 +781,7 @@ Problem problem_of(const ggml_tensor * dst) {
             sheet ? sheet->d_boxes : nullptr,
             sheet ? sheet->d_v_boxes : nullptr,
             sheet ? sheet->d_tail_norms : nullptr,
-            stats_out};
+            stats_out, static_cast<int>(k->type), static_cast<int>(v->type)};
 }
 
 template <int D>
@@ -757,7 +803,8 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
         const dim3 grid(static_cast<unsigned>(rows->ne[1]), static_cast<unsigned>((width + 255) / 256));
         tier_append<<<grid, 256, 0, stream>>>(static_cast<const char *>(rows->data), rows->nb[1],
             static_cast<const int64_t *>(indices->data), width, static_cast<char *>(host->data), host->nb[1],
-            static_cast<int>(host->type), static_cast<__half *>(mirror->data), static_cast<long long>(mirror->ne[1] - 1));
+            static_cast<int>(host->type), static_cast<char *>(mirror->data), mirror->type != GGML_TYPE_F16,
+            static_cast<long long>(mirror->ne[1] - 1));
         check(cudaGetLastError());
         return;
     }
@@ -829,15 +876,21 @@ namespace {
 ggml_tensor * decode_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
                            int64_t mask_cell0, float scale, bool final) {
     const int64_t d = k->ne[0];
+    // F16 rows take 16-byte loads; quantized rows need 8-byte strides for gpu_block_tag's reads.
+    const auto kv_ok = [](const ggml_tensor * t) {
+        if (t->type == GGML_TYPE_F16) {
+            return t->nb[0] == sizeof(ggml_fp16_t) && t->nb[1] % 16 == 0 && t->nb[2] % 16 == 0;
+        }
+        return (t->type == GGML_TYPE_Q8_0 || t->type == GGML_TYPE_Q4_0) && t->nb[0] == ggml_type_size(t->type) &&
+               t->nb[1] % 8 == 0 && t->nb[2] % 8 == 0;
+    };
     const bool supported =
         (d == 64 || d == 128 || d == 256 || d == 512) && v->ne[0] == d && q->ne[0] == d &&
-        q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
-        q->nb[0] == sizeof(float) && k->nb[0] == sizeof(ggml_fp16_t) && v->nb[0] == sizeof(ggml_fp16_t) &&
+        q->type == GGML_TYPE_F32 && kv_ok(k) && kv_ok(v) && q->nb[0] == sizeof(float) &&
         q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 && k->ne[1] == v->ne[1] && k->ne[2] == v->ne[2] &&
         k->ne[2] > 0 && q->ne[1] % k->ne[1] == 0 &&
         (mask->type == GGML_TYPE_F16 || mask->type == GGML_TYPE_F32) && mask->ne[1] >= q->ne[2] &&
-        mask_cell0 >= 0 && mask->ne[0] >= mask_cell0 + k->ne[2] && mask->ne[2] == 1 && mask->ne[3] == 1 &&
-        k->nb[1] % 16 == 0 && k->nb[2] % 16 == 0 && v->nb[1] % 16 == 0 && v->nb[2] % 16 == 0;
+        mask_cell0 >= 0 && mask->ne[0] >= mask_cell0 + k->ne[2] && mask->ne[2] == 1 && mask->ne[3] == 1;
     if (!supported) { return nullptr; }
     const int64_t rows_total = q->ne[1] * q->ne[2], group = q->ne[1] / k->ne[1];
     const int64_t chunks = (k->ne[2] + chunk_cells - 1) / chunk_cells;
@@ -866,7 +919,7 @@ ggml_tensor * argus_ggml_cuda_tier_append(ggml_context * ctx, ggml_tensor * mirr
                                           ggml_tensor * indices, const ggml_tensor * host) {
     const bool valid_host = host->type == GGML_TYPE_F16 ||
                             ((host->type == GGML_TYPE_Q8_0 || host->type == GGML_TYPE_Q4_0) && host->ne[0] % 32 == 0);
-    if (mirror->type != GGML_TYPE_F16 || !valid_host || rows->type != GGML_TYPE_F32 ||
+    if ((mirror->type != GGML_TYPE_F16 && mirror->type != host->type) || !valid_host || rows->type != GGML_TYPE_F32 ||
         indices->type != GGML_TYPE_I64 || rows->ne[0] != mirror->ne[0] || host->ne[0] != mirror->ne[0] ||
         rows->nb[0] != sizeof(float) || !ggml_is_contiguous(indices) || indices->ne[0] != rows->ne[1] ||
         rows->ne[2] != 1 || rows->ne[3] != 1 || host->nb[1] != ggml_row_size(host->type, host->ne[0])) {

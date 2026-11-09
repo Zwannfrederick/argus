@@ -1,0 +1,24 @@
+{
+ "quantized mirror (default)": {
+  "prompt_n": 85398,
+  "prompt_s": 185.9,
+  "decode_tok_s": 14.82,
+  "predicted_n": 123,
+  "vram_mib_end": 2653,
+  "needle_found": true,
+  "answer_head": "739215\n\nThis codebase implements **ARGUS**, a heterogeneous Key-Value (KV) cache management runtime designed for large language model inference. It provides a c",
+  "tiers": [],
+  "s1": []
+ },
+ "f16 mirror": {
+  "prompt_n": 85398,
+  "prompt_s": 188.6,
+  "decode_tok_s": 15.66,
+  "predicted_n": 123,
+  "vram_mib_end": 2653,
+  "needle_found": true,
+  "answer_head": "739215\n\nThis codebase implements **ARGUS**, a heterogeneous Key-Value (KV) cache management runtime designed for large language model inference. It provides a c",
+  "tiers": [],
+  "s1": []
+ }
+}

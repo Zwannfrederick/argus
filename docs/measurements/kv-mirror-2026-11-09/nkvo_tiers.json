@@ -1,0 +1,33 @@
+{
+ "nkvo + quantized mirror": {
+  "prompt_n": 85398,
+  "prompt_s": 203.4,
+  "decode_tok_s": 13.8,
+  "predicted_n": 160,
+  "vram_mib_end": 2721,
+  "needle_found": true,
+  "answer_head": "739215\n\nThis codebase implements **ARGUS**, a heterogeneous KV-cache management runtime designed for large language models. It provides a configurable system to",
+  "tiers": [
+   "ARGUS KV tiers: cells [0, 131072) of 131072 mirrored in device memory (720.0 MiB, budget 1618.2 MiB, auto)"
+  ],
+  "s1": [
+   "ARGUS S1: decode attention on the GPU mirror"
+  ]
+ },
+ "nkvo + f16 mirror": {
+  "prompt_n": 85398,
+  "prompt_s": 203.9,
+  "decode_tok_s": 13.38,
+  "predicted_n": 121,
+  "vram_mib_end": 3617,
+  "needle_found": true,
+  "answer_head": "739215\n\nThis codebase implements **ARGUS**, a heterogeneous Key-Value (KV) cache management runtime designed for large language model inference. It provides a c",
+  "tiers": [
+   "ARGUS KV tiers: cells [0, 82688) of 131072 mirrored in device memory (1615.0 MiB, budget 1618.2 MiB, auto)"
+  ],
+  "s1": [
+   "ARGUS S1: decode attention on the GPU mirror",
+   "ARGUS S1: split decode attention (GPU mirror + K1 on host)"
+  ]
+ }
+}

@@ -132,7 +132,9 @@ double run(const Case & c) {
     return worst / value_scale;
 }
 
-double run_mixed_precision(ggml_type host_type) {
+// mirror_type F16: the mirror holds host values rounded to F16 (C1). mirror_type == host_type: the mirror
+// holds the host's quantized blocks and the kernel dequantizes while loading its tile.
+double run_mixed_precision(ggml_type host_type, ggml_type mirror_type, std::vector<float> * result_out) {
     const Case c{256, 16, 2, 1024, 1, 1000, 512};
     ggml_backend_t gpu = ggml_backend_cuda_init(0), cpu = ggml_backend_cpu_init();
     require(gpu && cpu, "backends");
@@ -143,8 +145,8 @@ double run_mixed_precision(ggml_type host_type) {
     auto * k = ggml_new_tensor_3d(host_ctx, host_type, c.d, c.n_head_kv, c.n_kv);
     auto * v = ggml_new_tensor_3d(host_ctx, host_type, c.d, c.n_head_kv, c.n_kv);
     auto * mask = ggml_new_tensor_2d(host_ctx, GGML_TYPE_F16, c.n_kv, c.n_tokens);
-    auto * k_dev = ggml_new_tensor_3d(dev_ctx, GGML_TYPE_F16, c.d, c.n_head_kv, c.gpu_cells);
-    auto * v_dev = ggml_new_tensor_3d(dev_ctx, GGML_TYPE_F16, c.d, c.n_head_kv, c.gpu_cells);
+    auto * k_dev = ggml_new_tensor_3d(dev_ctx, mirror_type, c.d, c.n_head_kv, c.gpu_cells);
+    auto * v_dev = ggml_new_tensor_3d(dev_ctx, mirror_type, c.d, c.n_head_kv, c.gpu_cells);
     ggml_backend_buffer_t host_buf = ggml_backend_alloc_ctx_tensors(host_ctx, cpu);
     ggml_backend_buffer_t dev_buf = ggml_backend_alloc_ctx_tensors(dev_ctx, gpu);
 
@@ -176,8 +178,13 @@ double run_mixed_precision(ggml_type host_type) {
     ggml_backend_tensor_set(k, kb.data(), 0, kb.size());
     ggml_backend_tensor_set(v, vb.data(), 0, vb.size());
     ggml_backend_tensor_set(mask, mh.data(), 0, ggml_nbytes(mask));
-    ggml_backend_tensor_set(k_dev, kh_dev.data(), 0, ggml_nbytes(k_dev));
-    ggml_backend_tensor_set(v_dev, vh_dev.data(), 0, ggml_nbytes(v_dev));
+    if (mirror_type == GGML_TYPE_F16) {
+        ggml_backend_tensor_set(k_dev, kh_dev.data(), 0, ggml_nbytes(k_dev));
+        ggml_backend_tensor_set(v_dev, vh_dev.data(), 0, ggml_nbytes(v_dev));
+    } else {
+        ggml_backend_tensor_set(k_dev, kb.data(), 0, ggml_nbytes(k_dev));
+        ggml_backend_tensor_set(v_dev, vb.data(), 0, ggml_nbytes(v_dev));
+    }
 
     const float scale = 1.0f / std::sqrt(float(c.d));
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 64 + ggml_graph_overhead(), nullptr, true});
@@ -197,6 +204,7 @@ double run_mixed_precision(ggml_type host_type) {
     require(ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS, "mixed-precision graph compute");
     std::vector<float> result(ggml_nelements(out));
     ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
+    if (result_out) { *result_out = result; }
 
     const int64_t group = c.n_head / c.n_head_kv;
     double worst = 0.0, value_scale = 0.0;
@@ -233,6 +241,63 @@ double run_mixed_precision(ggml_type host_type) {
     ggml_backend_free(cpu);
     return worst / value_scale;
 }
+
+// A decode append writes the new row to pinned host KV and to the mirror. A mirror of the host's
+// type must hold the same bytes as the host row; an F16 mirror holds the row rounded to F16.
+bool run_tier_append(ggml_type host_type, ggml_type mirror_type) {
+    const int64_t width = 512, n_cells = 64, n_rows = 3;
+    ggml_backend_t gpu = ggml_backend_cuda_init(0);
+    require(gpu != nullptr, "cuda backend");
+    ggml_context * host_ctx = ggml_init({ggml_tensor_overhead() * 4, nullptr, true});
+    ggml_context * dev_ctx = ggml_init({ggml_tensor_overhead() * 4, nullptr, true});
+    auto * host = ggml_new_tensor_2d(host_ctx, host_type, width, n_cells);
+    auto * mirror = ggml_new_tensor_2d(dev_ctx, mirror_type, width, n_cells + 1);
+    auto * rows = ggml_new_tensor_2d(dev_ctx, GGML_TYPE_F32, width, n_rows);
+    auto * indices = ggml_new_tensor_1d(dev_ctx, GGML_TYPE_I64, n_rows);
+    ggml_backend_buffer_t host_buf = ggml_backend_alloc_ctx_tensors_from_buft(host_ctx, ggml_backend_cuda_host_buffer_type());
+    ggml_backend_buffer_t dev_buf = ggml_backend_alloc_ctx_tensors(dev_ctx, gpu);
+    ggml_backend_buffer_clear(host_buf, 0);
+    ggml_backend_buffer_clear(dev_buf, 0);
+    std::mt19937 rng(7);
+    std::normal_distribution<float> normal(0.0f, 1.0f);
+    std::vector<float> rv(width * n_rows);
+    for (auto & x : rv) { x = normal(rng); }
+    const int64_t idx[n_rows] = {5, 17, 63};
+    ggml_backend_tensor_set(rows, rv.data(), 0, ggml_nbytes(rows));
+    ggml_backend_tensor_set(indices, idx, 0, sizeof(idx));
+
+    ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 16 + ggml_graph_overhead(), nullptr, true});
+    ggml_tensor * out = argus_ggml_cuda_tier_append(ctx, mirror, rows, indices, host);
+    require(out != nullptr, "tier append declined");
+    ggml_cgraph * graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, out);
+    require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS, "tier append compute");
+    ggml_backend_synchronize(gpu);
+
+    const size_t row_bytes = ggml_row_size(host_type, width), mrow_bytes = ggml_row_size(mirror_type, width);
+    std::vector<char> m(ggml_nbytes(mirror));
+    ggml_backend_tensor_get(mirror, m.data(), 0, m.size());
+    bool ok = true;
+    for (int64_t r = 0; r < n_rows; ++r) {
+        const char * h = static_cast<const char *>(host->data) + idx[r] * row_bytes;
+        const char * mr = m.data() + idx[r] * mrow_bytes;
+        if (mirror_type == host_type) {
+            ok = ok && std::memcmp(h, mr, row_bytes) == 0;
+        } else {
+            for (int64_t e = 0; e < width; ++e) {
+                const ggml_fp16_t want = ggml_fp32_to_fp16(rv[r * width + e]);
+                ok = ok && std::memcmp(&want, mr + e * sizeof(ggml_fp16_t), sizeof(want)) == 0;
+            }
+        }
+    }
+    ggml_free(ctx);
+    ggml_backend_buffer_free(host_buf);
+    ggml_backend_buffer_free(dev_buf);
+    ggml_free(host_ctx);
+    ggml_free(dev_ctx);
+    ggml_backend_free(gpu);
+    return ok;
+}
 } // namespace
 
 int main() try {
@@ -254,9 +319,23 @@ int main() try {
         require(error < 2e-6, "split attention is not within fp32 rounding of the float64 reference");
     }
     for (ggml_type ht : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
-        const double c1_err = run_mixed_precision(ht);
+        std::vector<float> f16_mirror, quant_mirror;
+        const double c1_err = run_mixed_precision(ht, GGML_TYPE_F16, &f16_mirror);
         std::printf("c1_mixed_tier host_type=%s c1_err=%.3g\n", ggml_type_name(ht), c1_err);
         require(c1_err < 2e-6, "C1 mixed-precision split attention is not within fp32 rounding of reference");
+        const double q_err = run_mixed_precision(ht, ht, &quant_mirror);
+        const bool identical = f16_mirror.size() == quant_mirror.size() &&
+                               std::memcmp(f16_mirror.data(), quant_mirror.data(), f16_mirror.size() * sizeof(float)) == 0;
+        std::printf("quantized_mirror type=%s err=%.3g identical_to_f16_mirror=%d\n", ggml_type_name(ht), q_err, identical);
+        require(q_err < 2e-6, "quantized mirror split attention is not within fp32 rounding of reference");
+        require(identical, "quantized mirror must give bit-identical output to the F16 mirror of the same values");
+    }
+    for (ggml_type ht : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
+        for (ggml_type mt : {GGML_TYPE_F16, ht}) {
+            const bool ok = run_tier_append(ht, mt);
+            std::printf("tier_append host=%s mirror=%s ok=%d\n", ggml_type_name(ht), ggml_type_name(mt), ok);
+            require(ok, "tier append wrote the wrong mirror row");
+        }
     }
     std::printf("ok\n");
     return 0;

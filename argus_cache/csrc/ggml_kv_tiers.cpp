@@ -49,10 +49,23 @@ bool detached = false;                            // under registry_lock: mirror
 std::weak_ptr<Allocation> arena;                  // under registry_lock: the device memory mirrors live in
 std::unordered_map<const ggml_tensor *, Entry> registry; // host tensor -> entry, under registry_lock
 
-// Copy `cells` rows from `host` (F16, Q8_0, or Q4_0) into `device` (always F16 on GPU).
+// A Q8_0 / Q4_0 host is mirrored in its own blocks (the GPU kernels dequantize while loading their
+// tile, bit-identical to an F16 mirror of the same values) at a fraction of F16's VRAM. F16 stays
+// for F16 hosts, for rows whose strides the kernels cannot take (decode then falls back to K1),
+// and under ARGUS_KV_MIRROR_F16=1, the A/B reference.
+ggml_type mirror_type_for(const ggml_tensor * host) {
+    static const bool force_f16 = [] {
+        const char * v = std::getenv("ARGUS_KV_MIRROR_F16");
+        return v && v[0] == '1';
+    }();
+    const bool quant = host->type == GGML_TYPE_Q8_0 || host->type == GGML_TYPE_Q4_0;
+    return quant && !force_f16 && ggml_row_size(host->type, host->ne[0]) % 8 == 0 ? host->type : GGML_TYPE_F16;
+}
+
+// Copy `cells` rows from `host` (F16, Q8_0, or Q4_0) into `device` (the host's type, or F16).
 void sync_mirror_from_host(const ggml_tensor * host, ggml_tensor * device, int64_t cells) {
     if (cells <= 0 || !host || !device) { return; }
-    if (host->type == GGML_TYPE_F16) {
+    if (host->type == device->type) {
         ggml_backend_tensor_set(device, host->data, 0, static_cast<size_t>(cells) * host->nb[1]);
         return;
     }
@@ -120,7 +133,8 @@ bool allocate(ggml_backend_dev_t dev, std::vector<std::pair<const ggml_tensor *,
     std::vector<size_t> offsets;
     size_t size = 0;
     for (const auto & [host, entry] : pending) {
-        ggml_tensor * mirror = ggml_new_tensor_2d(allocation->ctx, GGML_TYPE_F16, host->ne[0], std::min(cells, host->ne[1]) + 1);
+        ggml_tensor * mirror = ggml_new_tensor_2d(allocation->ctx, mirror_type_for(host), host->ne[0],
+                                                  std::min(cells, host->ne[1]) + 1);
         ggml_format_name(mirror, "argus_mirror_%s", host->name);
         mirrors.push_back(mirror);
         offsets.push_back(size);
@@ -175,7 +189,7 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
         size_t bytes_per_cell = 0;
         int64_t longest = 0;
         for (const auto & [host, entry] : entries) {
-            bytes_per_cell += ggml_row_size(GGML_TYPE_F16, host->ne[0]);
+            bytes_per_cell += ggml_row_size(mirror_type_for(host), host->ne[0]);
             longest = std::max(longest, host->ne[1]);
         }
         const size_t full_kv_bytes = static_cast<size_t>(longest + 1) * bytes_per_cell;
@@ -275,8 +289,8 @@ bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, gg
         k->ne[2] > keys.cells || v->ne[2] > values.cells) {
         return false;
     }
-    const size_t k_nb1 = static_cast<size_t>(k->ne[0]) * sizeof(ggml_fp16_t), k_nb2 = keys.device->nb[1];
-    const size_t v_nb1 = static_cast<size_t>(v->ne[0]) * sizeof(ggml_fp16_t), v_nb2 = values.device->nb[1];
+    const size_t k_nb1 = ggml_row_size(keys.device->type, k->ne[0]), k_nb2 = keys.device->nb[1];
+    const size_t v_nb1 = ggml_row_size(values.device->type, v->ne[0]), v_nb2 = values.device->nb[1];
     k = ggml_view_4d(ctx, keys.device, k->ne[0], k->ne[1], k->ne[2], 1, k_nb1, k_nb2, k_nb2 * k->ne[2], 0);
     v = ggml_view_4d(ctx, values.device, v->ne[0], v->ne[1], v->ne[2], 1, v_nb1, v_nb2, v_nb2 * v->ne[2], 0);
     return true;
@@ -322,11 +336,11 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
         return nullptr;
     }
     const int64_t n_kv = k->ne[2], cells = std::min({keys.cells, values.cells, n_kv});
-    // The mirror is always F16 on the GPU even when host KV is quantized (Q8_0 / Q4_0).
-    const size_t k_f16_nb1 = static_cast<size_t>(k->ne[0]) * sizeof(ggml_fp16_t), k_f16_nb2 = keys.device->nb[1];
-    const size_t v_f16_nb1 = static_cast<size_t>(v->ne[0]) * sizeof(ggml_fp16_t), v_f16_nb2 = values.device->nb[1];
-    ggml_tensor * k_gpu = ggml_view_3d(ctx, keys.device, k->ne[0], k->ne[1], cells, k_f16_nb1, k_f16_nb2, 0);
-    ggml_tensor * v_gpu = ggml_view_3d(ctx, values.device, v->ne[0], v->ne[1], cells, v_f16_nb1, v_f16_nb2, 0);
+    // A mirror row is one cell (all heads) in the mirror's type: the host's blocks, or F16.
+    const size_t k_nb1 = ggml_row_size(keys.device->type, k->ne[0]), k_nb2 = keys.device->nb[1];
+    const size_t v_nb1 = ggml_row_size(values.device->type, v->ne[0]), v_nb2 = values.device->nb[1];
+    ggml_tensor * k_gpu = ggml_view_3d(ctx, keys.device, k->ne[0], k->ne[1], cells, k_nb1, k_nb2, 0);
+    ggml_tensor * v_gpu = ggml_view_3d(ctx, values.device, v->ne[0], v->ne[1], cells, v_nb1, v_nb2, 0);
     ggml_tensor * gpu_part = cells == n_kv ? argus_ggml_cuda_decode_attention(ctx, q, k_gpu, v_gpu, mask, scale)
                                            : argus_ggml_cuda_decode_partials(ctx, q, k_gpu, v_gpu, mask, 0, scale);
     if (!gpu_part) {
