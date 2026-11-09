@@ -427,13 +427,13 @@ namespace {
 ggml_tensor * decode_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
                            int64_t mask_cell0, float scale, bool final) {
     const int64_t d = k->ne[0];
-    // F16 rows take 16-byte loads; quantized rows are read in 2-byte units, kept to 8-byte strides.
+    // F16 rows take 16-byte loads; Q8_0 / Q4_0 rows are read in 1- and 2-byte units.
     const auto kv_ok = [](const ggml_tensor * t) {
         if (t->type == GGML_TYPE_F16) {
             return t->nb[0] == sizeof(ggml_fp16_t) && t->nb[1] % 16 == 0 && t->nb[2] % 16 == 0;
         }
         return (t->type == GGML_TYPE_Q8_0 || t->type == GGML_TYPE_Q4_0) && t->nb[0] == ggml_type_size(t->type) &&
-               t->nb[1] % 8 == 0 && t->nb[2] % 8 == 0;
+               t->nb[1] % 2 == 0 && t->nb[2] % 2 == 0;
     };
     const bool supported =
         (d == 64 || d == 128 || d == 256 || d == 512) && v->ne[0] == d && q->ne[0] == d &&

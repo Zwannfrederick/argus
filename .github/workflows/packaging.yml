@@ -36,7 +36,41 @@ jobs:
 
       - name: Packaging invariants and repository hygiene
         run: |
-          pytest -q tests/test_import_hygiene.py tests/test_ui_mate_workload.py
+          pytest -q tests/test_import_hygiene.py
 
       - name: Build the sdist
         run: python -m build --sdist
+
+  # The README's build route, from scratch: pinned llama.cpp + argus.patch + libargus.
+  # A patch that drifts from the sources, or sources that stop compiling, fail here.
+  # Hosted runners have no GPU, so this builds the CPU side and runs the K1 kernel test.
+  llama-cpp-patch-build:
+    runs-on: ubuntu-latest
+    env:
+      LLAMA_CPP_REV: 54315813269112dd0baed7112ec87ad93a8218ca
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch llama.cpp at the pinned revision
+        run: |
+          git init -q llama.cpp
+          git -C llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama.cpp fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C llama.cpp checkout -q FETCH_HEAD
+
+      - name: Apply argus.patch
+        run: git -C llama.cpp apply "$GITHUB_WORKSPACE/integrations/llama.cpp/argus.patch"
+
+      - name: Build llama-server with libargus (CPU)
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+            -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
+          cmake --build llama.cpp/build --target llama-server -j4
+
+      - name: K1 decode attention against a float64 reference
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Illama.cpp/include -Illama.cpp/ggml/include \
+            -isystem llama.cpp/ggml/src -Iargus_cache/csrc tests/cpp/test_ggml_decode_attention.cpp \
+            argus_cache/csrc/ggml_decode_attention.cpp -Lllama.cpp/build/bin -Wl,-rpath,llama.cpp/build/bin \
+            -lggml-base -lggml-cpu -lggml -o test_k1
+          ./test_k1

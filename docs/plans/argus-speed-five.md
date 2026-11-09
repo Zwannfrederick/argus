@@ -62,3 +62,26 @@ the last message / regenerate, where fewer checkpoints may cost a re-prefill.
 
 Status lives in the measurement folders each item writes; update this table
 as items land.
+
+## Handoff 2026-11-09 night (1.0 track)
+
+Done and committed: P3 coalesce (bbb661d), Ollama removed (dfcadf2), quantized S1 mirror
+(48a1605), HF path removed (49e4f60), E1/Top-r/hot-expert removed + patches regenerated
+(421d71d). In the working tree, to commit once the fresh build passes: v0.7 disk KV removed
+(csrc, fork hooks, ggml-cpu accumulate, CUDA hook buffer param), one `argus.patch` replaces
+host-kv/cuda-kv/v08-kv/p3-coalesce (verified: upstream 54315813 + argus.patch == fork, 20
+files), mirror arena sized by `ggml_backend_buft_get_alloc_size` (q4_0 mirror crashed on
+d=64 models), quantized-mirror stride check relaxed to 2 bytes, new end-to-end test
+`tests/cpp/test_llama_kv_tiers.cpp` + `tests/test_native_libargus.py` (13 passed), CI job
+`llama-cpp-patch-build`.
+
+Open verification items:
+- Mutation test: skipping `argus_kv_mirror_refresh` (or every host->mirror sync) did not
+  change the end-to-end test's logits, although S1 kernels do run. Either another path keeps
+  the mirror consistent or the schedule cannot expose staleness. Unexplained; report as risk.
+- The earlier 4.66e-07 split-test error came from a libllama build whose inputs are gone;
+  old and new sources give bit-identical outputs with harness and with CMake flags.
+
+Next: README + README_TR + integrations/llama.cpp/README.md rewritten around the shipped path
+(native GPU KV + P3 + coalesce; tiers only when KV does not fit), claims audit applied,
+fresh 32K/64K/128K numbers; then release. Qwen3.8-27B DFlash2/DSpine smoke test after.

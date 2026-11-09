@@ -1,7 +1,6 @@
 // The one external custom operation ARGUS registers with the CUDA backend, and the kind
 // dispatch behind it.
 #include "ggml_cuda_external.h"
-#include "ggml_cuda_attention.h"
 #include "ggml-cuda.h"
 #include "ggml-impl.h"
 
@@ -17,8 +16,6 @@ static_assert(extra_offset + sizeof(int64_t) <= GGML_MAX_OP_PARAMS, "op_params h
 
 void compute(ggml_tensor * dst, int device, void * stream) {
     switch (argus_cuda_external_kind(dst)) {
-        case argus_kind_attention: argus_cuda_attention_compute(dst, device, stream); return;
-        case argus_kind_set_rows: argus_cuda_set_rows_compute(dst, device, stream); return;
         case argus_kind_decode_partials:
         case argus_kind_partials_reduce:
         case argus_kind_tier_append: argus_cuda_split_compute(dst, device, stream); return;
@@ -28,7 +25,7 @@ void compute(ggml_tensor * dst, int device, void * stream) {
 
 void register_external_op() {
     static const bool registered = [] {
-        ggml_backend_cuda_register_custom_op(cpu_refused, compute, argus_ggml_disk_buffer_type());
+        ggml_backend_cuda_register_custom_op(cpu_refused, compute);
         return true;
     }();
     (void) registered;
@@ -80,9 +77,3 @@ int64_t argus_cuda_external_extra(const ggml_tensor * tensor) {
     return extra;
 }
 
-bool argus_ggml_is_cuda_attention(const ggml_tensor * tensor) { return argus_cuda_external_kind(tensor) == argus_kind_attention; }
-bool argus_ggml_is_cuda_set_rows(const ggml_tensor * tensor) { return argus_cuda_external_kind(tensor) == argus_kind_set_rows; }
-bool argus_cuda_is_capturable(const ggml_tensor * tensor) {
-    const int32_t kind = argus_cuda_external_kind(tensor);
-    return kind == argus_kind_decode_partials || kind == argus_kind_partials_reduce || kind == argus_kind_tier_append;
-}

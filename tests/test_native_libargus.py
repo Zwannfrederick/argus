@@ -1,0 +1,171 @@
+"""Native libargus checks, driven from pytest.
+
+Needs llama.cpp at the pinned revision with integrations/llama.cpp/argus.patch applied and
+built with -DARGUS_CORE_DIR=argus_cache/csrc (see the README), plus small GGUF models:
+
+  ARGUS_LLAMA_CPP_DIR=/path/to/llama.cpp ARGUS_LLAMA_BUILD=build-cuda ARGUS_TEST_CUDA=1 \
+  ARGUS_TEST_GGUF=/path/to/stories15M.gguf ARGUS_TEST_QUANT_GGUF=/path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+    pytest tests/test_native_libargus.py
+"""
+
+import json
+import os
+import socket
+import struct
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+LLAMA = Path(os.environ.get("ARGUS_LLAMA_CPP_DIR", "/nonexistent"))
+MODEL = Path(os.environ.get("ARGUS_TEST_GGUF", "/nonexistent"))
+QWEN = Path(os.environ.get("ARGUS_TEST_QUANT_GGUF", "/nonexistent"))
+BUILD = LLAMA / os.environ.get("ARGUS_LLAMA_BUILD", "build-cpu") / "bin"
+CUDA = os.environ.get("ARGUS_TEST_CUDA") == "1"
+
+pytestmark = pytest.mark.skipif(
+    not (BUILD / "libllama.so").exists() or not MODEL.exists(),
+    reason="set ARGUS_LLAMA_CPP_DIR (patched, built) and ARGUS_TEST_GGUF to run native checks",
+)
+
+
+def _compile(out_dir, source, extra, libraries):
+    binary = Path(out_dir) / Path(source).stem
+    subprocess.run(
+        ["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{LLAMA}/include", f"-I{LLAMA}/ggml/include",
+         "-isystem", f"{LLAMA}/ggml/src", f"-I{ROOT}/argus_cache/csrc", str(ROOT / source), *extra,
+         f"-L{BUILD}", f"-Wl,-rpath,{BUILD}", *libraries, "-o", str(binary)],
+        check=True,
+    )
+    return binary
+
+
+@pytest.mark.parametrize("isa", [["-march=native"], []], ids=["simd", "scalar"])
+def test_decode_attention_k1_matches_reference_at_every_thread_count(tmp_path, isa):
+    binary = _compile(tmp_path, "tests/cpp/test_ggml_decode_attention.cpp",
+                      [str(ROOT / "argus_cache/csrc/ggml_decode_attention.cpp"), *isa],
+                      ["-lggml-base", "-lggml-cpu", "-lggml"])
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=1200, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.count("k1_error=") == 10 and result.stdout.endswith("ok\n")
+
+
+@pytest.mark.skipif(not CUDA, reason="set ARGUS_TEST_CUDA=1 with CUDA build")
+def test_split_attention_gpu_and_k1_parts_match_reference(tmp_path):
+    binary = _compile(tmp_path, "tests/cpp/test_ggml_split_attention.cpp", [],
+                      ["-lllama", "-lggml-base", "-lggml-cpu", "-lggml-cuda", "-lggml"])
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=600, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.count("identical_to_f16_mirror=1") == 2
+    assert result.stdout.count("tier_append") == 4 and result.stdout.endswith("ok\n")
+
+
+# ── KV tiers end to end ─────────────────────────────────────────────────────
+
+#: Qwen2.5-0.5B: 24 layers, 2 KV heads of 64 dims, so one cell of K and V is
+#: 24 * 2 * row_bytes(128 elements). A budget of 600 cells mirrors 512 (whole 256-cell
+#: steps) of the 600-token prompt, so decode splits between the mirror and K1.
+ROW_BYTES = {"f16": 256, "q8_0": 136, "q4_0": 72}
+MODES = {
+    "k1": ("0", "ARGUS K1: decode attention on host KV"),
+    "mirror": ("268435456", "ARGUS S1: decode attention on the GPU mirror"),
+    "split": (None, "ARGUS S1: split decode attention"),
+}
+
+
+@pytest.fixture(scope="module")
+def tiers_binary(tmp_path_factory):
+    return _compile(tmp_path_factory.mktemp("tiers"), "tests/cpp/test_llama_kv_tiers.cpp", [],
+                    ["-lllama", "-lggml-base", "-lggml"])
+
+
+_CLEAN = {k: v for k, v in os.environ.items() if not k.startswith("ARGUS_")}
+_STOCK = {}
+
+
+def _run_schedule(binary, out, kv_type, env):
+    result = subprocess.run([binary, QWEN, kv_type, out, ROOT / "LICENSE"], env=env,
+                            capture_output=True, text=True, timeout=900, check=False)
+    assert result.returncode == 0, result.stderr[-3000:]
+    meta = json.loads(result.stdout.strip().splitlines()[-1])
+    data = Path(out).read_bytes()
+    steps, vocabulary = meta["steps"], meta["vocabulary"]
+    assert steps == 19 and len(data) == steps * vocabulary * 4  # prompt, 8, crop batch, 4, other text, 4
+    return [struct.unpack_from(f"{vocabulary}f", data, i * vocabulary * 4) for i in range(steps)], result.stderr
+
+
+def _distance(a, b):
+    worst = max(max(abs(x - y) for x, y in zip(s, t)) for s, t in zip(a, b))
+    agree = sum(max(range(len(s)), key=s.__getitem__) == max(range(len(t)), key=t.__getitem__) for s, t in zip(a, b))
+    return worst, agree
+
+
+def _stock(binary, tmp_path, kv_type):
+    """Stock llama.cpp on host KV with the layers on the GPU, and the same on the CPU: how far
+    two stock attention paths already drift on this model is the yardstick for ARGUS."""
+    if kv_type not in _STOCK:
+        gpu, _ = _run_schedule(binary, tmp_path / "stock-gpu.bin", kv_type, _CLEAN)
+        cpu, _ = _run_schedule(binary, tmp_path / "stock-cpu.bin", kv_type, {**_CLEAN, "ARGUS_TEST_GPU_LAYERS": "0"})
+        _STOCK[kv_type] = (gpu, _distance(gpu, cpu))
+    return _STOCK[kv_type]
+
+
+@pytest.mark.skipif(not CUDA or not QWEN.exists(), reason="needs ARGUS_TEST_CUDA=1 and ARGUS_TEST_QUANT_GGUF")
+@pytest.mark.parametrize("mode", list(MODES))
+@pytest.mark.parametrize("kv_type", list(ROW_BYTES))
+def test_kv_tiers_match_stock_through_decode_crop_and_restore(tmp_path, tiers_binary, kv_type, mode):
+    """K1, a whole-context mirror and a split mirror against stock llama.cpp on host KV, over
+    prefill, decode, a crop (seq_rm) and a state save/clear/restore (a prompt-cache hit).
+
+    Exactness is the kernel tests' job; here a wrong or stale cell would put ARGUS far outside
+    the drift between stock's own GPU and CPU attention, which is the bound."""
+    stock, (stock_drift, stock_agree) = _stock(tiers_binary, tmp_path, kv_type)
+    budget, marker = MODES[mode]
+    if budget is None:
+        budget = str(600 * 24 * 2 * ROW_BYTES[kv_type])
+    argus, log = _run_schedule(tiers_binary, tmp_path / f"{mode}.bin", kv_type,
+                               {**_CLEAN, "ARGUS_AUTO": "1", "ARGUS_KV_VRAM_BYTES": budget})
+    assert marker in log, log[-3000:]
+    if mode == "split":
+        assert "cells [0, 512) of 1024" in log, log[-3000:]
+    worst, agree = _distance(stock, argus)
+    assert worst <= 1.5 * stock_drift, f"logit drift {worst} vs stock's own {stock_drift}"
+    assert agree >= stock_agree - 1, f"greedy agreement {agree}/19 vs stock's own {stock_agree}/19"
+
+
+def test_unsupported_model_falls_back_to_stock_kv_at_load(tmp_path):
+    """Two KV streams (-np 2) are outside ARGUS attention: the server must start on
+    llama.cpp's own KV cache and say so, instead of failing at graph build."""
+    server = BUILD / "llama-server"
+    if not server.exists():
+        pytest.skip("llama-server was not built")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {**os.environ, "ARGUS_AUTO": "1"}
+    log = tmp_path / "server.log"
+    with log.open("w") as sink:
+        process = subprocess.Popen([server, "-m", MODEL, "-c", "1024", "-np", "2", "-nkvo", "-fa", "on", "-ngl", "0",
+                                    "--port", str(port)], env=env, stdout=sink, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(120):
+            if process.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.5)
+        assert process.poll() is None, log.read_text()[-2000:]
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/completion", headers={"Content-Type": "application/json"},
+                                         data=json.dumps({"prompt": "Once upon a time", "n_predict": 8, "temperature": 0}).encode())
+        assert json.load(urllib.request.urlopen(request, timeout=60))["content"]
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+    text = log.read_text()
+    assert "ARGUS KV disabled (multiple KV streams is unsupported)" in text
+    assert "ARGUS KV tiers:" not in text

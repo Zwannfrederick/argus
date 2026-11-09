@@ -51,15 +51,14 @@ std::unordered_map<const ggml_tensor *, Entry> registry; // host tensor -> entry
 
 // A Q8_0 / Q4_0 host is mirrored in its own blocks (the GPU kernels dequantize while loading their
 // tile, bit-identical to an F16 mirror of the same values) at a fraction of F16's VRAM. F16 stays
-// for F16 hosts, for rows whose strides the kernels cannot take (decode then falls back to K1),
-// and under ARGUS_KV_MIRROR_F16=1, the A/B reference.
+// for F16 hosts and under ARGUS_KV_MIRROR_F16=1, the A/B reference.
 ggml_type mirror_type_for(const ggml_tensor * host) {
     static const bool force_f16 = [] {
         const char * v = std::getenv("ARGUS_KV_MIRROR_F16");
         return v && v[0] == '1';
     }();
     const bool quant = host->type == GGML_TYPE_Q8_0 || host->type == GGML_TYPE_Q4_0;
-    return quant && !force_f16 && ggml_row_size(host->type, host->ne[0]) % 8 == 0 ? host->type : GGML_TYPE_F16;
+    return quant && !force_f16 ? host->type : GGML_TYPE_F16;
 }
 
 // Copy `cells` rows from `host` (F16, Q8_0, or Q4_0) into `device` (the host's type, or F16).
@@ -138,7 +137,8 @@ bool allocate(ggml_backend_dev_t dev, std::vector<std::pair<const ggml_tensor *,
         ggml_format_name(mirror, "argus_mirror_%s", host->name);
         mirrors.push_back(mirror);
         offsets.push_back(size);
-        size += (ggml_nbytes(mirror) + alignment - 1) / alignment * alignment;
+        // The device may pad a quantized tensor (CUDA pads rows to 512 elements): ask it.
+        size += (ggml_backend_buft_get_alloc_size(type, mirror) + alignment - 1) / alignment * alignment;
     }
     allocation->buffer = ggml_backend_buft_alloc_buffer(type, std::max(size, shared));
     if (!allocation->buffer) { return false; }

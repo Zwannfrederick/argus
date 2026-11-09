@@ -13,6 +13,9 @@
   unchanged.
 
 ### Fixed
+- **A quantized GPU mirror crashed models whose KV rows are not a multiple of 512 elements**
+  (e.g. Qwen2.5-0.5B: `GGML_ASSERT` in `ggml_backend_tensor_alloc`). The arena is now sized
+  with the device's own allocation size, which includes CUDA's row padding.
 - **The llama.cpp patches reproduce the build again.** `v08-kv.patch` no longer applied to
   the pinned revision (its `qwen35moe.cpp` hunk failed) and both it and `argus.patch` carried
   an older P3 than the fork that was built and measured. Both are regenerated from that
@@ -23,6 +26,15 @@
   Native suite: 21 passed.
 
 ### Removed
+- **The v0.7 direct-disk paged KV path** (`ARGUS_KV_DIR` and every `ARGUS_KV_*` budget,
+  policy and profile variable): the disk store, host buffer, paged CPU and CUDA attention,
+  the placement policy, the CPU flash-attention accumulate hook and their tests. The
+  launcher never used it and its prefill was slower than stock. `integrations/llama.cpp`
+  now ships one `argus.patch` (CUDA custom-op hook, KV tiers, P3, coalesced checkpoints)
+  instead of `host-kv`, `cuda-kv`, `v08-kv` and `p3-coalesce`; applied to llama.cpp
+  `54315813` it reproduces the built sources byte for byte, and CI now builds that route
+  from a clean checkout.
+
 - **Approximate attention and the hot-expert cache.** E1 bounded-mass skipping and its
   Multipole and Top-r bounds (`ARGUS_KV_SKIP_EPS`, `ARGUS_E1`, `ARGUS_MULTIPOLE`,
   `ARGUS_TOP_R`) and the hot-expert `mlock` cache (`ARGUS_MOE_CACHE`, `ARGUS_HOT_EXPERTS`)
@@ -46,6 +58,12 @@
   `scripts/measure_ollama.py` are gone, and with the vLLM adapter the adapter registry
   (`get_adapter`, `list_adapters`) went too. ARGUS runs its own llama-server build and nothing in it starts or talks to Ollama.
   `benchmarks/bench_pmin_sweep.py` uses that build instead of `/usr/lib/ollama`.
+
+### Added
+- `tests/test_native_libargus.py`: K1, full-mirror and split-mirror decode on a real model
+  (f16, q8_0, q4_0 KV) against stock llama.cpp through prefill, decode, a crop and a
+  conversation switch with state restore, bounded by the drift between stock's own GPU and
+  CPU attention. It found the mirror crash above.
 
 ## v0.8.1 — OCR adjustment
 
