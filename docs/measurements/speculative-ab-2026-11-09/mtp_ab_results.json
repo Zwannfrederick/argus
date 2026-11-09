@@ -1,0 +1,224 @@
+{
+ "mtp-gguf none": {
+  "load_s": 10.1,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.55216498490747,
+     "prompt_per_second": 24.952698792804277,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.99414301739997,
+     "prompt_per_second": 25.211577156230145,
+     "draft_n": null,
+     "draft_n_accepted": null
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.99683786737683,
+     "prompt_per_second": 22.011724912136533,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.8148250373421,
+     "prompt_per_second": 21.972700953574535,
+     "draft_n": null,
+     "draft_n_accepted": null
+    }
+   ]
+  }
+ },
+ "mtp-gguf draft-mtp n2": {
+  "load_s": 8.0,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 30.31742742300759,
+     "prompt_per_second": 23.62334931846637,
+     "draft_n": 296,
+     "draft_n_accepted": 235
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 29.998229869464623,
+     "prompt_per_second": 24.375409158653735,
+     "draft_n": 296,
+     "draft_n_accepted": 235
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 23.48174717196689,
+     "prompt_per_second": 21.35924711027186,
+     "draft_n": 388,
+     "draft_n_accepted": 188
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 23.16766737278652,
+     "prompt_per_second": 21.130042498776216,
+     "draft_n": 390,
+     "draft_n_accepted": 187
+    }
+   ]
+  }
+ },
+ "mtp-gguf ngram-mod n4": {
+  "load_s": 8.0,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.73498210394983,
+     "prompt_per_second": 24.93875161359661,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 32.54933348653333,
+     "prompt_per_second": 25.102071797503577,
+     "draft_n": 243,
+     "draft_n_accepted": 239
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.96853996560339,
+     "prompt_per_second": 22.00280087505954,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 25.730924533616914,
+     "prompt_per_second": 21.923903754062522,
+     "draft_n": 48,
+     "draft_n_accepted": 45
+    }
+   ]
+  }
+ },
+ "mtp-gguf draft-mtp,ngram-mod n2": {
+  "load_s": 8.0,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 30.294439807558323,
+     "prompt_per_second": 23.825290280907737,
+     "draft_n": 296,
+     "draft_n_accepted": 235
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 38.08546836524541,
+     "prompt_per_second": 24.35925493158916,
+     "draft_n": 255,
+     "draft_n_accepted": 255
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 23.33149077504532,
+     "prompt_per_second": 21.362880570816174,
+     "draft_n": 388,
+     "draft_n_accepted": 188
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 38.21123911266519,
+     "prompt_per_second": 21.33513707430475,
+     "draft_n": 256,
+     "draft_n_accepted": 254
+    }
+   ]
+  }
+ },
+ "heretic none": {
+  "load_s": 68.2,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 29.25635240964638,
+     "prompt_per_second": 25.299233714321055,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 29.39918505151996,
+     "prompt_per_second": 27.645328860933464,
+     "draft_n": null,
+     "draft_n_accepted": null
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 336,
+     "predicted_per_second": 28.664744845265997,
+     "prompt_per_second": 23.782061191243443,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 336,
+     "predicted_per_second": 29.509870126621127,
+     "prompt_per_second": 24.026375621237534,
+     "draft_n": null,
+     "draft_n_accepted": null
+    }
+   ]
+  }
+ },
+ "heretic ngram-mod n4 (prod)": {
+  "load_s": 6.0,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 29.27155704965327,
+     "prompt_per_second": 27.604410396083853,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 30.624249336081466,
+     "prompt_per_second": 27.572841538879675,
+     "draft_n": 120,
+     "draft_n_accepted": 112
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 336,
+     "predicted_per_second": 29.120146508238,
+     "prompt_per_second": 23.94164622759461,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 319,
+     "predicted_per_second": 29.662997565302206,
+     "prompt_per_second": 24.00992410196214,
+     "draft_n": 60,
+     "draft_n_accepted": 57
+    }
+   ]
+  }
+ }
+}

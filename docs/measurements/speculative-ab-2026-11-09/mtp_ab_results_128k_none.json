@@ -1,0 +1,39 @@
+{
+ "mtp-gguf none": {
+  "load_s": 112.4,
+  "runs": {
+   "code": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.03496629488193,
+     "prompt_per_second": 20.48440080363881,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 23.24518854943226,
+     "prompt_per_second": 25.175549506319463,
+     "draft_n": null,
+     "draft_n_accepted": null
+    }
+   ],
+   "prose": [
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 23.76088386517491,
+     "prompt_per_second": 20.96752712479678,
+     "draft_n": null,
+     "draft_n_accepted": null
+    },
+    {
+     "predicted_n": 384,
+     "predicted_per_second": 24.693843089905123,
+     "prompt_per_second": 21.929058682973224,
+     "draft_n": null,
+     "draft_n_accepted": null
+    }
+   ]
+  }
+ }
+}

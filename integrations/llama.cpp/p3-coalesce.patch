@@ -1,0 +1,30 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3546,8 +3546,15 @@
+                             /* is_prompt = */ true);
+                         slot.prompt.tokens.push_back(cur_tok);
+ 
++                        // ARGUS: with layer-major prefill (P3) every batch split is another full pass of all
++                        // layers' experts over PCIe (~6 s), so only the cheap end-4 checkpoint split is kept.
++                        static const bool argus_coalesce = [] {
++                            const char * v = getenv("ARGUS_P3_COALESCE");
++                            return v && v[0] == '1';
++                        }();
++
+                         // break at the last user message, or at user messages at least min step past the last checkpoint
+-                        if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
++                        if (do_checkpoint && !argus_coalesce && spans.is_user_start(slot.prompt.n_tokens())) {
+                             const auto pos = slot.prompt.n_tokens();
+                             const auto & checkpoints = slot.prompt.checkpoints;
+ 
+@@ -3566,6 +3573,9 @@
+ 
+                             bool should_break = false;
+                             for (int offset : checkpoint_offsets) {
++                                if (argus_coalesce && offset != 4) {
++                                    continue;
++                                }
+                                 const int n_last = std::min(n_batch, offset);
+                                 if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
+                                     should_break = true;

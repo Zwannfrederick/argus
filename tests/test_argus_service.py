@@ -2,7 +2,7 @@
 
 The waybar module and any other launcher that cannot pass arguments call
 ``argus_ctl.sh start`` bare. Without a persisted configuration that invocation
-silently takes the untuned path -- Ollama instead of llama-server -- which
+silently takes the untuned path -- stock settings instead of the tuned ones -- which
 gives up the largest measured speedup (12.09 -> 19.14 tok/s from ``--cpu-moe``)
 precisely when a user clicks the button rather than typing a command.
 """
@@ -131,3 +131,22 @@ def test_stop_goes_through_systemd_when_the_units_are_installed(monkeypatch):
     argus_service.cmd_stop(_Args())
 
     assert calls == [["systemctl", "--user", "stop", "argus-studio.service", "argus-llm.service", "argus.target"]]
+
+
+def test_argus_launch_coalesces_p3_prefill_passes(monkeypatch, tmp_path):
+    """Each server-side checkpoint split was a full P3 pass (~6 s of expert PCIe traffic).
+
+    Measured 2026-11-09 on the prod config: 997 incremental tokens 13.4 s -> 7.5 s and a
+    7K chat turn 22.2 s -> 16.1 s with the same prompt_n per turn (prefix reuse intact).
+    """
+    monkeypatch.delenv("ARGUS_P3_COALESCE", raising=False)
+    binary = tmp_path / "llama-server"
+    binary.write_text("")
+    monkeypatch.setattr(argus_service, "ARGUS_LLAMA_SERVER", str(binary))
+    monkeypatch.setattr(argus_service, "resolve_llama_server_binary", lambda _: str(binary))
+    args = argus_service.apply_config(_Args(llama_server_model=str(tmp_path / "m.gguf")),
+                                      config_path=tmp_path / "absent.json")
+
+    _, env, _, _ = argus_service.plan_llama_server_launch(args)
+
+    assert env["ARGUS_P3_COALESCE"] == "1"

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **One layer-major prefill pass per request.** llama-server splits every prompt for
+  hybrid-model checkpoints (at the last user message, at end-(4+n_ubatch), at end-4), and
+  with P3 each split moved all 40 layers' experts over PCIe again (~6 s). The new
+  `integrations/llama.cpp/p3-coalesce.patch` keeps only the end-4 split when
+  `ARGUS_P3_COALESCE=1`, which the launcher now sets. Measured on Qwen3.6-35B-A3B at 128K
+  (RTX 3050 Ti, PCIe Gen3 x4): 4985-token cold prompt 19.0 -> 13.1 s, 997 incremental
+  tokens 13.4 -> 7.5 s, a 7K chat turn 22.2 -> 16.1 s; tokens reprocessed per turn are
+  unchanged.
+
 ## v0.8.1 — OCR adjustment
 
 A patch release for ARGUS Studio's screen reading. It also removes the Claude Code

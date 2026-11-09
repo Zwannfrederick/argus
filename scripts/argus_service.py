@@ -325,6 +325,8 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         env.setdefault("ARGUS_AUTO", "1")
         env.setdefault("ARGUS_KV_VRAM_MARGIN", "268435456")
         env.setdefault("ARGUS_P3_LOG", "1")
+        # one P3 pass per request instead of one per checkpoint split (measured -31..-44 %)
+        env.setdefault("ARGUS_P3_COALESCE", "1")
         p3_min = getattr(args, "p3_min_tokens", None)
         if p3_min is not None and str(p3_min).strip():
             env["ARGUS_P3_MIN_TOKENS"] = str(p3_min).strip()

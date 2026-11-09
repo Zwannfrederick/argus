@@ -1,0 +1,104 @@
+{
+ "b2048 (default)": {
+  "load_s": 6.1,
+  "vram_mib_after_load": 2627,
+  "steps": [
+   {
+    "step": "cold P0",
+    "prompt_n": 4985,
+    "prompt_s": 18.91,
+    "tok_s": 263.7,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 25098
+   },
+   {
+    "step": "incr P1",
+    "prompt_n": 462,
+    "prompt_s": 6.73,
+    "tok_s": 68.7,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 25058
+   },
+   {
+    "step": "incr P2",
+    "prompt_n": 997,
+    "prompt_s": 13.35,
+    "tok_s": 74.7,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 24918
+   }
+  ],
+  "vram_mib_peak_end": 2651
+ },
+ "b131072": {
+  "load_s": 6.0,
+  "vram_mib_after_load": 2627,
+  "steps": [
+   {
+    "step": "cold P0",
+    "prompt_n": 4985,
+    "prompt_s": 18.95,
+    "tok_s": 263.0,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 25103
+   },
+   {
+    "step": "incr P1",
+    "prompt_n": 462,
+    "prompt_s": 6.73,
+    "tok_s": 68.6,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 25054
+   },
+   {
+    "step": "incr P2",
+    "prompt_n": 997,
+    "prompt_s": 13.35,
+    "tok_s": 74.7,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 24897
+   }
+  ],
+  "vram_mib_peak_end": 2651
+ },
+ "b2048 again": {
+  "load_s": 6.0,
+  "vram_mib_after_load": 2627,
+  "steps": [
+   {
+    "step": "cold P0",
+    "prompt_n": 4985,
+    "prompt_s": 18.98,
+    "tok_s": 262.6,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 25119
+   },
+   {
+    "step": "incr P1",
+    "prompt_n": 462,
+    "prompt_s": 6.74,
+    "tok_s": 68.5,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 25061
+   },
+   {
+    "step": "incr P2",
+    "prompt_n": 997,
+    "prompt_s": 13.36,
+    "tok_s": 74.7,
+    "majflt": 0,
+    "disk_read_mib": 0.0,
+    "mem_avail_mib": 24889
+   }
+  ],
+  "vram_mib_peak_end": 2651
+ }
+}

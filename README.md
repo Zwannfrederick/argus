@@ -154,12 +154,15 @@ llama.cpp (-nkvo -fa on) + libargus (ARGUS_AUTO=1)
 
 `libargus` patches pinned `llama.cpp` revision `54315813269112dd0baed7112ec87ad93a8218ca`
 (see [`integrations/llama.cpp/README.md`](integrations/llama.cpp/README.md)). Apply the
-three patches in order (or the single combined `argus.patch`) and point CMake at `argus_cache/csrc`:
+three patches in order (or the single combined `argus.patch`), then `p3-coalesce.patch`
+(one layer-major prefill pass per request instead of one per checkpoint split, enabled by
+`ARGUS_P3_COALESCE=1`), and point CMake at `argus_cache/csrc`:
 
 ```bash
 git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/host-kv.patch
 git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/cuda-kv.patch
 git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/v08-kv.patch
+git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/p3-coalesce.patch
 cmake -S /path/to/llama.cpp -B /path/to/llama.cpp/build-cuda \
   -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 \
   -DARGUS_CORE_DIR=/path/to/ARGUS/argus_cache/csrc
