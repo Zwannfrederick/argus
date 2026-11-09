@@ -1,7 +1,7 @@
 """Runtime adapter contract.
 
 An adapter is the seam between ARGUS's cache-management core and a specific
-inference runtime (vLLM, Ollama, and later SGLang). Everything runtime-specific
+inference runtime (vLLM, and later SGLang). Everything runtime-specific
 lives behind this interface so the core engine never learns what it is running
 under — the constraint that makes a new runtime an additive change.
 
@@ -13,8 +13,8 @@ claims previously drifted:
     KV-cache path, so ARGUS can actually own the cache. vLLM is in this class.
 
 ``EXTERNAL``
-    The runtime is a separate process with its own memory manager (Ollama
-    wraps llama.cpp behind an HTTP server). ARGUS cannot manage its KV cache.
+    The runtime is a separate process with its own memory manager (an HTTP
+    server wrapping llama.cpp, for example). ARGUS cannot manage its KV cache.
     An adapter for such a runtime configures and measures it; it must not
     claim to be caching for it.
 

@@ -22,7 +22,6 @@ from .base import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .ollama import OllamaAdapter
     from .vllm import VLLMAdapter
 
 __all__ = [
@@ -31,7 +30,6 @@ __all__ = [
     "AdapterState",
     "RuntimeAdapter",
     "RuntimeKind",
-    "OllamaAdapter",
     "VLLMAdapter",
     "get_adapter",
     "list_adapters",
@@ -39,7 +37,6 @@ __all__ = [
 
 #: name -> "module:class", resolved on first use.
 _ADAPTERS: Dict[str, str] = {
-    "ollama": "argus_cache.adapters.ollama:OllamaAdapter",
     "vllm": "argus_cache.adapters.vllm:VLLMAdapter",
 }
 
@@ -65,9 +62,7 @@ def get_adapter(name: str) -> Type[RuntimeAdapter]:
 
 def __getattr__(name: str) -> Any:
     # Lazy re-export so `from argus_cache.adapters import VLLMAdapter` works
-    # without importing the Ollama transport (or vice versa) at package import.
-    if name == "OllamaAdapter":
-        return get_adapter("ollama")
+    # without importing vLLM at package import.
     if name == "VLLMAdapter":
         return get_adapter("vllm")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

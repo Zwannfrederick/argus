@@ -33,6 +33,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+from argus_cache.adapters.llama_server import ARGUS_LLAMA_SERVER  # noqa: E402
+
 CONFIG_FILE = Path.home() / ".argus_runtime" / "config.json"
 RESULTS_FILE = PROJECT_ROOT / "docs" / "measurements" / "pmin-sweep-2026-09-04.json"
 MODEL_PATH = PROJECT_ROOT / "scratch" / "models" / "Qwen3.6-35B-A3B-UD-Q4_K_M-MTP.gguf"
@@ -109,7 +112,7 @@ def start_isolated_llama_server(p_min: float) -> Tuple[int, float]:
     p_min_str = f"{p_min:.2f}"
 
     cmd = [
-        "/usr/lib/ollama/llama-server",
+        ARGUS_LLAMA_SERVER,
         "--model", str(MODEL_PATH),
         "--port", "8080",
         "--host", "127.0.0.1",
@@ -128,10 +131,6 @@ def start_isolated_llama_server(p_min: float) -> Tuple[int, float]:
     ]
 
     env = dict(os.environ)
-    cuda_dir = Path("/usr/lib/ollama/cuda_v13")
-    if cuda_dir.is_dir():
-        env["LD_LIBRARY_PATH"] = f"{cuda_dir}:{cuda_dir.parent}:" + env.get("LD_LIBRARY_PATH", "")
-        env["GGML_BACKEND_PATH"] = str(cuda_dir / "libggml-cuda.so")
 
     t_boot_start = time.perf_counter()
     log_fp = open(BENCHMARK_LOG, "w")

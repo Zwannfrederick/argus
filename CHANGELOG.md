@@ -12,6 +12,13 @@
   tokens 13.4 -> 7.5 s, a 7K chat turn 22.2 -> 16.1 s; tokens reprocessed per turn are
   unchanged.
 
+### Removed
+- **The Ollama adapter.** `argus_cache.adapters.ollama` (`OllamaAdapter`,
+  `OllamaGeneration`, `recommended_server_environment`), its registry entry and
+  `scripts/measure_ollama.py` are gone; `list_adapters()` now returns `["vllm"]`. ARGUS
+  runs its own llama-server build and nothing in it starts or talks to Ollama.
+  `benchmarks/bench_pmin_sweep.py` uses that build instead of `/usr/lib/ollama`.
+
 ## v0.8.1 — OCR adjustment
 
 A patch release for ARGUS Studio's screen reading. It also removes the Claude Code
