@@ -51,7 +51,7 @@ i5-11300H) üzerinde ölçülen sonuçlar:
   stock'un **37.5 tok/s** değerine karşı **55.6** ve **48.2 tok/s**'dir
   ([v0.7 baseline](docs/measurements/v070-e10-2026-09-26/)).
 
-[![packaging](https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage/actions/workflows/packaging.yml)
+[![packaging](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml)
 
 English documentation: [README.md](README.md)
 
@@ -67,7 +67,6 @@ English documentation: [README.md](README.md)
 - [v0.8 sonuçları: Uzun bağlam katmanları, MoE prefill, C1 ve E1](#v08-sonuçları-uzun-bağlam-katmanları-moe-prefill-c1-ve-e1)
 - [v0.7 sonuçları: Doğrudan disk sayfalı KV](#v07-sonuçları-doğrudan-disk-sayfalı-kv)
 - [Stock karşılaştırmasını okumak](#stock-karşılaştırmasını-okumak)
-- [HuggingFace ile kullanım (eski araştırma yolu)](#huggingface-ile-kullanım-eski-araştırma-yolu)
 - [Ölçüm metodolojisi](#ölçüm-metodolojisi)
 - [Bilinen sınırlar](#bilinen-sınırlar)
 - [Önceki kanıtlar (v0.4–v0.6)](#önceki-kanıtlar-v04v06)
@@ -94,7 +93,6 @@ koşudur; her davranışın arkasında, o davranış bozulursa kırılan bir tes
 | Desteklenmeyen attention özellikleri veya `-np > 1` yükleme sırasında temizce llama.cpp'nin kendi KV önbelleğine düşer | Kanıtlandı | [`test_unsupported_model_falls_back_to_stock_kv_at_load`](tests/test_native_llama_paged.py) |
 | 262K bağlamda uçtan uca throughput | **Ölçülmedi** | — |
 | `Gemma-4-26B-A4B` ve `UI-Mate-9B` üzerinde 32K–128K uçtan uca koşular | **Ölçülmedi** (kernel geometrileri `K1`/`S1` içinde doğrulandı) | — |
-| HuggingFace araştırma yolunda INT4, INT2, 1-bit veya JL katmanlarında model kalitesi | **Ölçülmedi**; yalnızca FP8 katmanına ulaşıldı | [Kalite](#kalite-huggingface-yolu) |
 
 Geliştirme makinesindeki yerel doğrulama paketleri (Python 3.14): Python **375 geçti, 27 atlandı**
 (import/depo hijyeni dahil); native `llama.cpp` K1 (`simd` + `scalar`) ve S1/C1
@@ -375,33 +373,6 @@ KV, GPU bütçesini aştığında (`48 MiB` KV için `2 MiB` GPU ve `2 MiB` pinn
 
 ---
 
-## HuggingFace ile kullanım (eski araştırma yolu)
-
-Python paketi (`pip install --no-build-isolation -e .`), v0.4 HuggingFace
-`PagedDynamicKVCache` araştırma yolunu sağlar:
-
-```python
-import torch
-from transformers import AutoModelForCausalLM
-from argus_cache import AdaptiveCachePolicy, patch_model_with_argus
-
-model = AutoModelForCausalLM.from_pretrained(
-    "Qwen/Qwen2.5-0.5B-Instruct", dtype=torch.float16,
-).to("cuda")
-
-model = patch_model_with_argus(
-    model,
-    page_size=1024,
-    max_active_pages=2,
-    max_fp8_pages=2,
-    sink_tokens=4,
-    activation_policy=AdaptiveCachePolicy(mode="balanced", expected_tokens=16_448),
-    pipeline_profile="balanced",
-)
-```
-
----
-
 ## Ölçüm metodolojisi
 
 ```bash
@@ -451,17 +422,8 @@ ARGUS_TEST_QUANT_GGUF="$PWD/scratch/models/qwen2.5-0.5b-instruct-q4_k_m.gguf" \
 - **v0.6 ilk çalışma noktası (4K):** Stock'a göre prefill `2.12x` (GPU control) ve
   `7.42x` (policy on); v0.7'de `1.29x` ve `1.36x`'e indirildi
   ([checkpoint](docs/measurements/v060-checkpoint-2026-09-18.md)).
-- **v0.4 HuggingFace yolu (`Qwen2.5-0.5B`):** 16K'da `4.2x` TPOT karşılığında `-%7.7`
   VRAM; yalnızca `FP8` katmanına ulaşarak `-0.0176` perplexity farkı
   ([analiz](docs/findings-2026-08-14.md)).
-
-### Kalite (HuggingFace yolu)
-
-HuggingFace araştırma yolunda perplexity değerlendirmelerinde yalnızca `FP8`
-katmanına ulaşılmıştır; `INT4`, `INT2`, `1-bit` ve `JL` katmanları uçtan uca model
-kalitesi açısından **Ölçülmedi**.
-
----
 
 ## Yol haritası
 

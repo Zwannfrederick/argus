@@ -12,7 +12,6 @@ It has two integration paths that share this principle but not code:
 | path | store | status in v0.7 |
 |---|---|---|
 | **llama.cpp** (patched `libllama` / `ggml-cuda`) | C++/CUDA disk store in `argus_cache/csrc/ggml_*` | The product path. CPU and CUDA attention, bit-exact with its own reference |
-| **HuggingFace Transformers** | `PagedDynamicKVCache` (Python + `argus_cpp_backend`) | Research path, last measured in v0.4 |
 
 Every behavioural claim below ends with the test that fails if it stops being true,
 and every number links to the recorded run it came from.
@@ -40,14 +39,6 @@ choice was made, with measurements: [`plans/argus-v0.7.0.md`](../plans/argus-v0.
 │   tiers: GPU │ pinned │ pageable RAM │ O_DIRECT disk (2 slots)   │
 └──────────────────────────────────────────────────────────────────┘
 
-┌──────────────────────── HuggingFace path ────────────────────────┐
-│ Public API       argus_cache/__init__.py                         │
-│ Model contracts  argus_cache/models/  (AttentionAdapter, hybrid) │
-│ Policy           argus_cache/core/, plugins/                     │
-│ Native engine    csrc/manager.cpp, tier_codec, zero_copy_pool    │
-│ Kernels          csrc/quantization_kernels.cu, Triton            │
-└──────────────────────────────────────────────────────────────────┘
-Runtime adapters (edge, no KV ownership): Ollama, vLLM (fails closed).
 ```
 
 ---
@@ -296,117 +287,6 @@ Measurements: [K1](measurements/v080-k1-2026-09-27/README.md), [M1](measurements
 
 ---
 
-## 3. The HuggingFace path
-
-### 3.1 Layering and ownership
-
-**Python owns decisions** (which page to evict, which tier is next, when to
-spill). **C++ owns mechanics** (where bytes live, how they are packed, when
-kernels launch). Calls cross the boundary synchronously with the GIL held; the
-background prefetch worker is forbidden from calling into Python.
-
-The principle: a logical KV page, its physical placement and its physical
-precision are three separate things.
-
-| module (`argus_cache/core/`) | responsibility | lines |
-|---|---|---:|
-| `memory_manager.py` | Coordinator: page lifecycle, tier cascade, attention assembly | 1975 |
-| `telemetry.py` | Compression / bandwidth accounting, VRAM and fragmentation reports | 397 |
-| `granularity.py` | Experimental page split / merge | 334 |
-| `activation.py` | Pressure-aware routing: exact-cache bypass until ARGUS pays off | 186 |
-| `host_spill.py` | Lossless spill to pinned host memory | 185 |
-| `pool_allocator.py` | Per-tier compressed pools shaped from the tier's codec | 131 |
-| `jl_operators.py` | Cached JL projection / reconstruction operators | 128 |
-| `outliers.py` | Outlier isolation and restoration | 85 |
-| `page_table.py`, `backend_pool.py`, `direct_attention.py` | SoA descriptor table, contiguous q8_0/q4_0 pools, exact online-softmax attention over them (measured in isolation, not on the HF decode path) | 220 / 130 / 197 |
-| `page_store.py`, `disk_pool.py` | Transactional placement across bounded pools; compressed disk pages with atomic replacement | 146 / 158 |
-
-### 3.2 The tier codec
-
-A tier's storage format is described numerically by `argus::TierCodec`
-(`csrc/tier_codec.h`), never by its name:
-
-| field | meaning |
-|---|---|
-| `kind` | `SignedLinear` · `UnsignedAffine` · `SignPacked` · `Projection` · `Passthrough` |
-| `bits` | bits per stored element |
-| `pack_factor` | derived: `8/bits` for sub-byte codecs |
-| `levels` | derived from kind and bits |
-| `compression_ratio` | storage cost relative to fp16 |
-| `lossy` | capability metadata |
-
-Every demotion, resurrection, peek and prefetch goes through `compress_page()` /
-`decompress_page()` and one parameterized `dequantize_generic_kernel`. **Adding a
-tier is a registry entry, not a new branch.**
-
-### 3.3 Plugins
-
-A quantization backend is four methods (`compress`, `decompress`,
-`decompress_batch`, `memory_bytes`) plus a `BackendCapabilities` declaration.
-Declaring a `native_codec` lets the native engine compress the tier itself; a
-plugin without one still works and spills losslessly.
-
-```python
-from argus_cache import (
-    PagedDynamicKVCache, PipelineConfig, TierSpec,
-    BackendCapabilities, NativeCodecSpec,
-    register_quantizer, unregister_quantizer,
-)
-
-class TernaryBackend:
-    def compress(self, tensor, **kw):
-        scale = tensor.abs().amax().clamp_min(1e-8)
-        return {"q": torch.round(tensor / scale).clamp(-1, 1).to(torch.int8),
-                "scales": scale}
-    def decompress(self, c, **kw):
-        return (c["q"].to(torch.float32) * c["scales"]).to(torch.float16)
-    def decompress_batch(self, cs, **kw):
-        return [self.decompress(c, **kw) for c in cs]
-    def memory_bytes(self, c):
-        return c["q"].nelement() * c["q"].element_size()
-
-unregister_quantizer("one_bit")
-register_quantizer("ternary", TernaryBackend,
-    BackendCapabilities(name="ternary", effective_bits=2.0,
-        native_codec=NativeCodecSpec(kind="unsigned_affine", bits=2)))
-
-cache = PagedDynamicKVCache(pipeline=PipelineConfig(tiers=[
-    TierSpec(name="fp8",     backend="fp8",     max_pages=1),
-    TierSpec(name="ternary", backend="ternary", max_pages=8),
-]))
-```
-
-Policy asks what a backend *costs*, never what it is *called*:
-`available_quantizers(device="cuda", dtype=torch.float16, max_effective_bits=4.0)`.
-
-> **Packing-axis warning.** The Python backends in
-> `argus_cache/backends/quantization.py` pack along the sequence axis; the native
-> kernels pack along `head_dim`. A page compressed by one must never be decoded by
-> the other. Read native-tier pages back with `peek_decompress_page()`.
-
-### 3.4 Model contracts
-
-- `models/hf_attention.py` registers `argus` through Transformers'
-  `AttentionInterface`. A model-aware `AttentionAdapter` registry decides query
-  layout, eligibility and output contract. Qwen2 full-attention, eval-mode,
-  unmasked single-token decode is the validated native contract; everything else
-  reconstructs K/V or keeps the model's own attention (fail closed).
-- `models/hybrid_cache.py` states ownership for hybrid models: ARGUS owns
-  full-attention KV, never linear-attention recurrent state.
-
-### 3.5 Runtime adapters
-
-Adapters live at the edge; the core never imports one. Lifecycle is explicit and
-idempotent (`initialize → activate → deactivate → shutdown`), teardown never raises.
-
-| adapter | kind | manages KV? |
-|---|---|---|
-| Ollama | `EXTERNAL` | No. Configuration pass-through and timings only; verified against a live server (2026-08-14) |
-| vLLM | `IN_PROCESS` | No — fails closed. A real integration needs `KVConnectorBase_V1` and/or a custom `AttentionBackend` ([notes](vllm-verification.md)) |
-| SGLang | — | Not implemented; a subclass of `RuntimeAdapter` plus one registry line |
-
----
-
 ## 4. Measurements
 
 - **v0.7 (llama.cpp, 4K, Qwen2.5-0.5B, RTX 3050 Ti Laptop):** stock 1.336 s;
@@ -416,58 +296,10 @@ idempotent (`initialize → activate → deactivate → shutdown`), teardown nev
 - **Per-experiment records** (E1–E10): [`plans/argus-v0.7.0.md`](../plans/argus-v0.7.0.md)
   and [`docs/measurements/`](measurements/README.md).
 
-### 4.1 Historical: the HuggingFace path (v0.4)
-
-Recorded 2026-08-14, RTX 3050 Ti Laptop, CUDA 13.0, torch 2.12.0. Kept because
-the HF path has not been re-measured since.
-
-**Codec runtime and synthetic fidelity** (random Gaussian input — measures the
-codec, not the model; [artifact](measurements/native-2026-08-14.json)):
-
-| tier | ratio | decompress (ms) | rel. L2 | cosine |
-|---|---:|---:|---:|---:|
-| fp8 | 2.00× | 0.0729 | 0.0097 | 1.0000 |
-| int8 | 2.00× | 0.0752 | 0.0097 | 1.0000 |
-| int4 | 4.00× | 0.0523 | 0.1593 | 0.9876 |
-| int2 | 8.00× | 0.0403 | 0.8332 | 0.8135 |
-| one_bit | 16.00× | 0.0359 | 0.6023 | 0.7983 |
-| jl | 4.00× | 0.1013 | 1.1733 | 0.2666 |
-
-JL on white noise is meaningless by construction. On real Qwen2.5-0.5B keys, JL
-(a smoothness prior along the sequence axis, not a low-rank method) reached median
-rel. L2 0.413 against 0.565 for the shipped int2, winning 20 of 24 layers
-([artifact](measurements/jl-2026-08-14.json)).
-
-**End to end** (Qwen2.5-0.5B-Instruct, FP16, page 1024;
-[artifact](measurements/downstream-2026-08-14.json)):
-
-| context | baseline TTFT | ARGUS TTFT | baseline TPOT | ARGUS TPOT | baseline VRAM | ARGUS VRAM |
-|---:|---:|---:|---:|---:|---:|---:|
-| 4,096 | 0.316 s | 0.385 s | 19.14 ms | 40.21 ms | 1149.4 MiB | 1137.4 MiB |
-| 16,384 | 1.819 s | 3.992 s | 18.84 ms | 79.78 ms | 1722.5 MiB | 1590.6 MiB |
-
-VRAM saving grows with context (−7.7% at 16K) while TPOT rises to 4.2x: the HF
-interface needs a contiguous K/V tensor, so stored pages are decompressed every
-step. Perplexity 33.9169 baseline vs 33.8993 ARGUS (only ACTIVE + FP8 were
-occupied, so this validates no lossy archival tier).
-
-**Direct paged attention in isolation** (24 query heads, 4 KV heads, head_dim 256;
-[artifact](measurements/v040-fused-attention-benchmark.json)): at 32K, q4_0 costs
-2.14x the latency of FP16 and holds the context in 3.1x less memory. Runtime
-class only, not an end-to-end result.
-
-**A negative result, kept.** The 2026-09-04 llama.cpp A/B
-([artifact](measurements/argus-ab-cache-comparison-2026-09-04.json)) never loaded
-ARGUS into the server (`argus_maps_count: 0`); the gap it showed came from a
-prompt-prefix cache. It predates the llama.cpp integration (v0.5+) and supports
-no claim.
-
----
-
 ## 5. Testing
 
 ```bash
-# Python suite (live Ollama tests need ARGUS_TEST_LIVE=1)
+# Python suite
 pytest tests/ -q
 
 # Native llama.cpp + CUDA suite

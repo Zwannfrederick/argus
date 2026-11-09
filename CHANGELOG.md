@@ -13,10 +13,19 @@
   unchanged.
 
 ### Removed
+- **The HuggingFace research path and the torch extension.** `argus_cache.core`,
+  `.backends`, `.models`, `.plugins` (`PagedDynamicKVCache`, `patch_model_with_argus`,
+  `AdaptiveCachePolicy`, the quantizer plugins and JL tiers), the `argus_cpp_backend`
+  extension (`bindings.cpp`, `manager.cpp`, `tier_codec`, `zero_copy_pool`,
+  `quantization_kernels.cu`), `setup.py`, the vLLM adapter (it refused to activate) and
+  the benchmarks and tests that served them. It was last measured in v0.4 and nothing in
+  the llama.cpp path used it. The package no longer depends on torch, triton or
+  transformers: it is the llama-server launcher plus ARGUS Studio, and `libargus` ships as
+  sources for the llama.cpp build.
 - **The Ollama adapter.** `argus_cache.adapters.ollama` (`OllamaAdapter`,
   `OllamaGeneration`, `recommended_server_environment`), its registry entry and
-  `scripts/measure_ollama.py` are gone; `list_adapters()` now returns `["vllm"]`. ARGUS
-  runs its own llama-server build and nothing in it starts or talks to Ollama.
+  `scripts/measure_ollama.py` are gone, and with the vLLM adapter the adapter registry
+  (`get_adapter`, `list_adapters`) went too. ARGUS runs its own llama-server build and nothing in it starts or talks to Ollama.
   `benchmarks/bench_pmin_sweep.py` uses that build instead of `/usr/lib/ollama`.
 
 ## v0.8.1 — OCR adjustment

@@ -12,7 +12,6 @@ Bu ilkeyi paylaşan ama kod paylaşmayan iki entegrasyon yolu vardır:
 | yol | store | v0.7'deki durumu |
 |---|---|---|
 | **llama.cpp** (patch'li `libllama` / `ggml-cuda`) | `argus_cache/csrc/ggml_*` içindeki C++/CUDA disk store | Ürün yolu. CPU ve CUDA attention, kendi referansıyla bit-exact |
-| **HuggingFace Transformers** | `PagedDynamicKVCache` (Python + `argus_cpp_backend`) | Araştırma yolu, en son v0.4'te ölçüldü |
 
 Aşağıdaki her davranış iddiası, o davranış bozulursa kırılan testle biter; her sayı
 kaydedildiği koşuya bağlanır.
@@ -40,15 +39,6 @@ kararının gerekçesi ve ölçümleri: [`plans/argus-v0.7.0.md`](../plans/argus
 │   katmanlar: GPU │ pinned │ pageable RAM │ O_DIRECT disk (2 slot)│
 └──────────────────────────────────────────────────────────────────┘
 
-┌──────────────────────── HuggingFace yolu ────────────────────────┐
-│ Public API        argus_cache/__init__.py                        │
-│ Model sözleşmeleri argus_cache/models/ (AttentionAdapter, hibrit)│
-│ Politika          argus_cache/core/, plugins/                    │
-│ Native motor      csrc/manager.cpp, tier_codec, zero_copy_pool   │
-│ Kernel'ler        csrc/quantization_kernels.cu, Triton           │
-└──────────────────────────────────────────────────────────────────┘
-Runtime adapter'ları (kenarda, KV sahipliği yok): Ollama, vLLM (kapalı
-başarısız olur).
 ```
 
 ---
@@ -303,118 +293,6 @@ sabit boyutlu durum       recurrent state, kayan pencere: VRAM'de kalır (yerle�
 
 ---
 
-## 3. HuggingFace yolu
-
-### 3.1 Katmanlar ve sahiplik
-
-**Kararlar Python'dadır** (hangi sayfa atılır, sıradaki katman hangisi, ne zaman
-spill edilir). **Mekanik C++'tadır** (byte'lar nerede durur, nasıl paketlenir,
-kernel'ler ne zaman başlar). Sınır, GIL tutularak senkron geçilir; arka plandaki
-prefetch worker'ın Python'a çağrı yapması yasaktır.
-
-İlke: mantıksal bir KV sayfası, fiziksel yerleşimi ve fiziksel hassasiyeti üç ayrı
-şeydir.
-
-| modül (`argus_cache/core/`) | sorumluluk | satır |
-|---|---|---:|
-| `memory_manager.py` | Koordinatör: sayfa yaşam döngüsü, katman kaskadı, attention birleştirme | 1975 |
-| `telemetry.py` | Sıkıştırma / bant genişliği muhasebesi, VRAM ve parçalanma raporları | 397 |
-| `granularity.py` | Deneysel sayfa bölme / birleştirme | 334 |
-| `activation.py` | Basınca duyarlı yönlendirme: ARGUS kâr ettirene kadar exact-cache bypass | 186 |
-| `host_spill.py` | Pinned host belleğine kayıpsız spill | 185 |
-| `pool_allocator.py` | Katmanın codec'inden şekillenen katman başına sıkıştırılmış havuzlar | 131 |
-| `jl_operators.py` | Önbellekli JL izdüşüm / geri kurma operatörleri | 128 |
-| `outliers.py` | Aykırı değer ayırma ve geri koyma | 85 |
-| `page_table.py`, `backend_pool.py`, `direct_attention.py` | SoA tanımlayıcı tablosu, bitişik q8_0/q4_0 havuzları, bunlar üzerinde kesin online-softmax attention (izole ölçüldü, HF decode yolunda değil) | 220 / 130 / 197 |
-| `page_store.py`, `disk_pool.py` | Sınırlı havuzlar arasında transaction'lı yerleşim; atomik değiştirmeli sıkıştırılmış disk sayfaları | 146 / 158 |
-
-### 3.2 Katman codec'i
-
-Bir katmanın depolama biçimi adıyla değil, sayısal olarak `argus::TierCodec`
-(`csrc/tier_codec.h`) ile tanımlanır:
-
-| alan | anlamı |
-|---|---|
-| `kind` | `SignedLinear` · `UnsignedAffine` · `SignPacked` · `Projection` · `Passthrough` |
-| `bits` | saklanan eleman başına bit |
-| `pack_factor` | türetilir: byte altı codec'lerde `8/bits` |
-| `levels` | kind ve bits'ten türetilir |
-| `compression_ratio` | fp16'ya göre depolama maliyeti |
-| `lossy` | yetenek bilgisi |
-
-Her indirme, geri getirme, peek ve prefetch `compress_page()` / `decompress_page()`
-ve tek bir parametreli `dequantize_generic_kernel`'den geçer. **Katman eklemek yeni
-bir dal değil, bir registry kaydıdır.**
-
-### 3.3 Plugin'ler
-
-Bir quantization backend'i dört metot (`compress`, `decompress`,
-`decompress_batch`, `memory_bytes`) ve bir `BackendCapabilities` bildirimidir.
-`native_codec` bildirmek, native motorun katmanı kendisinin sıkıştırmasını sağlar;
-bildirmeyen plugin de çalışır ve kayıpsız spill edilir.
-
-```python
-from argus_cache import (
-    PagedDynamicKVCache, PipelineConfig, TierSpec,
-    BackendCapabilities, NativeCodecSpec,
-    register_quantizer, unregister_quantizer,
-)
-
-class TernaryBackend:
-    def compress(self, tensor, **kw):
-        scale = tensor.abs().amax().clamp_min(1e-8)
-        return {"q": torch.round(tensor / scale).clamp(-1, 1).to(torch.int8),
-                "scales": scale}
-    def decompress(self, c, **kw):
-        return (c["q"].to(torch.float32) * c["scales"]).to(torch.float16)
-    def decompress_batch(self, cs, **kw):
-        return [self.decompress(c, **kw) for c in cs]
-    def memory_bytes(self, c):
-        return c["q"].nelement() * c["q"].element_size()
-
-unregister_quantizer("one_bit")
-register_quantizer("ternary", TernaryBackend,
-    BackendCapabilities(name="ternary", effective_bits=2.0,
-        native_codec=NativeCodecSpec(kind="unsigned_affine", bits=2)))
-
-cache = PagedDynamicKVCache(pipeline=PipelineConfig(tiers=[
-    TierSpec(name="fp8",     backend="fp8",     max_pages=1),
-    TierSpec(name="ternary", backend="ternary", max_pages=8),
-]))
-```
-
-Politika bir backend'in *adını* değil *maliyetini* sorar:
-`available_quantizers(device="cuda", dtype=torch.float16, max_effective_bits=4.0)`.
-
-> **Paketleme ekseni uyarısı.** `argus_cache/backends/quantization.py` içindeki
-> Python backend'leri sekans ekseni boyunca paketler; native kernel'ler `head_dim`
-> boyunca. Birinin sıkıştırdığı sayfa diğeriyle asla açılmamalıdır. Native katman
-> sayfalarını `peek_decompress_page()` ile okuyun.
-
-### 3.4 Model sözleşmeleri
-
-- `models/hf_attention.py`, `argus`'u Transformers'ın `AttentionInterface`'i ile
-  kaydeder. Modele duyarlı bir `AttentionAdapter` registry'si query düzenini,
-  uygunluğu ve çıktı sözleşmesini belirler. Doğrulanmış native sözleşme: Qwen2
-  full-attention, eval modu, maskesiz tek token decode. Geri kalan her şey K/V'yi
-  geri kurar ya da modelin kendi attention'ını kullanır (kapalı başarısızlık).
-- `models/hybrid_cache.py` hibrit modellerde sahipliği tanımlar: ARGUS
-  full-attention KV'nin sahibidir, linear-attention recurrent state'in asla değil.
-
-### 3.5 Runtime adapter'ları
-
-Adapter'lar kenarda yaşar; çekirdek hiçbirini import etmez. Yaşam döngüsü açık ve
-idempotenttir (`initialize → activate → deactivate → shutdown`), kapanış asla hata
-fırlatmaz.
-
-| adapter | tür | KV'yi yönetir mi? |
-|---|---|---|
-| Ollama | `EXTERNAL` | Hayır. Sadece ayar aktarımı ve zamanlama; canlı sunucuya karşı doğrulandı (2026-08-14) |
-| vLLM | `IN_PROCESS` | Hayır, kapalı başarısız olur. Gerçek entegrasyon `KVConnectorBase_V1` ve/veya özel bir `AttentionBackend` ister ([notlar](vllm-verification.md)) |
-| SGLang | — | Uygulanmadı; bir `RuntimeAdapter` alt sınıfı ve bir registry satırı yeter |
-
----
-
 ## 4. Ölçümler
 
 - **v0.7 (llama.cpp, 4K, Qwen2.5-0.5B, RTX 3050 Ti Laptop):** stock 1.336 s;
@@ -424,58 +302,10 @@ fırlatmaz.
 - **Deney kayıtları** (E1–E10): [`plans/argus-v0.7.0.md`](../plans/argus-v0.7.0.md)
   ve [`docs/measurements/`](measurements/README.md).
 
-### 4.1 Tarihçe: HuggingFace yolu (v0.4)
-
-2026-08-14'te kaydedildi; RTX 3050 Ti Laptop, CUDA 13.0, torch 2.12.0. HF yolu o
-zamandan beri yeniden ölçülmediği için tutuluyor.
-
-**Codec çalışma süresi ve sentetik doğruluk** (rastgele Gauss girdi; modeli değil
-codec'i ölçer; [artifact](measurements/native-2026-08-14.json)):
-
-| katman | oran | açma (ms) | rel. L2 | kosinüs |
-|---|---:|---:|---:|---:|
-| fp8 | 2.00× | 0.0729 | 0.0097 | 1.0000 |
-| int8 | 2.00× | 0.0752 | 0.0097 | 1.0000 |
-| int4 | 4.00× | 0.0523 | 0.1593 | 0.9876 |
-| int2 | 8.00× | 0.0403 | 0.8332 | 0.8135 |
-| one_bit | 16.00× | 0.0359 | 0.6023 | 0.7983 |
-| jl | 4.00× | 0.1013 | 1.1733 | 0.2666 |
-
-JL'nin beyaz gürültü üzerindeki sonucu yapısı gereği anlamsızdır. Gerçek
-Qwen2.5-0.5B key'lerinde JL (düşük rank yöntemi değil, sekans ekseni boyunca bir
-düzgünlük önseli) medyan rel. L2 0.413'e ulaştı; dağıtılan int2 0.565'te kaldı ve
-JL 24 katmanın 20'sinde kazandı ([artifact](measurements/jl-2026-08-14.json)).
-
-**Uçtan uca** (Qwen2.5-0.5B-Instruct, FP16, sayfa 1024;
-[artifact](measurements/downstream-2026-08-14.json)):
-
-| bağlam | baseline TTFT | ARGUS TTFT | baseline TPOT | ARGUS TPOT | baseline VRAM | ARGUS VRAM |
-|---:|---:|---:|---:|---:|---:|---:|
-| 4,096 | 0.316 s | 0.385 s | 19.14 ms | 40.21 ms | 1149.4 MiB | 1137.4 MiB |
-| 16,384 | 1.819 s | 3.992 s | 18.84 ms | 79.78 ms | 1722.5 MiB | 1590.6 MiB |
-
-VRAM tasarrufu bağlamla büyür (16K'da −7.7%), TPOT ise 4.2 katına çıkar: HF
-arayüzü bitişik bir K/V tensörü istediği için saklanan sayfalar her adımda açılır.
-Perplexity baseline 33.9169, ARGUS 33.8993 (yalnızca ACTIVE + FP8 dolu olduğu için
-bu hiçbir kayıplı arşiv katmanını doğrulamaz).
-
-**İzole direct paged attention** (24 query head, 4 KV head, head_dim 256;
-[artifact](measurements/v040-fused-attention-benchmark.json)): 32K'da q4_0, FP16'nın
-2.14 katı gecikmeye mal olur ve bağlamı 3.1 kat daha az bellekte tutar. Yalnızca
-runtime sınıfı; uçtan uca bir sonuç değildir.
-
-**Bilerek tutulan olumsuz sonuç.** 2026-09-04 llama.cpp A/B'si
-([artifact](measurements/argus-ab-cache-comparison-2026-09-04.json)) ARGUS'u sunucuya
-hiç yüklememişti (`argus_maps_count: 0`); görülen fark bir prompt-prefix
-cache'inden geliyordu. llama.cpp entegrasyonundan (v0.5+) öncesine aittir ve hiçbir
-iddiayı desteklemez.
-
----
-
 ## 5. Testler
 
 ```bash
-# Python paketi (canlı Ollama testleri ARGUS_TEST_LIVE=1 ister)
+# Python paketi
 pytest tests/ -q
 
 # Native llama.cpp + CUDA paketi

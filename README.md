@@ -45,7 +45,7 @@ CPU tiers at the same time.
   placement policy managing GPU/pinned/RAM/disk tiers; decode is **55.6** and
   **48.2 tok/s** vs stock's **37.5 tok/s** ([v0.7 baseline](docs/measurements/v070-e10-2026-09-26/)).
 
-[![packaging](https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage/actions/workflows/packaging.yml)
+[![packaging](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml)
 
 Türkçe belge: [README_TR.md](README_TR.md)
 
@@ -61,7 +61,6 @@ Türkçe belge: [README_TR.md](README_TR.md)
 - [v0.8 results: Long-context tiers, MoE prefill, C1 & E1](#v08-results-long-context-tiers-moe-prefill-c1--e1)
 - [v0.7 results: Direct-disk paged KV](#v07-results-direct-disk-paged-kv)
 - [Reading the stock comparison](#reading-the-stock-comparison)
-- [Using ARGUS with HuggingFace (legacy research path)](#using-argus-with-huggingface-legacy-research-path)
 - [Benchmark methodology](#benchmark-methodology)
 - [Known limits](#known-limits)
 - [Earlier evidence (v0.4–v0.6)](#earlier-evidence-v04v06)
@@ -88,7 +87,6 @@ not been measured says **Not measured**.
 | Unsupported attention features or `-np > 1` fall back cleanly to llama.cpp's own KV cache at load | Proven | [`test_unsupported_model_falls_back_to_stock_kv_at_load`](tests/test_native_llama_paged.py) |
 | Long-context throughput at 262K | **Not measured** | — |
 | End-to-end 32K–128K runs on `Gemma-4-26B-A4B` and `UI-Mate-9B` | **Not measured** (kernel geometries verified in `K1`/`S1`) | — |
-| Quality under INT4, INT2, 1-bit or JL tiers on the HuggingFace research path | **Not measured**; only FP8 was reached | [Quality](#quality-huggingface-path) |
 
 Local verification suites on the development machine (Python 3.14): Python **375 passed, 27 skipped**
 (import/repo hygiene included); native `llama.cpp` K1 (`simd` + `scalar`) and S1/C1
@@ -365,33 +363,6 @@ KV): `47.6 s` prefill and `1.0 tok/s` decode (`2.1 GB` read from disk per reques
 
 ---
 
-## Using ARGUS with HuggingFace (legacy research path)
-
-The Python package (`pip install --no-build-isolation -e .`) provides the v0.4
-HuggingFace `PagedDynamicKVCache` research path:
-
-```python
-import torch
-from transformers import AutoModelForCausalLM
-from argus_cache import AdaptiveCachePolicy, patch_model_with_argus
-
-model = AutoModelForCausalLM.from_pretrained(
-    "Qwen/Qwen2.5-0.5B-Instruct", dtype=torch.float16,
-).to("cuda")
-
-model = patch_model_with_argus(
-    model,
-    page_size=1024,
-    max_active_pages=2,
-    max_fp8_pages=2,
-    sink_tokens=4,
-    activation_policy=AdaptiveCachePolicy(mode="balanced", expected_tokens=16_448),
-    pipeline_profile="balanced",
-)
-```
-
----
-
 ## Benchmark methodology
 
 ```bash
@@ -429,13 +400,6 @@ ARGUS_TEST_QUANT_GGUF="$PWD/scratch/models/qwen2.5-0.5b-instruct-q4_k_m.gguf" \
 
 - **v0.5 KV ownership & quantized CPU parity:** Zero logit difference across 19 steps (including crop and state restore) for `f32`, `f16`, `q8_0`, and `q4_0` on `Qwen2.5-0.5B` ([artifact](docs/measurements/v050-llama-host-ownership-2026-09-15.json)).
 - **v0.6 first operating point (4K):** Prefill `2.12x` (GPU control) and `7.42x` (policy on) vs stock; closed to `1.29x` and `1.36x` in v0.7 ([checkpoint](docs/measurements/v060-checkpoint-2026-09-18.md)).
-- **v0.4 HuggingFace path (`Qwen2.5-0.5B`):** `-7.7%` VRAM at 16K for `4.2x` TPOT; perplexity delta `-0.0176` reaching only the `FP8` tier ([analysis](docs/findings-2026-08-14.md)).
-
-### Quality (HuggingFace path)
-
-On the HuggingFace research path, only the `FP8` tier was reached in perplexity evaluations; `INT4`, `INT2`, `1-bit`, and `JL` tiers are **Not measured** for end-to-end model quality.
-
----
 
 ## Roadmap
 

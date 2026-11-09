@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "argus_cache"
 version = "0.8.1"
-description = "Paged KV-cache memory manager for LLM runtimes: GPU/pinned/RAM/disk tiers for llama.cpp with exact CUDA attention, plus a quantized-tier research path for HuggingFace"
+description = "Hardware-aware LLM inference optimization for llama.cpp: CPU/GPU resource management, less redundant computation and data movement, plus the ARGUS Studio local UI"
 readme = "README.md"
 authors = [
     { name = "Muhammed Emin Çelik" }
@@ -28,20 +28,15 @@ classifiers = [
     "Environment :: GPU :: NVIDIA CUDA",
 ]
 keywords = [
-    "kv-cache", "quantization", "transformers", "llm-inference",
-    "paged-attention", "memory-management", "cuda", "vram",
+    "llm-inference", "inference-optimization", "llama-cpp", "kv-cache",
+    "gpu-optimization", "memory-management", "cuda", "local-llm",
 ]
 
 requires-python = ">=3.10"
-dependencies = [
-    "torch>=2.0.0",
-    "triton>=2.0.0",
-    "transformers>=4.38.0",
-]
+# The package is the llama-server launcher and ARGUS Studio; libargus itself is C++/CUDA
+# compiled into llama.cpp. Nothing here imports torch.
+dependencies = []
 
-# matplotlib and pytest were runtime dependencies through 0.3.0, but nothing
-# under argus_cache/ imports either one; they only serve the benchmarks and the
-# test suite. httpx is imported only by ARGUS Studio, so it lives in that extra.
 [project.optional-dependencies]
 # ARGUS Studio (:8090): the local chat UI.
 studio = ["fastapi", "uvicorn", "httpx", "pydantic", "python-multipart"]
@@ -50,14 +45,17 @@ dev = ["pytest", "matplotlib", "httpx", "fastapi", "uvicorn", "pydantic", "pytho
 [project.scripts]
 argus-studio = "argus_cache.webui.server:main"
 
+[tool.setuptools.packages.find]
+include = ["argus_cache*"]
+
 [tool.setuptools.package-data]
 "argus_cache.webui" = ["static/*"]
 
 [project.urls]
-Homepage = "https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage"
-Repository = "https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage"
-Changelog = "https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage/blob/main/CHANGELOG.md"
-Issues = "https://github.com/Zwannfrederick/ARGUS-Anchored-Random-Geometric-Unbiased-Storage/issues"
+Homepage = "https://github.com/Zwannfrederick/argus"
+Repository = "https://github.com/Zwannfrederick/argus"
+Changelog = "https://github.com/Zwannfrederick/argus/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Zwannfrederick/argus/issues"
 
 [tool.pytest.ini_options]
 # scratch/ holds throwaway experiment scripts, several named test_*.py. They

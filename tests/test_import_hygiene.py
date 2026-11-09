@@ -10,13 +10,9 @@ and installing the tree no longer puts top-level `core`/`models` names into a
 user's environment. These tests hold that line.
 """
 
-import inspect
-import re
-from pathlib import Path
 import subprocess
 import sys
-
-import pytest
+from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -48,24 +44,6 @@ def test_only_argus_cache_is_packaged():
     )
 
 
-def test_nothing_imports_the_removed_root_packages():
-    offenders = []
-    for path in list((REPO / "tests").rglob("*.py")) + list((REPO / "benchmarks").rglob("*.py")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if re.match(r"\s*(from|import) (core|models)\.", line):
-                offenders.append(f"{path.relative_to(REPO)}:{number}")
-    assert not offenders, "import argus_cache.core/.models instead: " + ", ".join(offenders)
-
-
-def test_canonical_wrapper_keeps_the_arguments_the_copy_dropped():
-    """The regression the divergent copy caused: pipeline= was silently dropped."""
-    from argus_cache.models.attention_wrapper import PagedDynamicQuantizedCache
-
-    params = inspect.signature(PagedDynamicQuantizedCache.__init__).parameters
-    assert "pipeline" in params
-    assert "balloon_driver" in params
-
-
 def test_scratch_is_excluded_from_test_collection():
     """scratch/ and experiments/ hold throwaway or archived scripts named test_*;
     collecting them would make the suite's pass count meaningless."""
@@ -83,50 +61,11 @@ def test_scratch_is_documented_as_unsupported():
     assert exp_readme.exists(), "experiments/ must document archived research/experiments"
 
 
-def test_adapter_import_does_not_load_native_cache_runtime():
-    """Adapters must be testable in a vLLM env with a different torch ABI."""
+def test_package_import_needs_no_torch():
+    """The package is the launcher and Studio; importing it must not pull in torch."""
     code = (
-        "import sys; import argus_cache.adapters; "
-        "assert 'argus_cache.core.memory_manager' not in sys.modules; "
-        "assert 'argus_cpp_backend' not in sys.modules"
+        "import sys; import argus_cache, argus_cache.adapters.llama_server; "
+        "assert 'torch' not in sys.modules"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True
-    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-
-
-def test_every_annotation_in_the_package_resolves():
-    """Annotations must name imported types.
-
-    Python 3.14 defers annotation evaluation (PEP 649), so an unimported
-    ``Dict`` passes here and raises NameError at import time on 3.10-3.13:
-    v0.7.0 shipped exactly that in ``PagedDynamicKVCache.snapshot``.
-    """
-    import inspect
-    import typing
-
-    pytest.importorskip("torch", reason="the cache manager needs torch; CI runs without it")
-    pytest.importorskip("argus_cpp_backend", reason="needs the compiled CUDA extension")
-    import argus_cache.core.memory_manager as mm
-
-    for _, cls in inspect.getmembers(mm, inspect.isclass):
-        if cls.__module__ != mm.__name__:
-            continue
-        for _, fn in inspect.getmembers(cls, inspect.isfunction):
-            typing.get_type_hints(fn)
-
-
-def test_cuda_event_sync_needs_no_undefined_names():
-    """sync_pending_cuda_events used ``torch`` without importing it."""
-    from types import SimpleNamespace
-
-    pytest.importorskip("torch", reason="telemetry syncs CUDA events through torch; CI runs without it")
-    from argus_cache.core.telemetry import CacheTelemetry
-
-    class _Event:
-        def elapsed_time(self, other):
-            return 1.5
-
-    cache = SimpleNamespace(pending_cuda_events=[(_Event(), _Event())], dequant_times_ms=[])
-    CacheTelemetry(cache).sync_pending_cuda_events()
