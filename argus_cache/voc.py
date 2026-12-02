@@ -235,7 +235,7 @@ async def probe_voc_async(
                 json={
                     "messages": messages,
                     "add_generation_prompt": True,
-                    "extra_context": {"enable_thinking": False},
+                    "chat_template_kwargs": {"enable_thinking": False},
                 },
                 timeout=15.0,
             )
@@ -294,7 +294,7 @@ def probe_voc_sync(
                     json={
                         "messages": messages,
                         "add_generation_prompt": True,
-                        "extra_context": {"enable_thinking": False},
+                        "chat_template_kwargs": {"enable_thinking": False},
                     },
                     timeout=15.0,
                 )

@@ -162,7 +162,11 @@ def run_benchmark(model: str, lora: Optional[str], voc_dir: Path, port: int, out
     base_url = f"http://127.0.0.1:{port}"
     log_dir = out_path.parent
     log_dir.mkdir(parents=True, exist_ok=True)
+    git_rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    git_dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip())
     results: Dict[str, Any] = {
+        "git_rev": git_rev,
+        "git_dirty": git_dirty,
         "model": Path(model).name,
         "lora": Path(lora).name if lora else None,
         "voc_gate": gate.info(),

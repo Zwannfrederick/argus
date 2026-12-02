@@ -189,6 +189,10 @@ def test_bare_webui_serves_page_health_and_auto_voc_stream(tmp_path, monkeypatch
     assert "Merhaba!" in body
     assert '"cached_n": 15' in body
 
+    # Verify /apply-template received chat_template_kwargs (not ignored extra_context)
+    tpl_req = next(r for r in sent_requests if r["url"].endswith("/apply-template"))
+    assert tpl_req["json"]["chat_template_kwargs"] == {"enable_thinking": False}
+
     # Verify /embeddings received preserve_kv=True and moe_top_k=2
     emb_req = next(r for r in sent_requests if r["url"].endswith("/embeddings"))
     assert emb_req["json"]["preserve_kv"] is True
