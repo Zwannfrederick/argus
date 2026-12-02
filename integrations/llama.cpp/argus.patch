@@ -2636,11 +2636,73 @@ index c92b84d..2ce5b1d 100644
          cur = ggml_add(ctx0, moe_out, ffn_shexp);
          cb(cur, "ffn_out", il);
      } else {
+diff --git a/tools/server/CMakeLists.txt b/tools/server/CMakeLists.txt
+index 9f9393f..d099b71 100644
+--- a/tools/server/CMakeLists.txt
++++ b/tools/server/CMakeLists.txt
+@@ -37,6 +37,10 @@ endif()
+ 
+ target_include_directories(${TARGET} PRIVATE ../mtmd)
+ target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR})
++if (ARGUS_CORE_DIR)
++    target_include_directories(${TARGET} PRIVATE "${ARGUS_CORE_DIR}")
++    target_compile_definitions(${TARGET} PRIVATE ARGUS_HAS_VOC=1)
++endif()
+ target_link_libraries(${TARGET} PUBLIC llama-common mtmd ${CMAKE_THREAD_LIBS_INIT})
+ target_link_libraries(${TARGET} PRIVATE vendor::hash)
+ 
+diff --git a/tools/server/main.cpp b/tools/server/main.cpp
+index 7f17c56..99352e2 100644
+--- a/tools/server/main.cpp
++++ b/tools/server/main.cpp
+@@ -1,5 +1,31 @@
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
+ int llama_server(int argc, char ** argv);
+ 
+ int main(int argc, char ** argv) {
+-    return llama_server(argc, argv);
++    std::vector<char *> filtered;
++    filtered.reserve(static_cast<size_t>(argc) + 1u);
++    for (int i = 0; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--argus-voc-dir") == 0 && i + 1 < argc) {
++#ifdef _WIN32
++            _putenv_s("ARGUS_VOC_DIR", argv[++i]);
++#else
++            setenv("ARGUS_VOC_DIR", argv[++i], 1);
++#endif
++            continue;
++        }
++        if (std::strncmp(argv[i], "--argus-voc-dir=", 16) == 0) {
++#ifdef _WIN32
++            _putenv_s("ARGUS_VOC_DIR", argv[i] + 16);
++#else
++            setenv("ARGUS_VOC_DIR", argv[i] + 16, 1);
++#endif
++            continue;
++        }
++        filtered.push_back(argv[i]);
++    }
++    filtered.push_back(nullptr);
++    return llama_server(static_cast<int>(filtered.size() - 1u), filtered.data());
+ }
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 89f884e..8944b78 100644
+index 89f884e..fbc9a80 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -396,8 +396,13 @@ struct server_slot {
+@@ -23,6 +23,9 @@
+ #include "mtmd.h"
+ #include "mtmd-helper.h"
+ #include "base64.hpp"
++#ifdef ARGUS_HAS_VOC
++#include "argus_voc.h"
++#endif
+ 
+ #include <algorithm>
+ #include <cstddef>
+@@ -396,8 +399,13 @@ struct server_slot {
          mem.seq_rm(id, -1, -1);
  
          prompt.clear();
@@ -2654,7 +2716,7 @@ index 89f884e..8944b78 100644
      std::vector<common_adapter_lora_info> lora;
      int32_t alora_invocation_start = -1;
  
-@@ -1899,7 +1904,7 @@ private:
+@@ -1899,7 +1907,7 @@ private:
              // if lora has changed, check to see if the cache should be cleared
              if (lora_should_clear_cache(slot.prompt.lora, task_loras)) {
                  SLT_TRC(slot, "clearing cache for lora change. %zu loras -> %zu loras\n", slot.prompt.lora.size(), task_loras.size());
@@ -2663,7 +2725,7 @@ index 89f884e..8944b78 100644
              } else {
                  SLT_TRC(slot, "keeping cache for alora. %zu target loras\n", task_loras.size());
              }
-@@ -4061,7 +4066,11 @@ private:
+@@ -4061,7 +4069,11 @@ private:
                                  return;
                              }
  
@@ -2676,7 +2738,7 @@ index 89f884e..8944b78 100644
                                  // reuse any previously computed tokens that are common with the new prompt
                                  n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
  
-@@ -4261,6 +4270,10 @@ private:
+@@ -4261,6 +4273,10 @@ private:
                          metrics.add_prompt_cached(n_past);
  
                          slot.prompt.tokens.keep_first(n_past);
@@ -2687,7 +2749,7 @@ index 89f884e..8944b78 100644
  
                          // this is to signal the client that the request has started processing
                          if (slot.task->params.stream) {
-@@ -4328,8 +4341,9 @@ private:
+@@ -4328,8 +4344,9 @@ private:
  
                      bool do_checkpoint = params_base.n_ctx_checkpoints > 0;
  
@@ -2699,7 +2761,7 @@ index 89f884e..8944b78 100644
  
                      // make a checkpoint of the parts of the memory that cannot be rolled back.
                      // checkpoints are created only if:
-@@ -4441,7 +4455,14 @@ private:
+@@ -4441,7 +4458,14 @@ private:
                          slot.prompt.tokens.push_back(cur_tok);
  
                          // break at the last user message, or at user messages at least min step past the last checkpoint
@@ -2715,7 +2777,7 @@ index 89f884e..8944b78 100644
                              const auto pos = slot.prompt.n_tokens();
                              const auto & checkpoints = slot.prompt.checkpoints;
  
-@@ -4456,14 +4477,25 @@ private:
+@@ -4456,14 +4480,25 @@ private:
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
                          if (do_checkpoint) {
@@ -2747,7 +2809,7 @@ index 89f884e..8944b78 100644
                                  }
                              }
                              if (should_break) {
-@@ -4635,6 +4667,34 @@ private:
+@@ -4635,6 +4670,34 @@ private:
              has_output |= batch.tokens[i].output;
          }
  
@@ -2782,7 +2844,91 @@ index 89f884e..8944b78 100644
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
-@@ -5674,6 +5734,17 @@ static json get_res_props(const server_context_meta & meta, const common_params
+@@ -5265,13 +5328,61 @@ void server_context::set_video_decoder(const mtmd_helper_video_decoder * decoder
+ // server_routes
+ //
+ 
++#ifdef ARGUS_HAS_VOC
++static const ArgusVocGate & argus_get_voc_gate(int32_t model_n_embd) {
++    static std::mutex mtx;
++    static std::string cached_dir;
++    static int32_t cached_embd = -1;
++    static bool initialized = false;
++    static ArgusVocGate gate;
++
++    const char * raw_env = std::getenv("ARGUS_VOC_DIR");
++    const std::string dir = raw_env ? std::string(raw_env) : std::string();
++
++    std::lock_guard<std::mutex> lk(mtx);
++    if (!initialized || cached_dir != dir || cached_embd != model_n_embd) {
++        cached_dir = dir;
++        cached_embd = model_n_embd;
++        initialized = true;
++        gate = argus_voc_load_dir(dir, model_n_embd);
++        if (!dir.empty()) {
++            if (gate.valid) {
++                std::fprintf(stderr, "ARGUS Native VoC: loaded %s (%s, dim=%zu, params=%zu, tau_k4=%.4f, tau_k8=%.4f)\n",
++                             gate.gate_file.c_str(), gate.is_linear ? "linear" : "mlp",
++                             gate.hidden_dim, gate.n_params, gate.tau_k4, gate.tau_k8);
++            } else {
++                std::fprintf(stderr, "ARGUS Native VoC: disabled (%s)\n", gate.error.c_str());
++            }
++        }
++    }
++    return gate;
++}
++
++static std::map<int, float> argus_parse_req_lora_map(const json & body) {
++    std::map<int, float> out;
++    if (body.contains("lora") && body.at("lora").is_array()) {
++        for (const auto & item : body.at("lora")) {
++            if (item.is_object() && item.contains("id") && item.at("id").is_number_integer()) {
++                const int id = item.at("id").get<int>();
++                const float scale = (item.contains("scale") && item.at("scale").is_number())
++                                        ? item.at("scale").get<float>()
++                                        : 1.0f;
++                out[id] = scale;
++            }
++        }
++    }
++    return out;
++}
++#endif
++
+ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+             const server_http_req & req,
+             server_task_type type,
+             const json & data,
+             const std::vector<raw_buffer> & files,
+             task_response_type res_type,
+-            const common_chat_session & chat_session) {
++            const common_chat_session & chat_session,
++            const json * argus_voc_meta) {
+     GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION || type == SERVER_TASK_TYPE_INFILL);
+ 
+     auto res = create_response();
+@@ -5374,6 +5485,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+                 arr.push_back(res->to_json());
+             }
+             GGML_ASSERT(!arr.empty() && "empty results");
++            if (argus_voc_meta && !argus_voc_meta->is_null() && arr[0].is_object()) {
++                arr[0]["argus_voc"] = *argus_voc_meta;
++            }
+             if (arr.size() == 1) {
+                 // if single request, return single object instead of array
+                 res->ok(arr[0]);
+@@ -5431,6 +5545,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+         } else {
+             res->data = format_oai_sse(first_result_json);
+         }
++        if (argus_voc_meta && !argus_voc_meta->is_null() &&
++            res_type != TASK_RESPONSE_TYPE_ANTHROPIC && res_type != TASK_RESPONSE_TYPE_OAI_RESP) {
++            res->data = format_oai_sse(json{{"argus_voc", *argus_voc_meta}, {"choices", json::array()}}) + res->data;
++        }
+         res->status = 200;
+         res->content_type = "text/event-stream";
+         res->set_next([res_this = res.get(), res_type, sse_ping_interval](std::string & output) -> bool {
+@@ -5674,6 +5792,35 @@ static json get_res_props(const server_context_meta & meta, const common_params
          }
      }
  
@@ -2795,12 +2941,30 @@ index 89f884e..8944b78 100644
 +            } catch (...) {
 +            }
 +        }
++#ifdef ARGUS_HAS_VOC
++        if (!props.contains("argus") || !props["argus"].is_object()) {
++            props["argus"] = json::object();
++        }
++        const ArgusVocGate & vgate = argus_get_voc_gate(meta.model_n_embd_inp);
++        const bool native_voc_ready = vgate.valid && params.embedding && meta.pooling_type != LLAMA_POOLING_TYPE_NONE;
++        props["argus"]["native_voc"] = native_voc_ready;
++        if (native_voc_ready) {
++            props["argus"]["voc_gate"] = {
++                {"gate_file", vgate.gate_file},
++                {"kind", vgate.is_linear ? "linear" : "mlp"},
++                {"hidden_dim", vgate.hidden_dim},
++                {"params", vgate.n_params},
++                {"tau_k4", vgate.tau_k4},
++                {"tau_k8", vgate.tau_k8},
++            };
++        }
++#endif
 +    }
 +
      return props;
  }
  
-@@ -5854,7 +5925,10 @@ void server_routes::init_routes() {
+@@ -5854,7 +6001,10 @@ void server_routes::init_routes() {
          return res;
      };
  
@@ -2812,7 +2976,129 @@ index 89f884e..8944b78 100644
          auto res = create_response(true);
          // note: do NOT use ctx_server here, this endpoint must be accessible during sleep
          if (queue_tasks.is_sleeping()) {
-@@ -6810,6 +6884,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
+@@ -5984,6 +6134,111 @@ void server_routes::init_routes() {
+         auto res = create_response();
+         std::vector<raw_buffer> files;
+         json body = json::parse(req.body);
++        json voc_meta = nullptr;
++
++#ifdef ARGUS_HAS_VOC
++        if (body.contains("voc") && body.at("voc").is_boolean() && body.at("voc").get<bool>()) {
++            const ArgusVocGate & vgate = argus_get_voc_gate(meta->model_n_embd_inp);
++            const bool can_embed = params.embedding && meta->pooling_type != LLAMA_POOLING_TYPE_NONE;
++            if (!vgate.valid || !can_embed) {
++                voc_meta = {
++                    {"native_voc", false},
++                    {"fallback", true},
++                    {"reason", !vgate.valid ? vgate.error : std::string("server started without --embeddings --pooling last")},
++                };
++            } else {
++                const int64_t t_voc0 = ggml_time_us();
++                const int think_k = (body.contains("think_k") && body.at("think_k").is_number_integer() &&
++                                     body.at("think_k").get<int>() == 8) ? 8 : 4;
++                json probe_body = body;
++                if (!probe_body.contains("chat_template_kwargs") || !probe_body["chat_template_kwargs"].is_object()) {
++                    probe_body["chat_template_kwargs"] = json::object();
++                }
++                probe_body["chat_template_kwargs"]["enable_thinking"] = false;
++
++                std::vector<raw_buffer> probe_files;
++                common_chat_session probe_session;
++                json probe_parsed = oaicompat_chat_params_parse(
++                    ctx_server.vocab,
++                    probe_body,
++                    meta->chat_params,
++                    probe_files,
++                    probe_session);
++
++                if (!probe_files.empty()) {
++                    voc_meta = {{"native_voc", false}, {"fallback", true}, {"reason", "multimodal_bypass"}};
++                } else {
++                    auto probe_tokens = tokenize_input_prompts(
++                        ctx_server.vocab, ctx_server.mctx, probe_parsed.at("prompt"), true, true, ctx_server.init_opt);
++                    if (probe_tokens.size() == 1 && probe_tokens[0].size() > 0) {
++                        auto probe_res = create_response();
++                        auto & prd = probe_res->rd;
++                        {
++                            server_task ptask(SERVER_TASK_TYPE_EMBEDDING);
++                            ptask.id = prd.get_new_id();
++                            ptask.tokens = std::move(probe_tokens[0]);
++                            ptask.params.res_type = TASK_RESPONSE_TYPE_NONE;
++                            ptask.params.embd_normalize = -1;
++                            ptask.params.moe_top_k = 2;
++                            ptask.params.preserve_kv = true;
++                            ptask.params.cache_prompt =
++                                (body.contains("cache_prompt") && body.at("cache_prompt").is_boolean())
++                                    ? body.at("cache_prompt").get<bool>()
++                                    : true;
++                            ptask.params.lora = argus_parse_req_lora_map(body);
++                            prd.post_task(std::move(ptask));
++                        }
++                        auto pres = prd.wait_for_all(req.should_stop);
++                        if (pres.is_terminated) {
++                            return res;
++                        }
++                        if (!pres.error && pres.results.size() == 1) {
++                            if (auto * er = dynamic_cast<server_task_result_embd *>(pres.results[0].get())) {
++                                if (!er->embedding.empty() && er->embedding.back().size() == vgate.hidden_dim) {
++                                    const auto & h2 = er->embedding.back();
++                                    const double score = vgate.predict(h2.data(), h2.size());
++                                    const ArgusVocDecision dec = vgate.route(score, think_k);
++                                    const double probe_ms = static_cast<double>(ggml_time_us() - t_voc0) / 1000.0;
++                                    const bool keep_kv = (dec.moe_top_k == 2 && !dec.enable_thinking);
++                                    voc_meta = {
++                                        {"native_voc", true},
++                                        {"voc", std::round(dec.voc * 10000.0) / 10000.0},
++                                        {"moe_top_k", dec.moe_top_k},
++                                        {"enable_thinking", dec.enable_thinking},
++                                        {"probe_ms", std::round(probe_ms * 10.0) / 10.0},
++                                        {"kv_preserved", keep_kv},
++                                    };
++                                    if (keep_kv) {
++                                        probe_parsed["moe_top_k"] = 2;
++                                        probe_parsed["cache_prompt"] = true;
++                                        return handle_completions_impl(
++                                            req,
++                                            SERVER_TASK_TYPE_COMPLETION,
++                                            probe_parsed,
++                                            probe_files,
++                                            TASK_RESPONSE_TYPE_OAI_CHAT,
++                                            probe_session,
++                                            &voc_meta);
++                                    }
++                                    body["moe_top_k"] = dec.moe_top_k;
++                                    body["cache_prompt"] = false; // prevent K=2 probe KV contamination on escalation
++                                    if (!body.contains("chat_template_kwargs") || !body["chat_template_kwargs"].is_object()) {
++                                        body["chat_template_kwargs"] = json::object();
++                                    }
++                                    body["chat_template_kwargs"]["enable_thinking"] = dec.enable_thinking;
++                                } else {
++                                    voc_meta = {{"native_voc", false}, {"fallback", true}, {"reason", "embedding_dim_mismatch"}};
++                                }
++                            }
++                        } else {
++                            voc_meta = {{"native_voc", false}, {"fallback", true}, {"reason", "probe_failed"}};
++                        }
++                    }
++                }
++            }
++        }
++#endif
++
+         common_chat_session session;
+         json body_parsed = oaicompat_chat_params_parse(
+             ctx_server.vocab,
+@@ -5997,7 +6252,8 @@ void server_routes::init_routes() {
+             body_parsed,
+             files,
+             TASK_RESPONSE_TYPE_OAI_CHAT,
+-            session);
++            session,
++            voc_meta.is_null() ? nullptr : &voc_meta);
+     };
+ 
+     this->post_chat_completions_tok = [this](const server_http_req & req) {
+@@ -6810,6 +7066,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
              SRV_DBG("embd_normalize is not supported by pooling type %d, ignoring it\n", meta->pooling_type);
          }
      }
@@ -2835,7 +3121,7 @@ index 89f884e..8944b78 100644
  
      // create and queue the task
      json responses = json::array();
-@@ -6825,6 +6915,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
+@@ -6825,6 +7097,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
              // OAI-compat
              task.params.res_type = res_type;
              task.params.embd_normalize = embd_normalize;
@@ -2843,9 +3129,26 @@ index 89f884e..8944b78 100644
 +            task.params.moe_top_k_layers = embd_moe_top_k_layers;
 +            task.params.preserve_kv = embd_preserve_kv;
 +            task.params.cache_prompt = embd_preserve_kv;
++#ifdef ARGUS_HAS_VOC
++            task.params.lora = argus_parse_req_lora_map(body);
++#endif
  
              tasks.push_back(std::move(task));
          }
+diff --git a/tools/server/server-context.h b/tools/server/server-context.h
+index 2c91d53..bda873f 100644
+--- a/tools/server/server-context.h
++++ b/tools/server/server-context.h
+@@ -154,7 +154,8 @@ private:
+             const json & data,
+             const std::vector<raw_buffer> & files,
+             task_response_type res_type,
+-            const common_chat_session & chat_session = {});
++            const common_chat_session & chat_session = {},
++            const json * argus_voc_meta = nullptr);
+     std::unique_ptr<server_res_generator> handle_slots_save(const server_http_req & req, int id_slot);
+     std::unique_ptr<server_res_generator> handle_slots_restore(const server_http_req & req, int id_slot);
+     std::unique_ptr<server_res_generator> handle_slots_erase(const server_http_req &, int id_slot);
 diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
 index ccae245..758f509 100644
 --- a/tools/server/server-schema.cpp

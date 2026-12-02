@@ -3,6 +3,7 @@
 // Usage: test_ggml_decode_attention
 #include "ggml_decode_attention.h"
 #include "argus_config.h"
+#include "argus_voc.h"
 #include "ggml_cuda_external.h"
 
 #include "ggml-alloc.h"
@@ -457,6 +458,114 @@ void test_unrepack_q4_kx8() {
         ggml_free(rctx);
     }
 }
+
+static std::vector<uint8_t> make_test_npy_f32(const std::vector<size_t> & shape, const std::vector<float> & vals) {
+    std::string shape_str = "(";
+    for (size_t i = 0; i < shape.size(); ++i) {
+        shape_str += std::to_string(shape[i]);
+        if (shape.size() == 1 || i + 1 < shape.size()) { shape_str += ","; }
+    }
+    shape_str += ")";
+    std::string hdr = "{'descr': '<f4', 'fortran_order': False, 'shape': " + shape_str + ", }";
+    while ((10u + hdr.size() + 1u) % 64u != 0u) { hdr.push_back(' '); }
+    hdr.push_back('\n');
+    std::vector<uint8_t> out(10u + hdr.size() + vals.size() * 4u, 0);
+    std::memcpy(out.data(), "\x93NUMPY", 6u);
+    out[6] = 1; out[7] = 0;
+    const uint16_t hl = static_cast<uint16_t>(hdr.size());
+    out[8] = static_cast<uint8_t>(hl & 0xffu);
+    out[9] = static_cast<uint8_t>(hl >> 8);
+    std::memcpy(out.data() + 10u, hdr.data(), hdr.size());
+    std::memcpy(out.data() + 10u + hdr.size(), vals.data(), vals.size() * 4u);
+    return out;
+}
+
+static void write_test_npz(const std::filesystem::path & path,
+                           const std::vector<std::pair<std::string, std::vector<uint8_t>>> & entries) {
+    auto put16 = [](std::vector<uint8_t> & b, uint16_t v) {
+        b.push_back(static_cast<uint8_t>(v & 0xffu));
+        b.push_back(static_cast<uint8_t>(v >> 8));
+    };
+    auto put32 = [](std::vector<uint8_t> & b, uint32_t v) {
+        b.push_back(static_cast<uint8_t>(v & 0xffu));
+        b.push_back(static_cast<uint8_t>((v >> 8) & 0xffu));
+        b.push_back(static_cast<uint8_t>((v >> 16) & 0xffu));
+        b.push_back(static_cast<uint8_t>(v >> 24));
+    };
+    std::vector<uint8_t> zip;
+    std::vector<uint8_t> cd;
+    for (const auto & [name, payload] : entries) {
+        const uint32_t lfh_off = static_cast<uint32_t>(zip.size());
+        const uint32_t sz = static_cast<uint32_t>(payload.size());
+        const uint16_t nl = static_cast<uint16_t>(name.size());
+        put32(zip, 0x04034b50u); put16(zip, 20); put16(zip, 0); put16(zip, 0);
+        put16(zip, 0); put16(zip, 0); put32(zip, 0); put32(zip, sz); put32(zip, sz);
+        put16(zip, nl); put16(zip, 0);
+        zip.insert(zip.end(), name.begin(), name.end());
+        zip.insert(zip.end(), payload.begin(), payload.end());
+
+        put32(cd, 0x02014b50u); put16(cd, 20); put16(cd, 20); put16(cd, 0); put16(cd, 0);
+        put16(cd, 0); put16(cd, 0); put32(cd, 0); put32(cd, sz); put32(cd, sz);
+        put16(cd, nl); put16(cd, 0); put16(cd, 0); put16(cd, 0); put16(cd, 0);
+        put32(cd, 0); put32(cd, lfh_off);
+        cd.insert(cd.end(), name.begin(), name.end());
+    }
+    const uint32_t cd_off = static_cast<uint32_t>(zip.size());
+    const uint32_t cd_sz = static_cast<uint32_t>(cd.size());
+    zip.insert(zip.end(), cd.begin(), cd.end());
+    put32(zip, 0x06054b50u); put16(zip, 0); put16(zip, 0);
+    put16(zip, static_cast<uint16_t>(entries.size()));
+    put16(zip, static_cast<uint16_t>(entries.size()));
+    put32(zip, cd_sz); put32(zip, cd_off); put16(zip, 0);
+    std::ofstream f(path, std::ios::binary);
+    f.write(reinterpret_cast<const char *>(zip.data()), static_cast<std::streamsize>(zip.size()));
+}
+
+void test_native_voc_gate() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "argus_test_voc_cpp";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    // 1. Linear gate parity + dim mismatch guard
+    const std::vector<float> lw = {0.5f, -0.25f, 0.75f, 0.1f};
+    const std::vector<float> lb = {0.2f};
+    write_test_npz(dir / "voc_gate_q40.npz", {
+        {"linear_w.npy", make_test_npy_f32({4}, lw)},
+        {"linear_b.npy", make_test_npy_f32({1}, lb)},
+    });
+    {
+        std::ofstream cf(dir / "voc_calibration_q40.json");
+        cf << "{\"tau_k4\": 0.45, \"tau_k8\": 0.72, \"use_logit\": false}\n";
+    }
+    const ArgusVocGate g = argus_voc_load_dir(dir.string(), 4);
+    require(g.valid && g.is_linear && g.hidden_dim == 4, "valid linear VoC gate failed to load");
+    const float h[4] = {1.0f, -2.0f, 3.0f, 0.5f};
+    const double rms = std::sqrt((1.0 + 4.0 + 9.0 + 0.25) / 4.0 + 1e-6);
+    const double exp_logit = (1.0 * 0.5 + (-2.0) * (-0.25) + 3.0 * 0.75 + 0.5 * 0.1) / rms + 0.2;
+    const double exp_prob = 1.0 / (1.0 + std::exp(-exp_logit));
+    const double got = g.predict(h, 4);
+    require(std::abs(got - exp_prob) < 1e-6, "linear VoC prediction mismatch");
+    const ArgusVocDecision d = g.route(got, 8);
+    require(d.moe_top_k == 8 && d.enable_thinking, "linear VoC route mismatch");
+    const ArgusVocGate bad_dim = argus_voc_load_dir(dir.string(), 8);
+    require(!bad_dim.valid, "mismatched hidden_dim must be rejected");
+
+    // 2. Path traversal entry in .npz must be rejected
+    fs::remove(dir / "voc_gate_q40.npz");
+    fs::remove(dir / "voc_calibration_q40.json");
+    write_test_npz(dir / "voc_gate.npz", {
+        {"../evil.npy", make_test_npy_f32({4}, lw)},
+    });
+    {
+        std::ofstream cf(dir / "voc_calibration.json");
+        cf << "{\"tau_k4\": 0.4, \"tau_k8\": 0.7}\n";
+    }
+    const ArgusVocGate trav = argus_voc_load_dir(dir.string(), 4);
+    require(!trav.valid, "path traversal in .npz must be rejected");
+    fs::remove_all(dir);
+    std::printf("native_voc_gate: linear parity, dim guard & traversal rejection ok\n");
+}
 } // namespace
 
 int main() try {
@@ -494,6 +603,7 @@ int main() try {
     test_config();
     test_unrepack_q4_0x8();
     test_unrepack_q4_kx8();
+    test_native_voc_gate();
     // Declines: disabled, too many tokens for decode, unsupported features.
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
     auto * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 4, 32);

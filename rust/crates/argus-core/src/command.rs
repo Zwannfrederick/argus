@@ -622,8 +622,19 @@ pub fn plan_llama_server_launch(
         lora_paths: &fallback_lora_paths,
         lora_scales: &planned_loras,
         lora_init_without_apply: cfg.lora_init_without_apply,
-        embeddings: cfg.embeddings,
-        pooling: cfg.embeddings.then_some(cfg.pooling.as_str()),
+        embeddings: cfg.embeddings
+            || std::env::var("ARGUS_VOC_DIR")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false),
+        pooling: (cfg.embeddings
+            || std::env::var("ARGUS_VOC_DIR")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false))
+        .then_some(if cfg.pooling.trim().is_empty() {
+            "last"
+        } else {
+            cfg.pooling.as_str()
+        }),
         no_warmup: cfg.no_warmup && is_local_cuda_bin,
         batch_size: cfg.batch_size,
         tensor_overrides: &tensor_overrides,

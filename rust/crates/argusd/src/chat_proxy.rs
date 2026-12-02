@@ -425,6 +425,20 @@ async fn run_chat_stream(
             if let Some(t) = chunk.get("timings").filter(|v| v.is_object()) {
                 timings = t.clone();
             }
+            if let Some(voc_obj) = chunk.get("argus_voc").filter(|v| v.is_object()) {
+                let mut vmeta = voc_obj.as_object().cloned().unwrap_or_default();
+                vmeta.insert("routing".into(), json!(req.routing));
+                if !active_lora_label.is_empty() {
+                    vmeta.insert("lora".into(), json!(active_lora_label));
+                }
+                if tx
+                    .send(sse_event("meta", Value::Object(vmeta)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
             let Some(delta) = chunk
                 .get("choices")
                 .and_then(|c| c.as_array())
