@@ -2689,7 +2689,7 @@ index 7f17c56..99352e2 100644
 +    return llama_server(static_cast<int>(filtered.size() - 1u), filtered.data());
  }
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 89f884e..fbc9a80 100644
+index 89f884e..52cd700 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -23,6 +23,9 @@
@@ -2702,7 +2702,7 @@ index 89f884e..fbc9a80 100644
  
  #include <algorithm>
  #include <cstddef>
-@@ -396,8 +399,13 @@ struct server_slot {
+@@ -396,8 +399,16 @@ struct server_slot {
          mem.seq_rm(id, -1, -1);
  
          prompt.clear();
@@ -2712,11 +2712,24 @@ index 89f884e..fbc9a80 100644
  
 +    int32_t prompt_moe_top_k = -1;
 +    std::vector<uint8_t> prompt_moe_top_k_layers;
++    int32_t active_dynamic_k = -1;     // experimental intra-generation override (-1 = inactive)
++    int32_t dynamic_k_conf_streak = 0; // consecutive high-confidence tokens
++    bool    dynamic_k_switched = false;
 +
      std::vector<common_adapter_lora_info> lora;
      int32_t alora_invocation_start = -1;
  
-@@ -1899,7 +1907,7 @@ private:
+@@ -464,6 +475,9 @@ struct server_slot {
+         n_accepted_per_pos.clear();
+ 
+         n_predict_max = -1;
++        active_dynamic_k = -1;
++        dynamic_k_conf_streak = 0;
++        dynamic_k_switched = false;
+ 
+         llama_set_sampler(ctx_tgt, id, nullptr);
+ 
+@@ -1899,7 +1913,7 @@ private:
              // if lora has changed, check to see if the cache should be cleared
              if (lora_should_clear_cache(slot.prompt.lora, task_loras)) {
                  SLT_TRC(slot, "clearing cache for lora change. %zu loras -> %zu loras\n", slot.prompt.lora.size(), task_loras.size());
@@ -2725,7 +2738,7 @@ index 89f884e..fbc9a80 100644
              } else {
                  SLT_TRC(slot, "keeping cache for alora. %zu target loras\n", task_loras.size());
              }
-@@ -4061,7 +4069,11 @@ private:
+@@ -4061,7 +4075,11 @@ private:
                                  return;
                              }
  
@@ -2738,7 +2751,7 @@ index 89f884e..fbc9a80 100644
                                  // reuse any previously computed tokens that are common with the new prompt
                                  n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
  
-@@ -4261,6 +4273,10 @@ private:
+@@ -4261,6 +4279,10 @@ private:
                          metrics.add_prompt_cached(n_past);
  
                          slot.prompt.tokens.keep_first(n_past);
@@ -2749,7 +2762,7 @@ index 89f884e..fbc9a80 100644
  
                          // this is to signal the client that the request has started processing
                          if (slot.task->params.stream) {
-@@ -4328,8 +4344,9 @@ private:
+@@ -4328,8 +4350,9 @@ private:
  
                      bool do_checkpoint = params_base.n_ctx_checkpoints > 0;
  
@@ -2761,7 +2774,7 @@ index 89f884e..fbc9a80 100644
  
                      // make a checkpoint of the parts of the memory that cannot be rolled back.
                      // checkpoints are created only if:
-@@ -4441,7 +4458,14 @@ private:
+@@ -4441,7 +4464,14 @@ private:
                          slot.prompt.tokens.push_back(cur_tok);
  
                          // break at the last user message, or at user messages at least min step past the last checkpoint
@@ -2777,7 +2790,7 @@ index 89f884e..fbc9a80 100644
                              const auto pos = slot.prompt.n_tokens();
                              const auto & checkpoints = slot.prompt.checkpoints;
  
-@@ -4456,14 +4480,25 @@ private:
+@@ -4456,14 +4486,25 @@ private:
                          //  - 4
                          // ref: https://github.com/ggml-org/llama.cpp/pull/20288
                          if (do_checkpoint) {
@@ -2809,7 +2822,7 @@ index 89f884e..fbc9a80 100644
                                  }
                              }
                              if (should_break) {
-@@ -4635,6 +4670,34 @@ private:
+@@ -4635,6 +4676,34 @@ private:
              has_output |= batch.tokens[i].output;
          }
  
@@ -2822,7 +2835,7 @@ index 89f884e..fbc9a80 100644
 +            for (const auto & slot : slots) {
 +                if (slot.is_processing() && slot.task) {
 +                    ++active_slots;
-+                    const int32_t sk = slot.task->params.moe_top_k;
++                    const int32_t sk = (slot.active_dynamic_k > 0) ? slot.active_dynamic_k : slot.task->params.moe_top_k;
 +                    if (sk <= 0) {
 +                        any_default = true;
 +                    } else if ((uint32_t) sk > req_k) {
@@ -2844,7 +2857,63 @@ index 89f884e..fbc9a80 100644
          // yield to the queue, so we can still handle metrics tasks while decoding
          // note: the sync is done here too, so that the wait is also covered by the yield
          int ret = 0;
-@@ -5265,13 +5328,61 @@ void server_context::set_video_decoder(const mtmd_helper_video_decoder * decoder
+@@ -4860,6 +4929,55 @@ private:
+                 return;
+             }
+ 
++            // Experimental opt-in intra-generation Dynamic K (strictly OFF unless dynamic_k_policy is set).
++            // Hybrid-K KV history is NOT mathematically equivalent to uniform-K KV; we mark
++            // prompt_moe_top_k = -2 whenever K changes mid-stream so uniform-K requests never reuse it.
++            if (slot.task && !slot.task->params.dynamic_k_policy.empty()) {
++                const auto & pol = slot.task->params.dynamic_k_policy;
++                const int32_t low_k = std::clamp(slot.task->params.dynamic_k_low, 1, 64);
++                const int32_t base_k = slot.task->params.moe_top_k;
++                if (pol == "post_think") {
++                    if (!slot.dynamic_k_switched &&
++                        (slot.generated.text.find("</think>") != std::string::npos ||
++                         slot.generated.text.find("<channel|>") != std::string::npos)) {
++                        slot.active_dynamic_k = low_k;
++                        slot.dynamic_k_switched = true;
++                        slot.prompt_moe_top_k = -2;
++                    }
++                } else if (pol == "confidence") {
++                    const float * logits = llama_get_logits_ith(slot.ctx_tgt, tok_idx);
++                    const int n_vocab = llama_vocab_n_tokens(vocab);
++                    if (logits && n_vocab > 0) {
++                        float max_l = logits[0];
++                        for (int v = 1; v < n_vocab; ++v) {
++                            if (logits[v] > max_l) { max_l = logits[v]; }
++                        }
++                        double sum_exp = 0.0;
++                        for (int v = 0; v < n_vocab; ++v) {
++                            const float diff = logits[v] - max_l;
++                            if (diff > -12.0f) {
++                                sum_exp += std::exp(static_cast<double>(diff));
++                            }
++                        }
++                        const float top1_p = (sum_exp > 0.0) ? static_cast<float>(1.0 / sum_exp) : 0.0f;
++                        if (top1_p >= slot.task->params.dynamic_k_prob_threshold) {
++                            slot.dynamic_k_conf_streak += 1;
++                            if (slot.dynamic_k_conf_streak >= slot.task->params.dynamic_k_streak) {
++                                slot.active_dynamic_k = low_k;
++                                slot.dynamic_k_switched = true;
++                                slot.prompt_moe_top_k = -2;
++                            }
++                        } else {
++                            slot.dynamic_k_conf_streak = 0;
++                            if (top1_p < slot.task->params.dynamic_k_prob_threshold * 0.7f && slot.active_dynamic_k > 0) {
++                                slot.active_dynamic_k = (base_k > 0) ? base_k : -1;
++                                slot.prompt_moe_top_k = -2;
++                            }
++                        }
++                    }
++                }
++            }
++
+             slot.print_timings_tg();
+         });
+ 
+@@ -5265,13 +5383,61 @@ void server_context::set_video_decoder(const mtmd_helper_video_decoder * decoder
  // server_routes
  //
  
@@ -2907,7 +2976,7 @@ index 89f884e..fbc9a80 100644
      GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION || type == SERVER_TASK_TYPE_INFILL);
  
      auto res = create_response();
-@@ -5374,6 +5485,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5374,6 +5540,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                  arr.push_back(res->to_json());
              }
              GGML_ASSERT(!arr.empty() && "empty results");
@@ -2917,7 +2986,7 @@ index 89f884e..fbc9a80 100644
              if (arr.size() == 1) {
                  // if single request, return single object instead of array
                  res->ok(arr[0]);
-@@ -5431,6 +5545,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5431,6 +5600,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
          } else {
              res->data = format_oai_sse(first_result_json);
          }
@@ -2928,7 +2997,7 @@ index 89f884e..fbc9a80 100644
          res->status = 200;
          res->content_type = "text/event-stream";
          res->set_next([res_this = res.get(), res_type, sse_ping_interval](std::string & output) -> bool {
-@@ -5674,6 +5792,35 @@ static json get_res_props(const server_context_meta & meta, const common_params
+@@ -5674,6 +5847,35 @@ static json get_res_props(const server_context_meta & meta, const common_params
          }
      }
  
@@ -2964,7 +3033,7 @@ index 89f884e..fbc9a80 100644
      return props;
  }
  
-@@ -5854,7 +6001,10 @@ void server_routes::init_routes() {
+@@ -5854,7 +6056,10 @@ void server_routes::init_routes() {
          return res;
      };
  
@@ -2976,7 +3045,7 @@ index 89f884e..fbc9a80 100644
          auto res = create_response(true);
          // note: do NOT use ctx_server here, this endpoint must be accessible during sleep
          if (queue_tasks.is_sleeping()) {
-@@ -5984,6 +6134,111 @@ void server_routes::init_routes() {
+@@ -5984,6 +6189,111 @@ void server_routes::init_routes() {
          auto res = create_response();
          std::vector<raw_buffer> files;
          json body = json::parse(req.body);
@@ -3088,7 +3157,7 @@ index 89f884e..fbc9a80 100644
          common_chat_session session;
          json body_parsed = oaicompat_chat_params_parse(
              ctx_server.vocab,
-@@ -5997,7 +6252,8 @@ void server_routes::init_routes() {
+@@ -5997,7 +6307,8 @@ void server_routes::init_routes() {
              body_parsed,
              files,
              TASK_RESPONSE_TYPE_OAI_CHAT,
@@ -3098,7 +3167,7 @@ index 89f884e..fbc9a80 100644
      };
  
      this->post_chat_completions_tok = [this](const server_http_req & req) {
-@@ -6810,6 +7066,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
+@@ -6810,6 +7121,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
              SRV_DBG("embd_normalize is not supported by pooling type %d, ignoring it\n", meta->pooling_type);
          }
      }
@@ -3121,7 +3190,7 @@ index 89f884e..fbc9a80 100644
  
      // create and queue the task
      json responses = json::array();
-@@ -6825,6 +7097,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
+@@ -6825,6 +7152,13 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
              // OAI-compat
              task.params.res_type = res_type;
              task.params.embd_normalize = embd_normalize;
@@ -3150,10 +3219,10 @@ index 2c91d53..bda873f 100644
      std::unique_ptr<server_res_generator> handle_slots_restore(const server_http_req & req, int id_slot);
      std::unique_ptr<server_res_generator> handle_slots_erase(const server_http_req &, int id_slot);
 diff --git a/tools/server/server-schema.cpp b/tools/server/server-schema.cpp
-index ccae245..758f509 100644
+index ccae245..e7aa7f6 100644
 --- a/tools/server/server-schema.cpp
 +++ b/tools/server/server-schema.cpp
-@@ -70,6 +70,23 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
+@@ -70,6 +70,46 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
          ->set_hard_limits(0, INT32_MAX)
          ->set_desc("Min chunk size to attempt reusing from the cache via KV shifting. See --cache-reuse arg"));
  
@@ -3174,24 +3243,53 @@ index ccae245..758f509 100644
 +            }
 +        }));
 +
++    add((new field_json("dynamic_k_policy"))
++        ->set_desc("Experimental opt-in ARGUS intra-generation Dynamic K policy: '' (OFF), 'post_think', or 'confidence'")
++        ->set_handler([&](field_eval_context & ctx, const json & data) {
++            if (data.contains("dynamic_k_policy") && data.at("dynamic_k_policy").is_string()) {
++                const std::string p = data.at("dynamic_k_policy").get<std::string>();
++                if (p.empty() || p == "post_think" || p == "confidence") {
++                    ctx.params.dynamic_k_policy = p;
++                }
++            }
++        }));
++
++    add((new field_num("dynamic_k_low", params.dynamic_k_low))
++        ->set_hard_limits(1, 64)
++        ->set_desc("Target lower MoE expert count when experimental dynamic_k_policy triggers"));
++
++    add((new field_num("dynamic_k_prob_threshold", params.dynamic_k_prob_threshold))
++        ->set_hard_limits(0.50f, 0.9999f)
++        ->set_desc("Top-1 softmax confidence threshold for experimental 'confidence' dynamic_k_policy"));
++
++    add((new field_num("dynamic_k_streak", params.dynamic_k_streak))
++        ->set_hard_limits(1, 64)
++        ->set_desc("Consecutive high-confidence tokens before dropping K under 'confidence' policy"));
++
      // TODO: implement t_max_prompt_ms
      // add((new field_num("t_max_prompt_ms", params.t_max_prompt_ms))
  
 diff --git a/tools/server/server-task.h b/tools/server/server-task.h
-index 234cd36..41493df 100644
+index 234cd36..0e5d9ec 100644
 --- a/tools/server/server-task.h
 +++ b/tools/server/server-task.h
-@@ -90,6 +90,9 @@ struct task_params {
+@@ -90,6 +90,15 @@ struct task_params {
      int32_t n_cmpl    =  1; // number of completions to generate from this prompt
  
      int32_t n_cache_reuse = 0; // min chunk size to attempt reusing from the cache via KV shifting (0 = disabled)
 +    int32_t moe_top_k     = 0; // runtime dynamic MoE active experts override (0 = model default)
 +    std::vector<uint8_t> moe_top_k_layers; // optional per-layer active experts schedule
 +    bool    preserve_kv   = false; // keep slot KV + checkpoint after /embeddings for zero-extra-prefill VoC
++    // Experimental opt-in intra-generation Dynamic K (strictly OFF when empty).
++    // Note: hybrid-K KV history is NOT mathematically equivalent to uniform-K KV.
++    std::string dynamic_k_policy;          // "" (OFF), "post_think", or "confidence"
++    int32_t     dynamic_k_low = 2;         // lower active expert count after trigger
++    float       dynamic_k_prob_threshold = 0.90f;
++    int32_t     dynamic_k_streak = 4;
  
      int64_t t_max_prompt_ms  = -1; // TODO: implement
      int64_t t_max_predict_ms = -1; // if positive, limit the generation phase to this time limit
-@@ -347,7 +350,7 @@ struct server_task {
+@@ -347,7 +356,7 @@ struct server_task {
  
      // embedding and rerank tasks always process their whole prompt, their state is never reused
      bool is_stateless() const {
