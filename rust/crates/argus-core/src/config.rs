@@ -48,6 +48,29 @@ pub enum P3BuffersSetting {
     Text(String),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum AutoOrU32 {
+    Num(u32),
+    Text(String),
+}
+
+impl AutoOrU32 {
+    pub fn as_env_string(&self) -> Option<String> {
+        match self {
+            AutoOrU32::Num(n) => Some(n.to_string()),
+            AutoOrU32::Text(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+        }
+    }
+}
+
 impl P3BuffersSetting {
     pub fn explicit(&self) -> Option<u8> {
         match self {
@@ -118,7 +141,7 @@ pub struct ArgusConfig {
     pub embeddings: bool,
     pub pooling: String,
     pub no_warmup: bool,
-    pub p3_min_tokens: Option<u32>,
+    pub p3_min_tokens: Option<AutoOrU32>,
     pub p3_buffers: P3BuffersSetting,
     pub vram_profile: String,
     pub vram_reserve_mib: Option<f64>,
@@ -405,13 +428,20 @@ mod tests {
         let path = dir.path().join("config.json");
         fs::write(
             &path,
-            r#"{"llama_server_model":"/tmp/m.gguf","num_ctx":32768,"kv_cache_type":"q4_0"}"#,
+            r#"{"llama_server_model":"/tmp/m.gguf","num_ctx":32768,"kv_cache_type":"q4_0","p3_min_tokens":"auto","studio_port":8090,"sync_claude":false}"#,
         )
         .unwrap();
 
         let cfg = ArgusConfig::load_or_default(&path).unwrap();
         assert_eq!(cfg.num_ctx, 32768);
         assert_eq!(cfg.vram_profile, "balanced");
+        assert_eq!(
+            cfg.p3_min_tokens
+                .as_ref()
+                .and_then(AutoOrU32::as_env_string)
+                .as_deref(),
+            Some("auto")
+        );
 
         cfg.save_atomic(&path).unwrap();
         let reloaded = ArgusConfig::load_or_default(&path).unwrap();

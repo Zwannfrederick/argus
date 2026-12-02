@@ -76,13 +76,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
       - name: RustSec vulnerability audit
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          cargo-lock-path: rust/Cargo.lock
-      - name: Cargo Deny license & advisory check
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: rust/Cargo.toml
-          command: check licenses advisories
+        run: cargo audit --file rust/Cargo.lock
+      - name: Cargo Deny license and advisory check
+        run: cargo deny --manifest-path rust/Cargo.toml --config rust/deny.toml check licenses advisories

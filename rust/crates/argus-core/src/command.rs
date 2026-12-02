@@ -655,8 +655,8 @@ pub fn plan_llama_server_launch(
         if let Some(b) = effective_p3_bufs.filter(|&v| v == 1 || v == 2) {
             env.insert("ARGUS_P3_BUFFERS".into(), b.to_string());
         }
-        if let Some(min_t) = cfg.p3_min_tokens {
-            env.insert("ARGUS_P3_MIN_TOKENS".into(), min_t.to_string());
+        if let Some(min_t) = cfg.p3_min_tokens.as_ref().and_then(|v| v.as_env_string()) {
+            env.insert("ARGUS_P3_MIN_TOKENS".into(), min_t);
         }
         env.insert(
             "ARGUS_MMAP_POLICY".into(),
