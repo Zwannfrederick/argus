@@ -1,0 +1,51 @@
+{
+  "reasoning": {
+    "fixed_K8": {
+      "text": "",
+      "reasoning": "*   Apple price: $3\n    *   Orange price: $5\n    *   Total fruits bought: 14\n    *   Total amount spent: $54\n\n    *   Let $a$ be the number of apples.\n    *   Let $r$ be the number of oranges.\n\n    *   Equation 1 (Total quantity): $a + r = 14$\n    *   Equation 2 (Total cost): $3a + 5r = 54$\n\n    *   From Equation 1: $a = 14 - r$\n    *   Substitute into Equation 2:\n        $3(14 - r) + 5r = 54$\n        $42 - 3r + 5r = 54$\n        $42 + 2r = 54$\n        $2r = 54 - 42$\n        $2r = 12$\n        $r =",
+      "tok_s": 21.5,
+      "predicted_n": 220,
+      "cache_n": 0
+    },
+    "post_think_8to2": {
+      "text": "",
+      "reasoning": "*   Apple price: $3\n    *   Orange price: $5\n    *   Total fruits bought: 14\n    *   Total amount spent: $54\n\n    *   Let $a$ be the number of apples.\n    *   Let $r$ be the number of oranges.\n\n    *   Equation 1 (Total quantity): $a + r = 14$\n    *   Equation 2 (Total cost): $3a + 5r = 54$\n\n    *   From Equation 1: $a = 14 - r$\n    *   Substitute into Equation 2:\n        $3(14 - r) + 5r = 54$\n        $42 - 3r + 5r = 54$\n        $42 + 2r = 54$\n        $2r = 54 - 42$\n        $2r = 12$\n        $r =",
+      "tok_s": 21.21,
+      "predicted_n": 220,
+      "cache_n": 0
+    },
+    "fixed_K2": {
+      "text": "",
+      "reasoning": "*   Item 1: Apples ($3 each).\n    *   Item 2: Oranges ($5 each).\n    *   Total fruits bought: 14.\n    *   Total amount spent: $54.\n    *   Goal: Find the number of apples and the number of oranges.\n\n    *   Let $a$ be the number of apples.\n    *   Let $o$ be the number of oranges.\n\n    *   Equation 1 (Total fruits): $a + o = 14$\n    *   Equation 2 (Total cost): $3a + 5o = 54$ (Wait, the cost is per item, so it's $3 \\times a + 5 \\times o = 54$ is wrong. It's $3a + 5o = 54$ if we use the variables for the count).\n    *   Let's re-write:\n        *   $a + o = 14$",
+      "tok_s": 46.43,
+      "predicted_n": 220,
+      "cache_n": 0
+    }
+  },
+  "prose": {
+    "fixed_K8": {
+      "text": "In modern CPU architecture, the hierarchy of memory is defined by a fundamental trade-off between speed, capacity, and physical proximity to the execution cores. **L1 cache** is the smallest and fastest tier, integrated directly into each individual CPU core; it operates at the processor's clock speed with extremely low latency (often just a few cycles), serving as a high-speed workspace for the immediate instructions and data the core is currently processing. **L2 cache** acts as",
+      "reasoning": "",
+      "tok_s": 21.65,
+      "predicted_n": 96,
+      "cache_n": 0
+    },
+    "confidence_8to2": {
+      "text": "In modern CPU architecture, the hierarchy of memory is defined by a fundamental trade-off between speed, capacity, and physical proximity to the execution cores. **L1 cache** is the fastest and smallest tier, typically integrated directly into each individual CPU core; it operates at near-processor speeds with extremely low latency (often just a few clock cycles), serving as the immediate workspace for the core to fetch instructions and data required for immediate execution. **L2 cache** acts as a",
+      "reasoning": "",
+      "tok_s": 22.93,
+      "predicted_n": 96,
+      "cache_n": 0
+    },
+    "fixed_K2": {
+      "text": "In modern CPU architecture, the distinction between L1 cache, L2 cache, and DRAM bandwidth lies in their position within the memory hierarchy and their specific roles in data movement. **L1 cache** is the smallest, fastest memory integrated directly into the processor core; it is designed to provide the CPU with immediate access to critical data and instructions, operating at extremely low latency to ensure the execution pipeline is never stalled. **L2 cache** acts as a larger, secondary buffer that",
+      "reasoning": "",
+      "tok_s": 47.01,
+      "predicted_n": 96,
+      "cache_n": 0
+    }
+  },
+  "hybrid_kv_isolation_passed": true,
+  "cuda_graph_dynamic_k_passed": true,
+  "cuda_graph_dynamic_k_tok_s": 22.87
+}

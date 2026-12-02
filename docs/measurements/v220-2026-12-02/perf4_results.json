@@ -1,0 +1,27 @@
+{
+  "easy_py_wall_ms_med": 502.5,
+  "easy_cpp_wall_ms_med": 514.7,
+  "easy_voc_diff": 0.0,
+  "easy_cache_n": 424,
+  "easy_prompt_n_after_probe": 2,
+  "easy_parity": true,
+  "hard_voc": 1.0,
+  "hard_cache_n": 0,
+  "hard_parity_vs_cold_k8": true,
+  "argusd_e2e_meta": {
+    "enable_thinking": false,
+    "kv_preserved": true,
+    "moe_top_k": 2,
+    "native_voc": true,
+    "probe_ms": 4495.0,
+    "routing": "auto",
+    "voc": 0.0
+  },
+  "argusd_e2e_done": {
+    "cached_n": 424,
+    "predicted_n": 8,
+    "prompt_n": 2,
+    "prompt_tok_s": 28.0,
+    "tok_s": 40.4
+  }
+}

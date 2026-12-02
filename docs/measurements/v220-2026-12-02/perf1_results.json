@@ -1,0 +1,234 @@
+{
+  "profiles": {
+    "balanced_ncmoe30": {
+      "ncmoe": 30,
+      "control1": {
+        "ncmoe": 30,
+        "graph_ext": 0,
+        "gpu_idle": {
+          "vram_mib": 2393,
+          "temp_c": 51.2,
+          "clock_mhz": 1485
+        },
+        "gpu_post": {
+          "vram_mib": 2465,
+          "temp_c": 66.5,
+          "clock_mhz": 1950
+        },
+        "peak_vram_mib": 2465,
+        "boundary_text": "To ensure the integrity of CUDA graph execution, the system must implement rigorous verification of token padding within the technical memory subsystem. This process is critical to prevent memory corruption and ensure the safety of graph capture by validating that all memory offsets and padding bytes align with the expected hardware memory layout. Failure to verify these boundaries can lead to illegal memory access or non-deterministic behavior during the replay of captured kernels.\n\n",
+        "boundary_tok_s": 34.57,
+        "log_path": "/tmp/perf1_nc30_g0_8u923fyl.log"
+      },
+      "candidate": {
+        "ncmoe": 30,
+        "graph_ext": 1,
+        "gpu_idle": {
+          "vram_mib": 2393,
+          "temp_c": 54.0,
+          "clock_mhz": 1485
+        },
+        "gpu_post": {
+          "vram_mib": 2483,
+          "temp_c": 68.3,
+          "clock_mhz": 1942
+        },
+        "peak_vram_mib": 2483,
+        "boundary_text": "To ensure the integrity of CUDA graph execution, the system must implement rigorous verification of token padding within the technical memory subsystem. This process is critical to prevent memory corruption and ensure the safety of graph capture by validating that all memory offsets and padding bytes align with the expected hardware memory layout. Failure to verify these boundaries can lead to illegal memory access or non-deterministic behavior during the replay of captured kernels.\n\n",
+        "boundary_tok_s": 32.13,
+        "log_path": "/tmp/perf1_nc30_g1_oa9sqi2m.log"
+      },
+      "control2": {
+        "ncmoe": 30,
+        "graph_ext": 0,
+        "gpu_idle": {
+          "vram_mib": 2393,
+          "temp_c": 54.9,
+          "clock_mhz": 1485
+        },
+        "gpu_post": {
+          "vram_mib": 2463,
+          "temp_c": 69.7,
+          "clock_mhz": 1942
+        },
+        "peak_vram_mib": 2463,
+        "boundary_text": "To ensure the integrity of CUDA graph execution, the system must implement rigorous verification of token padding within the technical memory subsystem. This process is critical to prevent memory corruption and ensure the safety of graph capture by validating that all memory offsets and padding bytes align with the expected hardware memory layout. Failure to verify these boundaries can lead to illegal memory access or non-deterministic behavior during the replay of captured kernels.\n\n",
+        "boundary_tok_s": 35.09,
+        "log_path": "/tmp/perf1_nc30_g0_kca9jb0e.log"
+      },
+      "deltas": {
+        "K=8": {
+          "ctrl_avg_tok_s": 22.46,
+          "cand_tok_s": 23.54,
+          "delta_pct": 4.79,
+          "ctrl_decode_ms": 2804.6,
+          "cand_decode_ms": 2676.3,
+          "parity": true
+        },
+        "K=4": {
+          "ctrl_avg_tok_s": 36.02,
+          "cand_tok_s": 36.76,
+          "delta_pct": 2.04,
+          "ctrl_decode_ms": 1748.8,
+          "cand_decode_ms": 1713.7,
+          "parity": true
+        },
+        "K=2": {
+          "ctrl_avg_tok_s": 48.66,
+          "cand_tok_s": 47.69,
+          "delta_pct": -1.98,
+          "ctrl_decode_ms": 1294.8,
+          "cand_decode_ms": 1321.1,
+          "parity": true
+        }
+      },
+      "boundary_parity": true,
+      "vram_delta_mib": 18
+    },
+    "decode_ncmoe29": {
+      "ncmoe": 29,
+      "control1": {
+        "ncmoe": 29,
+        "graph_ext": 0,
+        "gpu_idle": {
+          "vram_mib": 2761,
+          "temp_c": 56.2,
+          "clock_mhz": 1485
+        },
+        "gpu_post": {
+          "vram_mib": 2823,
+          "temp_c": 71.0,
+          "clock_mhz": 1942
+        },
+        "peak_vram_mib": 2823,
+        "boundary_text": "To ensure the integrity of CUDA graph reconstruction and prevent memory corruption during kernel execution, the following technical verification protocol for token padding and memory alignment must be strictly enforced:\n\n1. **Strict Alignment Enforcement**: Verify that all tokenized memory offsets adhere to the 256-bit (32-byte) alignment requirement to prevent bus errors during vectorized loads/stores within the graph.\n2.",
+        "boundary_tok_s": 34.52,
+        "log_path": "/tmp/perf1_nc29_g0_3k411zws.log"
+      },
+      "candidate": {
+        "ncmoe": 29,
+        "graph_ext": 1,
+        "gpu_idle": {
+          "vram_mib": 2823,
+          "temp_c": 57.3,
+          "clock_mhz": 1485
+        },
+        "gpu_post": {
+          "vram_mib": 2901,
+          "temp_c": 72.0,
+          "clock_mhz": 1942
+        },
+        "peak_vram_mib": 2901,
+        "boundary_text": "To ensure the integrity of CUDA graph execution, it is critical to implement rigorous **token padding verification** within the technical memory system. When capturing a graph, memory addresses and pointers are often serialized into tokens; if these tokens are padded to meet alignment requirements (e.g., 256-bit or 512-bit boundaries), any mismatch between the padding logic and the actual memory",
+        "boundary_tok_s": 33.2,
+        "log_path": "/tmp/perf1_nc29_g1_ht97j463.log"
+      },
+      "control2": {
+        "ncmoe": 29,
+        "graph_ext": 0,
+        "gpu_idle": {
+          "vram_mib": 2823,
+          "temp_c": 57.5,
+          "clock_mhz": 1485
+        },
+        "gpu_post": {
+          "vram_mib": 2893,
+          "temp_c": 71.3,
+          "clock_mhz": 1942
+        },
+        "peak_vram_mib": 2893,
+        "boundary_text": "To ensure the integrity of CUDA graph execution, it is critical to implement rigorous **token padding verification** within the technical memory system. When capturing a graph, memory addresses and pointers are often serialized into tokens; if these tokens are padded to meet alignment requirements (e.g., 256-bit or 512-bit boundaries), any mismatch between the padding logic and the actual memory",
+        "boundary_tok_s": 32.71,
+        "log_path": "/tmp/perf1_nc29_g0_h1jy2tvd.log"
+      },
+      "deltas": {
+        "K=8": {
+          "ctrl_avg_tok_s": 21.16,
+          "cand_tok_s": 22.22,
+          "delta_pct": 5.03,
+          "ctrl_decode_ms": 2981.2,
+          "cand_decode_ms": 2835.0,
+          "parity": true
+        },
+        "K=4": {
+          "ctrl_avg_tok_s": 32.42,
+          "cand_tok_s": 35.79,
+          "delta_pct": 10.39,
+          "ctrl_decode_ms": 1955.0,
+          "cand_decode_ms": 1760.5,
+          "parity": true
+        },
+        "K=2": {
+          "ctrl_avg_tok_s": 46.69,
+          "cand_tok_s": 46.18,
+          "delta_pct": -1.08,
+          "ctrl_decode_ms": 1351.5,
+          "cand_decode_ms": 1364.1,
+          "parity": true
+        }
+      },
+      "boundary_parity": false,
+      "vram_delta_mib": 8
+    }
+  },
+  "profile_logs": {
+    "ext0": [
+      "ARGUS S1: decode attention on the GPU mirror"
+    ],
+    "ext1": [
+      "ARGUS S1: decode attention on the GPU mirror"
+    ],
+    "ext0_graph": {
+      "disabled_custom": 0,
+      "instantiated": 40,
+      "debug_sample": [
+        "1.04.832.484 I slot print_timing: id  0 | task 0 |    graphs reused =         14",
+        "1.04.832.485 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.05.959.457 I slot print_timing: id  0 | task 19 |    graphs reused =         20",
+        "1.05.959.458 I slot print_timing: id  0 | task 19 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.09.257.452 I slot print_timing: id  0 | task 30 |    graphs reused =         82",
+        "1.09.257.453 I slot print_timing: id  0 | task 30 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.12.335.795 I slot print_timing: id  0 | task 96 |    graphs reused =        144",
+        "1.12.335.795 I slot print_timing: id  0 | task 96 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.15.555.013 I slot print_timing: id  0 | task 162 |    graphs reused =        206",
+        "1.15.555.013 I slot print_timing: id  0 | task 162 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.18.662.817 I slot print_timing: id  0 | task 228 |    graphs reused =        268",
+        "1.18.662.818 I slot print_timing: id  0 | task 228 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.21.705.205 I slot print_timing: id  0 | task 294 |    graphs reused =        330",
+        "1.21.705.206 I slot print_timing: id  0 | task 294 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.22.979.474 I slot print_timing: id  0 | task 360 |    graphs reused =        336",
+        "1.22.979.476 I slot print_timing: id  0 | task 360 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.25.167.785 I slot print_timing: id  0 | task 371 |    graphs reused =        398",
+        "1.25.167.786 I slot print_timing: id  0 | task 371 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.27.182.437 I slot print_timing: id  0 | task 437 |    graphs reused =        460",
+        "1.27.182.439 I slot print_timing: id  0 | task 437 |   graph reallocs =          0    /     0        (same size) / (changed size)"
+      ]
+    },
+    "ext1_graph": {
+      "disabled_custom": 0,
+      "instantiated": 40,
+      "debug_sample": [
+        "0.55.991.506 I slot print_timing: id  0 | task 0 |    graphs reused =         14",
+        "0.55.991.507 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "0.57.055.837 I slot print_timing: id  0 | task 19 |    graphs reused =         20",
+        "0.57.055.838 I slot print_timing: id  0 | task 19 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.00.059.802 I slot print_timing: id  0 | task 30 |    graphs reused =         82",
+        "1.00.059.803 I slot print_timing: id  0 | task 30 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.03.214.819 I slot print_timing: id  0 | task 96 |    graphs reused =        144",
+        "1.03.214.819 I slot print_timing: id  0 | task 96 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.06.285.867 I slot print_timing: id  0 | task 162 |    graphs reused =        206",
+        "1.06.285.867 I slot print_timing: id  0 | task 162 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.09.268.426 I slot print_timing: id  0 | task 228 |    graphs reused =        268",
+        "1.09.268.427 I slot print_timing: id  0 | task 228 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.12.340.418 I slot print_timing: id  0 | task 294 |    graphs reused =        330",
+        "1.12.340.420 I slot print_timing: id  0 | task 294 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.13.103.257 I slot print_timing: id  0 | task 360 |    graphs reused =        336",
+        "1.13.103.258 I slot print_timing: id  0 | task 360 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.15.000.099 I slot print_timing: id  0 | task 371 |    graphs reused =        398",
+        "1.15.000.100 I slot print_timing: id  0 | task 371 |   graph reallocs =          0    /     0        (same size) / (changed size)",
+        "1.16.919.077 I slot print_timing: id  0 | task 437 |    graphs reused =        460",
+        "1.16.919.079 I slot print_timing: id  0 | task 437 |   graph reallocs =          0    /     0        (same size) / (changed size)"
+      ]
+    }
+  }
+}

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "argus_cache"
 version = "2.2.0"
-description = "Thin zero-dependency Python SDK and libargus C++/CUDA sources for the ARGUS Rust+CUDA adaptive inference runtime"
+description = "ARGUS: Adaptive MoE inference runtime for consumer GPUs — Rust control plane, CPU/GPU expert orchestration, C++/CUDA libargus, and zero-dependency Python SDK"
 readme = "README.md"
 authors = [
     { name = "Muhammed Emin Çelik" }
@@ -14,6 +14,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -29,13 +30,24 @@ classifiers = [
     "Environment :: GPU :: NVIDIA CUDA",
 ]
 keywords = [
-    "llm-inference", "inference-optimization", "llama-cpp", "kv-cache",
-    "gpu-optimization", "memory-management", "cuda", "local-llm", "rust",
+    "llm-inference",
+    "mixture-of-experts",
+    "moe",
+    "adaptive-compute",
+    "llama-cpp",
+    "gguf",
+    "lora",
+    "kv-cache",
+    "vram-optimization",
+    "consumer-gpu",
+    "cuda",
+    "rust",
+    "local-llm",
 ]
 
 requires-python = ">=3.10"
-# Zero runtime dependencies: core control plane & WebUI live in native Rust (`argus`/`argusd`),
-# compute lives in C++/CUDA (`libargus`), and `argus_cache.ArgusClient` uses Python stdlib only.
+# Zero runtime dependencies: the control plane, CLI & WebUI live in native Rust (`argus`/`argusd`),
+# inference kernels live in C++/CUDA (`libargus`), and `argus_cache.ArgusClient` uses Python stdlib only.
 dependencies = []
 
 [project.optional-dependencies]
@@ -48,6 +60,7 @@ include = ["argus_cache*"]
 [project.urls]
 Homepage = "https://github.com/Zwannfrederick/argus"
 Repository = "https://github.com/Zwannfrederick/argus"
+Documentation = "https://github.com/Zwannfrederick/argus/blob/main/docs/architecture.md"
 Changelog = "https://github.com/Zwannfrederick/argus/blob/main/CHANGELOG.md"
 Issues = "https://github.com/Zwannfrederick/argus/issues"
 

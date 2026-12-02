@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.2.0 — 2026-12-02
+
+### Added
+- **Native Rust Control Plane (`rust/crates/{argus-core,argusd,argus-cli}`):**
+  - Full control-plane cutover to native Rust (`argusd` ~7.5 MB, `12.2 MiB` idle RSS, `0.30%` idle CPU; `argus` ~4.8 MB) with zero Python required at runtime.
+  - Bounded GGUF & NPZ parsers with overflow/traversal guards, adaptive VRAM/RAM planner (`balanced`/`decode`/`prefill`/`coexist`), shape + base-fingerprint Multi-LoRA verification, and process supervisor (exponential backoff, crash recovery, graceful shutdown, orphan cleanup, failed model-switch rollback, `/props` capability negotiation).
+  - D3cold-safe multi-GPU hardware telemetry (`sysfs` `0x10de` → dynamic `libnvidia-ml.so.1` NVML → `nvidia-smi` fallback → CPU-only) decoupled from HTTP hot paths with configurable polling (`telemetry_poll_secs`).
+  - Axum HTTP/SSE API with localhost-by-default binding, optional Bearer token for remote bind, bounded queue/backpressure, mid-stream cancellation (`/api/chat/stop`), per-request LoRA isolation, and automatic KV invalidation on LoRA switch.
+  - Embedded bare Ollama-style WebUI served directly by `argusd` (XSS-hardened Markdown renderer with Node XSS suite, code copy, Markdown export, quota-safe `localStorage` image handling, hardware/profiler drawer).
+  - 13 native CLI subcommands (`start`, `stop`, `restart`, `status`, `plan`, `chat`, `web`, `list`, `ps`, `inspect`, `logs`, `doctor`, `version`) with `--json` output and interactive terminal chat (`/k`, `/lora`, `/model`, `/stats`, `/clear`, `/help`).
+  - Install/uninstall scripts (`scripts/install_argus.sh`, `scripts/uninstall_argus.sh`), migration guide (`docs/MIGRATION_v2.2.md`), and GitHub Actions Rust CI + `cargo-audit` + `cargo-deny` (`rust/deny.toml`, `.github/workflows/rust.yml`).
+- **Thin Zero-Dependency Python SDK (`argus_cache/client.py`):** stdlib-only `ArgusClient` for scripts and integrations (`dependencies = []` in `pyproject.toml`).
+- **Phase 3 C++/CUDA Performance Optimizations (A/B Verified on RTX 3050 Ti):**
+  - **`Perf-1` Opt-in CUDA Graph Capture (`ARGUS_CUDA_GRAPH_EXT=1`, default `0`):** allows CUDA Graph capture of `libargus` S1 & `tier_append` ops (`+2.3%..+4.8%` at `K=8`, `-2.0%..-2.5%` at `K=2`, `+8..18 MiB` peak VRAM, `100%` parity — kept opt-in).
+  - **`Perf-2` `Q4_K_8x8` / `Q4_K_8x4` `CPU_REPACK` + Bit-Exact P3 Un-Repack:** exported `ggml_cpu_repack_q4_k_interleave()`, implemented `argus_unrepack_q4_kx8_strips()` (verified `cos = 1.0000000000`, `max_abs_diff = 0.0` on live Gemma 4 `UD-Q4_K_M` & Qwen 3.6 `Q4_K_S`), and added per-tensor byte-ratio (`>= 80%`) + ISA-safe planner gating (`Qwen 3.6 35B Q4_K_S` `K=8` **`20.30 → 26.75 tok/s`, `+31.8%`**, clean-tree combined **`29.5 / 41.9 / 52.2 tok/s`** and **`917.9 tok/s`** 7K prefill in `2,133 MiB` VRAM).
+  - **`Perf-3` P3 2-Thread Parallel Strip Un-Repack:** default `2` threads on 4+ core hosts (`ARGUS_P3_UNREPACK_THREADS=1|2`), improving long-context prefill **`+5.2%`** on Gemma 4 `Q4_0` and **`+2.2%`** on Qwen 3.6 `Q4_K_S` at `0 MiB` extra VRAM (`narrow_pause` empirically regressed `-5.6%..-17.0%` and was pruned).
+  - **`Perf-4` Native C++ VoC inside `llama-server` (`argus_cache/csrc/argus_voc.h`):** zero-dependency `.npz`/calibration loader via trusted startup `--argus-voc-dir` / `ARGUS_VOC_DIR`, `/props["argus"]["native_voc"]` advertisement, single-HTTP `"voc": true` chat routing with `99.5%` `K=2` KV reuse (`424/426`), `cache_n=0` clean escalation, and safe fallback on missing/mismatched gates.
+  - **`Perf-5` Experimental Intra-Generation Dynamic K (default OFF):** opt-in `"dynamic_k_policy"` (`"post_think"` / `"confidence"`) with hybrid-K KV sentinel (`prompt_moe_top_k = -2`) preventing hybrid-K KV reuse by uniform-K requests.
+
+### Fixed
+- **R1–R8 Risk Closure:** SPDX `Apache-2.0` license format, `load_mode="auto"` & `vram_profile` preservation across model switches, per-request LoRA isolation, dynamic `0x10de` PCI D3cold scan (removed hardcoded `0000:01:00.0`), quota-safe WebUI `localStorage` with user notice, XSS-hardened Markdown URL sanitizer, legacy `p3_min_tokens: "auto"` config compatibility, and explicit `std::runtime_error` guard against unsupported concurrent/mismatched multi-context P3 cache use.
+
+### Removed
+- Removed obsolete Python control plane (`argus_cache/webui/`, `argus_cache/chat_cli.py`, `scripts/argus_service.py`, `scripts/argus_systemd_llm.py`, `scripts/run_argus_*.sh`, `fastapi`/`uvicorn`/`pydantic` runtime dependencies).
+
+---
+
 ## 2.1.0 — 2026-12-02
 
 ### Added

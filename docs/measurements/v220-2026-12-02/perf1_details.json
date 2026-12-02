@@ -1,0 +1,108 @@
+{
+  "debug_ext0": {
+    "graph_ext": 0,
+    "warmup_complete": 457,
+    "warmup_reset": 275,
+    "graph_reused": 12208,
+    "disabling_unsupported": 0,
+    "external_disabled": 0,
+    "profiles": {
+      "K=8": {
+        "tok_s": 21.74,
+        "decode_profile": null
+      },
+      "K=4": {
+        "tok_s": 33.31,
+        "decode_profile": null
+      },
+      "K=2": {
+        "tok_s": 45.26,
+        "decode_profile": null
+      }
+    }
+  },
+  "debug_ext1": {
+    "graph_ext": 1,
+    "warmup_complete": 501,
+    "warmup_reset": 300,
+    "graph_reused": 13298,
+    "disabling_unsupported": 0,
+    "external_disabled": 0,
+    "profiles": {
+      "K=8": {
+        "tok_s": 21.54,
+        "decode_profile": null
+      },
+      "K=4": {
+        "tok_s": 34.57,
+        "decode_profile": null
+      },
+      "K=2": {
+        "tok_s": 47.59,
+        "decode_profile": null
+      }
+    }
+  },
+  "ncmoe29": {
+    "c1": {
+      "graph_ext": 0,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 20.99,
+          "text": "To understand why memory bandwidth dominates Mixture-of-Experts (MoE) token decoding on a 4 GB GPU, we must examine the intersection of **arithmetic intensity**, **memory capacity constraints**, and the **mechanics of the MoE architecture.**\n\nIn short: Token decoding is a \"memory-bound\""
+        },
+        "K=4": {
+          "tok_s_med": 35.55,
+          "text": "To understand why memory bandwidth is the primary bottleneck for Mixture-of-Experts (MoE) models during the token decoding phase on a consumer GPU, we must analyze the interaction between **arithmetic intensity**, **memory hierarchy**, and the **nature of the MoE architecture.**\n\n### 1. The Nature of Token"
+        },
+        "K=2": {
+          "tok_s_med": 47.76,
+          "text": "To understand why memory bandwidth dominates the performance of a **Mixture of Experts (MoE)** model during the token decoding phase, we must look at the fundamental difference between how data is moved during **training/inference (compute-bound)** versus how it is moved during **autoregressive decoding (memory-bound).**"
+        }
+      },
+      "boundary_text": "To ensure the integrity of CUDA graph execution, it is critical to implement rigorous **token padding verification** within the technical memory system. When capturing a graph, memory addresses and pointers are often serialized into tokens; if these tokens are padded to meet alignment requirements (e.g., 256-bit or 512-bit boundaries), any mismatch between the padding logic and the actual memory",
+      "peak_vram_mib": 2903,
+      "temp_c": 64.7
+    },
+    "cand": {
+      "graph_ext": 1,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 22.14,
+          "text": "To understand why memory bandwidth dominates Mixture-of-Experts (MoE) token decoding on a 4 GB GPU, we must examine the intersection of **arithmetic intensity**, **memory capacity constraints**, and the **mechanics of the MoE architecture.**\n\nIn short: Token decoding is a \"memory-bound\""
+        },
+        "K=4": {
+          "tok_s_med": 35.16,
+          "text": "To understand why memory bandwidth is the primary bottleneck for Mixture-of-Experts (MoE) models during the token decoding phase on a consumer GPU, we must analyze the interaction between **arithmetic intensity**, **memory hierarchy**, and the **nature of the MoE architecture.**\n\n### 1. The Nature of Token"
+        },
+        "K=2": {
+          "tok_s_med": 46.74,
+          "text": "To understand why memory bandwidth dominates the performance of a **Mixture of Experts (MoE)** model during the token decoding phase, we must look at the fundamental difference between how data is moved during **training/inference (compute-bound)** versus how it is moved during **autoregressive decoding (memory-bound).**"
+        }
+      },
+      "boundary_text": "To ensure the integrity of CUDA graph execution, it is critical to implement rigorous **token padding verification** within the technical memory system. When capturing a graph, memory addresses and pointers are often serialized into tokens; if these tokens are padded to meet alignment requirements (e.g., 256-bit or 512-bit boundaries), any mismatch between the padding logic and the actual memory",
+      "peak_vram_mib": 2911,
+      "temp_c": 67.5
+    },
+    "c2": {
+      "graph_ext": 0,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 22.31,
+          "text": "To understand why memory bandwidth dominates Mixture-of-Experts (MoE) token decoding on a 4 GB GPU, we must examine the intersection of **arithmetic intensity**, **memory capacity constraints**, and the **mechanics of the MoE architecture.**\n\nIn short: Token decoding is a \"memory-bound\""
+        },
+        "K=4": {
+          "tok_s_med": 34.29,
+          "text": "To understand why memory bandwidth is the primary bottleneck for Mixture-of-Experts (MoE) models during the token decoding phase on a consumer GPU, we must analyze the interaction between **arithmetic intensity**, **memory hierarchy**, and the **nature of the MoE architecture.**\n\n### 1. The Nature of Token"
+        },
+        "K=2": {
+          "tok_s_med": 48.07,
+          "text": "To understand why memory bandwidth dominates the performance of a **Mixture of Experts (MoE)** model during the token decoding phase, we must look at the fundamental difference between how data is moved during **training/inference (compute-bound)** versus how it is moved during **autoregressive decoding (memory-bound).**"
+        }
+      },
+      "boundary_text": "To ensure the integrity of CUDA graph execution, it is critical to implement rigorous **token padding verification** within the technical memory system. When capturing a graph, memory addresses and pointers are often serialized into tokens; if these tokens are padded to meet alignment requirements (e.g., 256-bit or 512-bit boundaries), any mismatch between the padding logic and the actual memory",
+      "peak_vram_mib": 2903,
+      "temp_c": 66.9
+    }
+  }
+}

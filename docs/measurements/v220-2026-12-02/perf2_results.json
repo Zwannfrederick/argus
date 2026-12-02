@@ -1,0 +1,375 @@
+{
+  "gemma4_26b_ud_q4_k_m": {
+    "deltas": {
+      "K=8": {
+        "ctrl": 18.89,
+        "cand": 17.66,
+        "delta_pct": -6.51,
+        "parity": false
+      },
+      "K=4": {
+        "ctrl": 28.61,
+        "cand": 27.72,
+        "delta_pct": -3.11,
+        "parity": false
+      },
+      "K=2": {
+        "ctrl": 38.23,
+        "cand": 37.69,
+        "delta_pct": -1.41,
+        "parity": false
+      }
+    },
+    "prefill": {
+      "ctrl": 329.14,
+      "cand": 251.14,
+      "delta_pct": -23.7,
+      "parity": false
+    },
+    "control1": {
+      "mode": "mmap",
+      "idle_vram_mib": 3467,
+      "peak_vram_mib": 3545,
+      "temp_c": 68.1,
+      "rss_mib": 15695.3,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 18.94,
+          "tok_s_all": [
+            18.94,
+            19.34,
+            18.81
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) models during the **decode phase** on a consumer GPU, we have to look at the intersection of three factors: the nature of the decode phase, the architecture of MoE, and the hardware limitations of a 4"
+        },
+        "K=4": {
+          "tok_s_med": 28.74,
+          "tok_s_all": [
+            29.15,
+            28.61,
+            28.74
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) token decoding on a consumer GPU, we have to look at the mathematical relationship between **compute intensity** and **data movement.**\n\nIn a 4 GB consumer GPU, the bottleneck is not the speed of the processor ("
+        },
+        "K=2": {
+          "tok_s_med": 38.5,
+          "tok_s_all": [
+            38.5,
+            38.39,
+            39.26
+          ],
+          "text": "To understand why memory bandwidth dominates the \"token decode\" (inference/generation) phase in a Sparse Mixture-of-Experts (MoE) architecture on a consumer GPU, we must look at the intersection of **data movement**, **model architecture**, and **hardware limitations.**\n\nHere is the technical breakdown of why this"
+        }
+      },
+      "prefill_tok_s": 336.99,
+      "prefill_prompt_n": 5299,
+      "prefill_wall_ms": 16617.2,
+      "prefill_text": "Based on the technical parameters provided, here are the three key points regarding the benchmark:\n\n*   **Data Precision &",
+      "argus_lines": [
+        "ARGUS MoE: MADV_RANDOM applied to 90 host expert tensors (13688.1 MiB)",
+        "ARGUS Dynamic RAM: 30/30 MoE layers active in RAM (13688.1 / 13688.1 MiB), MemAvailable=25164.0 MiB (reserve=3456.0 MiB)",
+        "ARGUS KV tiers: cells [0, 32768) of 32768 mirrored in device memory (180.0 MiB, budget 609.6 MiB, auto)",
+        "ARGUS P3: layer-major prefill, 529.4 MiB expert cache sharing the KV mirrors' memory",
+        "ARGUS S1: decode attention on the GPU mirror",
+        "ARGUS P3: batch engaged (n_tokens=4782, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3: layer-major prefill of 512 tokens",
+        "ARGUS P3 SUMMARY (bufs=1, ubatches=10): wall=10063.1ms, wait/load=4652.1ms, compute=5411.0ms",
+        "ARGUS P3: batch engaged (n_tokens=512, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3 SUMMARY (bufs=1, ubatches=1): wall=5187.5ms, wait/load=4619.9ms, compute=567.7ms"
+      ],
+      "log_path": "/tmp/perf2_gemma4_26b_ud_q4_k_m_mmap_ltsf7jo0.log"
+    },
+    "candidate": {
+      "mode": "repack",
+      "idle_vram_mib": 3467,
+      "peak_vram_mib": 3543,
+      "temp_c": 71.9,
+      "rss_mib": 15600.8,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 17.66,
+          "tok_s_all": [
+            18.1,
+            17.66,
+            16.79
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) models during the **decode phase** on a consumer GPU, we have to look at the intersection of three things: the nature of the MoE architecture, the mechanics of autoregressive decoding, and the hardware limitations of a"
+        },
+        "K=4": {
+          "tok_s_med": 27.72,
+          "tok_s_all": [
+            27.62,
+            27.72,
+            27.95
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) token decoding on a consumer GPU, we have to look at the mathematical relationship between **arithmetic intensity** and the **memory wall.**\n\nIn a sparse MoE architecture (like Mixtral 8x7B"
+        },
+        "K=2": {
+          "tok_s_med": 37.69,
+          "tok_s_all": [
+            37.69,
+            37.9,
+            37.57
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) token decoding on a consumer GPU, we have to look at the intersection of **architectural data movement** and the **mathematical nature of MoE inference.**\n\nIn a sparse MoE architecture, the model does not"
+        }
+      },
+      "prefill_tok_s": 251.14,
+      "prefill_prompt_n": 5299,
+      "prefill_wall_ms": 22089.0,
+      "prefill_text": "Based on the technical parameters provided, here are the three key points for the benchmark:\n\n*   **Quantization &",
+      "argus_lines": [
+        "ARGUS Hetero Mem: 90 host expert tensors resident in active RAM (13688.1 MiB, buffer=CPU, zero SSD faults)",
+        "ARGUS KV tiers: cells [0, 32768) of 32768 mirrored in device memory (180.0 MiB, budget 609.6 MiB, auto)",
+        "ARGUS P3: layer-major prefill, 529.4 MiB expert cache sharing the KV mirrors' memory",
+        "ARGUS S1: decode attention on the GPU mirror",
+        "ARGUS P3: batch engaged (n_tokens=4782, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3: layer-major prefill of 512 tokens",
+        "ARGUS P3 SUMMARY (bufs=1, ubatches=10): wall=13022.6ms, wait/load=7275.4ms, compute=5747.3ms",
+        "ARGUS P3: batch engaged (n_tokens=512, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3 SUMMARY (bufs=1, ubatches=1): wall=7593.8ms, wait/load=7021.7ms, compute=572.1ms"
+      ],
+      "log_path": "/tmp/perf2_gemma4_26b_ud_q4_k_m_repack_5v8qi37k.log"
+    },
+    "control2": {
+      "mode": "mmap",
+      "idle_vram_mib": 3467,
+      "peak_vram_mib": 3545,
+      "temp_c": 73.7,
+      "rss_mib": 15695.1,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 18.84,
+          "tok_s_all": [
+            18.84,
+            18.9,
+            18.26
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) models during the **decode phase** on a consumer GPU, we have to look at the intersection of three factors: the nature of the decode phase, the architecture of MoE, and the hardware limitations of a 4"
+        },
+        "K=4": {
+          "tok_s_med": 28.48,
+          "tok_s_all": [
+            28.48,
+            28.24,
+            28.92
+          ],
+          "text": "To understand why memory bandwidth is the primary bottleneck for sparse Mixture-of-Experts (MoE) token decoding on a consumer GPU, we have to look at the mathematical relationship between **compute intensity** and **data movement.**\n\nIn a 4 GB consumer GPU, the bottleneck is not the speed of the processor ("
+        },
+        "K=2": {
+          "tok_s_med": 37.96,
+          "tok_s_all": [
+            38.17,
+            37.96,
+            37.9
+          ],
+          "text": "To understand why memory bandwidth dominates the \"token decode\" (inference/generation) phase in a Sparse Mixture-of-Experts (MoE) architecture on a consumer GPU, we must look at the intersection of **data movement**, **model architecture**, and **hardware limitations.**\n\nHere is the technical breakdown of why this"
+        }
+      },
+      "prefill_tok_s": 321.29,
+      "prefill_prompt_n": 5299,
+      "prefill_wall_ms": 17460.5,
+      "prefill_text": "Based on the technical parameters provided, here are the three key points regarding the benchmark:\n\n*   **Data Precision &",
+      "argus_lines": [
+        "ARGUS MoE: MADV_RANDOM applied to 90 host expert tensors (13688.1 MiB)",
+        "ARGUS Dynamic RAM: 30/30 MoE layers active in RAM (13688.1 / 13688.1 MiB), MemAvailable=25051.3 MiB (reserve=3456.0 MiB)",
+        "ARGUS KV tiers: cells [0, 32768) of 32768 mirrored in device memory (180.0 MiB, budget 609.6 MiB, auto)",
+        "ARGUS P3: layer-major prefill, 529.4 MiB expert cache sharing the KV mirrors' memory",
+        "ARGUS S1: decode attention on the GPU mirror",
+        "ARGUS P3: batch engaged (n_tokens=4782, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3: layer-major prefill of 512 tokens",
+        "ARGUS P3 SUMMARY (bufs=1, ubatches=10): wall=10355.3ms, wait/load=4660.9ms, compute=5694.3ms",
+        "ARGUS P3: batch engaged (n_tokens=512, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3 SUMMARY (bufs=1, ubatches=1): wall=5437.7ms, wait/load=4733.7ms, compute=704.0ms"
+      ],
+      "log_path": "/tmp/perf2_gemma4_26b_ud_q4_k_m_mmap_k97h3ro_.log"
+    }
+  },
+  "qwen36_35b_q4_k_s": {
+    "deltas": {
+      "K=8": {
+        "ctrl": 23.12,
+        "cand": 26.75,
+        "delta_pct": 15.68,
+        "parity": false
+      },
+      "K=4": {
+        "ctrl": 25.54,
+        "cand": 40.19,
+        "delta_pct": 57.39,
+        "parity": false
+      },
+      "K=2": {
+        "ctrl": 29.19,
+        "cand": 50.45,
+        "delta_pct": 72.83,
+        "parity": false
+      }
+    },
+    "prefill": {
+      "ctrl": 290.93,
+      "cand": 298.21,
+      "delta_pct": 2.5,
+      "parity": false
+    },
+    "control1": {
+      "mode": "mmap",
+      "idle_vram_mib": 2073,
+      "peak_vram_mib": 2133,
+      "temp_c": 69.2,
+      "rss_mib": 18902.2,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 20.3,
+          "tok_s_all": [
+            6.55,
+            20.3,
+            24.36
+          ],
+          "text": "To understand why memory bandwidth dominates sparse Mixture-of-Experts (MoE) token decoding on a 4 GB consumer GPU, we must analyze the computational characteristics of MoE inference, the constraints of consumer hardware, and the specific nature of \"token decode\" (autoregressive generation).\n\n### 1. The Core"
+        },
+        "K=4": {
+          "tok_s_med": 34.56,
+          "tok_s_all": [
+            29.64,
+            36.99,
+            34.56
+          ],
+          "text": "To understand why memory bandwidth dominates the performance of sparse Mixture of Experts (MoE) token decoding on a 4 GB consumer GPU, we need to analyze the computational patterns of sparse MoE decoding and how they interact with the hardware constraints of a small, high-bandwidth consumer GPU.\n\n### 1. The"
+        },
+        "K=2": {
+          "tok_s_med": 48.63,
+          "tok_s_all": [
+            46.91,
+            49.98,
+            48.63
+          ],
+          "text": "To understand why memory bandwidth dominates the performance of a \"sparse MoE\" (Mixture of Experts) token decoding operation on a 4 GB consumer GPU, we need to analyze the specific computational and memory-bound characteristics of this specific hardware configuration and task.\n\n### 1. Understanding the Task: Token Decode on a"
+        }
+      },
+      "prefill_tok_s": 302.13,
+      "prefill_prompt_n": 4640,
+      "prefill_wall_ms": 16054.5,
+      "prefill_text": "1. **Redundant Input**: The input consists of repeated phrases regarding an \"ARGUS adaptive memory runtime benchmark\"",
+      "argus_lines": [
+        "ARGUS Dynamic RAM: 40/40 MoE layers active in RAM (17440.0 / 17440.0 MiB), MemAvailable=24732.3 MiB (reserve=3456.0 MiB)",
+        "ARGUS KV tiers: cells [0, 32768) of 32768 mirrored in device memory (180.0 MiB, budget 1937.6 MiB, auto)",
+        "ARGUS P3: layer-major prefill, 464.0 MiB expert cache sharing the KV mirrors' memory",
+        "ARGUS S1: decode attention on the GPU mirror",
+        "ARGUS P3: batch engaged (n_tokens=4124, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3: layer-major prefill of 512 tokens",
+        "ARGUS P3: double-buffered async DMA active (2 x 464.0 MiB, slot1 on-demand)",
+        "ARGUS P3 SUMMARY (bufs=2, ubatches=9): wall=8886.2ms, wait/load=4582.9ms, compute=4290.6ms",
+        "ARGUS P3: batch engaged (n_tokens=512, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3 SUMMARY (bufs=2, ubatches=1): wall=6188.0ms, wait/load=5633.1ms, compute=554.7ms"
+      ],
+      "log_path": "/tmp/perf2_qwen36_35b_q4_k_s_mmap_ag29e2v1.log"
+    },
+    "candidate": {
+      "mode": "repack",
+      "idle_vram_mib": 2073,
+      "peak_vram_mib": 2133,
+      "temp_c": 69.1,
+      "rss_mib": 19162.2,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 26.75,
+          "tok_s_all": [
+            26.29,
+            26.81,
+            26.75
+          ],
+          "text": "To understand why memory bandwidth dominates sparse Mixture-of-Experts (MoE) token decoding on a 4 GB consumer GPU, we must analyze the computational characteristics of MoE inference, the constraints of small VRAM, and the hardware architecture of typical consumer GPUs.\n\n### 1. The Nature of Sparse MoE"
+        },
+        "K=4": {
+          "tok_s_med": 40.19,
+          "tok_s_all": [
+            40.19,
+            39.63,
+            40.53
+          ],
+          "text": "To understand why memory bandwidth dominates the performance of sparse Mixture of Experts (MoE) token decoding on a 4 GB consumer GPU, we must analyze the computational intensity (arithmetic intensity) of the specific workload and compare it against the hardware capabilities of typical consumer GPUs.\n\n### 1. The Nature of Sparse"
+        },
+        "K=2": {
+          "tok_s_med": 50.45,
+          "tok_s_all": [
+            50.06,
+            50.73,
+            50.45
+          ],
+          "text": "To understand why memory bandwidth often limits the performance of sparse Mixture of Experts (MoE) decodes on a 4 GB consumer GPU, we have to look at the specific data flow requirements of the \"decoding stage\" in a Transformer model.\n\n**Memory Bandwidth Hierarchy:**\n### <think>\n\n"
+        }
+      },
+      "prefill_tok_s": 298.21,
+      "prefill_prompt_n": 4640,
+      "prefill_wall_ms": 16257.6,
+      "prefill_text": "1. **Data Format and Quantization**: The benchmark evaluates the Q4_K quantization format, which compresses model",
+      "argus_lines": [
+        "ARGUS Hetero Mem: 120 host expert tensors resident in active RAM (17440.0 MiB, buffer=CPU, zero SSD faults)",
+        "ARGUS KV tiers: cells [0, 32768) of 32768 mirrored in device memory (180.0 MiB, budget 1937.6 MiB, auto)",
+        "ARGUS P3: layer-major prefill, 464.0 MiB expert cache sharing the KV mirrors' memory",
+        "ARGUS S1: decode attention on the GPU mirror",
+        "ARGUS P3: batch engaged (n_tokens=4124, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3: layer-major prefill of 512 tokens",
+        "ARGUS P3: double-buffered async DMA active (2 x 464.0 MiB, slot1 on-demand)",
+        "ARGUS P3 SUMMARY (bufs=2, ubatches=9): wall=8886.6ms, wait/load=4583.0ms, compute=4303.6ms",
+        "ARGUS P3: batch engaged (n_tokens=512, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3 SUMMARY (bufs=2, ubatches=1): wall=6375.2ms, wait/load=5820.6ms, compute=554.5ms"
+      ],
+      "log_path": "/tmp/perf2_qwen36_35b_q4_k_s_repack_fd4uli9e.log"
+    },
+    "control2": {
+      "mode": "mmap",
+      "idle_vram_mib": 2073,
+      "peak_vram_mib": 2131,
+      "temp_c": 68.0,
+      "rss_mib": 19075.3,
+      "per_k": {
+        "K=8": {
+          "tok_s_med": 25.95,
+          "tok_s_all": [
+            26.84,
+            25.95,
+            25.91
+          ],
+          "text": "To understand why memory bandwidth dominates sparse Mixture-of-Experts (MoE) token decoding on a 4 GB consumer GPU, we must analyze the computational characteristics of MoE inference, the constraints of consumer hardware, and the specific nature of \"token decode\" (autoregressive generation).\n\n### 1. The Core"
+        },
+        "K=4": {
+          "tok_s_med": 16.51,
+          "tok_s_all": [
+            39.43,
+            11.61,
+            16.51
+          ],
+          "text": "To understand why memory bandwidth dominates the performance of sparse Mixture of Experts (MoE) token decoding on a 4 GB consumer GPU, we need to analyze the computational patterns of sparse MoE decoding and how they interact with the hardware constraints of a small, high-bandwidth consumer GPU.\n\n### 1. The"
+        },
+        "K=2": {
+          "tok_s_med": 9.75,
+          "tok_s_all": [
+            9.45,
+            9.75,
+            48.34
+          ],
+          "text": "To understand why memory bandwidth dominates the performance of a \"sparse MoE\" (Mixture of Experts) token decoding operation on a 4 GB consumer GPU, we need to analyze the specific computational and memory-bound characteristics of this specific hardware configuration and task.\n\n### 1. Understanding the Task: Token Decode on a"
+        }
+      },
+      "prefill_tok_s": 279.73,
+      "prefill_prompt_n": 4640,
+      "prefill_wall_ms": 17278.1,
+      "prefill_text": "1. **Redundant Input**: The input consists of repeated phrases regarding an \"ARGUS adaptive memory runtime benchmark\"",
+      "argus_lines": [
+        "ARGUS Dynamic RAM: 40/40 MoE layers active in RAM (17440.0 / 17440.0 MiB), MemAvailable=25021.7 MiB (reserve=3456.0 MiB)",
+        "ARGUS KV tiers: cells [0, 32768) of 32768 mirrored in device memory (180.0 MiB, budget 1937.6 MiB, auto)",
+        "ARGUS P3: layer-major prefill, 464.0 MiB expert cache sharing the KV mirrors' memory",
+        "ARGUS S1: decode attention on the GPU mirror",
+        "ARGUS P3: batch engaged (n_tokens=4124, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3: layer-major prefill of 512 tokens",
+        "ARGUS P3: double-buffered async DMA active (2 x 464.0 MiB, slot1 on-demand)",
+        "ARGUS P3 SUMMARY (bufs=2, ubatches=9): wall=9427.1ms, wait/load=5029.4ms, compute=4397.4ms",
+        "ARGUS P3: batch engaged (n_tokens=512, ubatch=512, min_tok=256, residency=100%, adaptive)",
+        "ARGUS P3 SUMMARY (bufs=2, ubatches=1): wall=6275.2ms, wait/load=5636.4ms, compute=638.7ms"
+      ],
+      "log_path": "/tmp/perf2_qwen36_35b_q4_k_s_mmap_23azus3u.log"
+    }
+  }
+}

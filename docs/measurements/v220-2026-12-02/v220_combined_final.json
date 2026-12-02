@@ -1,0 +1,73 @@
+{
+  "timestamp": "2026-12-02T22:56:26+0300",
+  "git_sha": "53ba951",
+  "git_dirty": false,
+  "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+  "vram_total_mib": 4096,
+  "models": {
+    "gemma4_26b_q4_0": {
+      "model": "gemma-4-26B_q4_0-it.gguf",
+      "launch_summary": "ARGUS CUDA+libargus, ctx 32768, KV q4_0 [tiered/-nkvo], ncmoe=30, t=4/6, load=none+repack, p3buf=2",
+      "idle_vram_mib": 2393,
+      "peak_vram_mib": 2479,
+      "temp_post_c": 65.8,
+      "argusd_rss_mib": 13.3,
+      "backend_rss_mib": 14055.64,
+      "decode": {
+        "K=8": {
+          "tok_s_med": 23.4,
+          "ttft_ms_med": 146.9,
+          "wall_ms_med": 2837.5
+        },
+        "K=4": {
+          "tok_s_med": 36.9,
+          "ttft_ms_med": 95.3,
+          "wall_ms_med": 1802.5
+        },
+        "K=2": {
+          "tok_s_med": 50.0,
+          "ttft_ms_med": 65.2,
+          "wall_ms_med": 1326.4
+        }
+      },
+      "prefill_4k7": {
+        "prompt_n": 7769,
+        "prompt_tok_s": 882.4,
+        "ttft_ms": 8827.2,
+        "wall_ms": 9336.4
+      }
+    },
+    "qwen36_35b_q4_k_s": {
+      "model": "Qwen3.6-35B-A3B-uncensored-heretic.i1-Q4_K_S.gguf",
+      "launch_summary": "ARGUS CUDA+libargus, ctx 32768, KV q4_0 [tiered/-nkvo], ncmoe=40, t=4/6, load=none+repack, p3buf=2",
+      "idle_vram_mib": 2073,
+      "peak_vram_mib": 2133,
+      "temp_post_c": 67.8,
+      "argusd_rss_mib": 12.55,
+      "backend_rss_mib": 19144.78,
+      "decode": {
+        "K=8": {
+          "tok_s_med": 29.5,
+          "ttft_ms_med": 130.7,
+          "wall_ms_med": 2290.8
+        },
+        "K=4": {
+          "tok_s_med": 41.9,
+          "ttft_ms_med": 103.6,
+          "wall_ms_med": 1606.0
+        },
+        "K=2": {
+          "tok_s_med": 52.2,
+          "ttft_ms_med": 89.4,
+          "wall_ms_med": 1296.6
+        }
+      },
+      "prefill_4k7": {
+        "prompt_n": 7019,
+        "prompt_tok_s": 917.9,
+        "ttft_ms": 7659.2,
+        "wall_ms": 8071.0
+      }
+    }
+  }
+}
