@@ -1,0 +1,219 @@
+{
+  "git_rev": "396ce96",
+  "git_dirty": false,
+  "model": "gemma-4-26B_q4_0-it.gguf",
+  "lora": "gemma4_kat_v1.gguf",
+  "voc_gate": {
+    "gate_file": "voc_gate_q40.npz",
+    "kind": "linear",
+    "params": 2817,
+    "tau_k4": -13.0116,
+    "tau_k8": -11.3718
+  },
+  "vram_mib_auto": 2445,
+  "props_init": {
+    "enabled": true,
+    "auto": true,
+    "k1": true,
+    "p3_ready": true,
+    "p3_calls": 0,
+    "p3_tokens": 0,
+    "p3_arena_mib": 408.4,
+    "kv_mirror_cells": 32768,
+    "kv_total_cells": 32768,
+    "kv_mirror_mib": 180.0,
+    "kv_budget_mib": 1511.6,
+    "s1_gpu_calls": 15,
+    "s1_split_calls": 0,
+    "k1_cpu_calls": 45,
+    "ram_pinned_layers": 30,
+    "ram_total_layers": 30,
+    "ram_pinned_mib": 12251.3,
+    "ram_total_mib": 12251.3,
+    "ram_reclaimed_mib": 923.1,
+    "ram_loop_prioritized": false,
+    "dynamic_ram": true,
+    "hetero_overlap": true,
+    "moe_top_k": 0,
+    "moe_top_k_per_layer": false
+  },
+  "single_pass_voc": {
+    "long_prompt_stateless": {
+      "voc": {
+        "voc": -13.8178,
+        "moe_top_k": 2,
+        "enable_thinking": false,
+        "probe_ms": 5290.3,
+        "kv_preserved": false
+      },
+      "chat": {
+        "wall_ms": 5542.4,
+        "content": "Ankara",
+        "reasoning": "",
+        "prompt_n": 666,
+        "cache_n": 0,
+        "prompt_ms": 5433.5,
+        "prompt_tok_s": 122.57,
+        "predicted_n": 3,
+        "decode_tok_s": 20.49
+      }
+    },
+    "long_prompt_preserve_kv": {
+      "voc": {
+        "voc": -18.7893,
+        "moe_top_k": 2,
+        "enable_thinking": false,
+        "probe_ms": 5064.3,
+        "kv_preserved": true
+      },
+      "chat": {
+        "wall_ms": 354.3,
+        "content": "Ankara",
+        "reasoning": "",
+        "prompt_n": 5,
+        "cache_n": 661,
+        "prompt_ms": 162.0,
+        "prompt_tok_s": 30.86,
+        "predicted_n": 3,
+        "decode_tok_s": 22.45
+      }
+    },
+    "short_prompt_stateless": {
+      "voc": {
+        "voc": -12.537,
+        "moe_top_k": 4,
+        "enable_thinking": false,
+        "probe_ms": 238.3,
+        "kv_preserved": false
+      },
+      "chat": {
+        "wall_ms": 490.1,
+        "content": "4",
+        "reasoning": "",
+        "prompt_n": 28,
+        "cache_n": 0,
+        "prompt_ms": 441.4,
+        "prompt_tok_s": 63.44,
+        "predicted_n": 2,
+        "decode_tok_s": 24.68
+      }
+    },
+    "short_prompt_preserve_kv": {
+      "voc": {
+        "voc": -12.0984,
+        "moe_top_k": 4,
+        "enable_thinking": false,
+        "probe_ms": 329.7,
+        "kv_preserved": false
+      },
+      "chat": {
+        "wall_ms": 580.2,
+        "content": "4",
+        "reasoning": "",
+        "prompt_n": 28,
+        "cache_n": 0,
+        "prompt_ms": 459.7,
+        "prompt_tok_s": 60.91,
+        "predicted_n": 2,
+        "decode_tok_s": 21.03
+      }
+    },
+    "hard_escalation_guard": {
+      "voc": {
+        "voc": -12.9967,
+        "moe_top_k": 4,
+        "enable_thinking": false,
+        "probe_ms": 1497.8,
+        "kv_preserved": false
+      },
+      "chat": {
+        "wall_ms": 7347.3,
+        "content": "To find the average speed, we use the formula:\n$$\\text{Average Speed} = \\frac{\\text{Total Distance}}{\\text{Total Time}}$$\n\n**1. Calculate the total distance traveled:**\n$$180\\text{ km} + 144\\text{ km} = 324\\text{ km}$$\n\n**2. Calculate the total time taken:**\n$$2.5\\text{ hours} + 1.5\\text{ hours} = 4\\text{ hours}$$\n\n**3. Calculate the average speed:**\n$$\\frac{324\\text{ km}}{4\\text{ hours}} = 81\\text{ km/h}$$\n\n**Answer:**\n81",
+        "reasoning": "",
+        "prompt_n": 55,
+        "cache_n": 0,
+        "prompt_ms": 1910.4,
+        "prompt_tok_s": 28.79,
+        "predicted_n": 156,
+        "decode_tok_s": 28.57
+      }
+    },
+    "p3_calls_delta_under_embeddings": 1
+  },
+  "overlap_on": {
+    "K=8": {
+      "median_tok_s": 19.43,
+      "samples": [18.77, 19.3, 19.87, 19.4, 19.46, 19.81]
+    },
+    "K=4": {
+      "median_tok_s": 29.05,
+      "samples": [30.28, 29.95, 29.32, 28.77, 26.64, 27.11]
+    },
+    "K=2": {
+      "median_tok_s": 38.78,
+      "samples": [39.46, 37.33, 37.52, 38.1, 40.62, 39.86]
+    }
+  },
+  "overlap_off": {
+    "K=8": {
+      "median_tok_s": 16.95,
+      "samples": [17.08, 16.89, 16.91, 16.95, 16.94, 17.26]
+    },
+    "K=4": {
+      "median_tok_s": 26.23,
+      "samples": [26.29, 26.17, 26.43, 26.14, 25.87, 26.36]
+    },
+    "K=2": {
+      "median_tok_s": 34.82,
+      "samples": [34.84, 34.71, 34.8, 35.4, 34.85, 34.78]
+    }
+  },
+  "overlap_greedy_exact_parity": {
+    "K=8": true,
+    "K=4": true,
+    "K=2": true
+  },
+  "per_layer_hourglass": {
+    "schedule": [4, 4, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4, 4, 4, 4],
+    "mean_k": 5.87,
+    "median_tok_s": 23.2,
+    "samples": [22.37, 22.8, 23.99, 22.32, 23.6, 23.76],
+    "math_comparison": {
+      "K=8_think": { "score": "4/4", "median_tok_s": 18.89 },
+      "K=4_think": { "score": "4/4", "median_tok_s": 29.73 },
+      "hourglass_4_8_4_think": { "score": "4/4", "median_tok_s": 23.44 }
+    }
+  },
+  "props_final": {
+    "enabled": true,
+    "auto": true,
+    "k1": true,
+    "p3_ready": true,
+    "p3_calls": 3,
+    "p3_tokens": 1999,
+    "p3_arena_mib": 408.4,
+    "kv_mirror_cells": 32768,
+    "kv_total_cells": 32768,
+    "kv_mirror_mib": 180.0,
+    "kv_budget_mib": 1511.6,
+    "s1_gpu_calls": 1100,
+    "s1_split_calls": 0,
+    "k1_cpu_calls": 45,
+    "ram_pinned_layers": 30,
+    "ram_total_layers": 30,
+    "ram_pinned_mib": 12251.3,
+    "ram_total_mib": 12251.3,
+    "ram_reclaimed_mib": 923.1,
+    "ram_loop_prioritized": false,
+    "dynamic_ram": true,
+    "hetero_overlap": true,
+    "moe_top_k": 0,
+    "moe_top_k_per_layer": true
+  },
+  "follow_up_a0daad8_template_fix": {
+    "p3_vs_no_p3_cosine": 1.0,
+    "p3_vs_no_p3_l2": 0.0,
+    "long_prompt_preserve_kv_cache_n": 664,
+    "long_prompt_preserve_kv_prompt_n": 2
+  }
+}

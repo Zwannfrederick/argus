@@ -8,7 +8,17 @@ ARGUS, yerel seyrek MoE çıkarımının asıl fiziksel darboğazı olan **DDR4 
 
 Resmi adaptif-hesaplama adaptörü ve VoC kapısı: **[ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1)**.
 
-İngilizce belge: [README.md](README.md) · Mimari: [docs/architecture.md](docs/architecture.md)
+İngilizce belge: [README.md](README.md) · Mimari: [docs/architecture.md](docs/architecture.md) · v2.0 Ölçümleri: [docs/measurements/v200-2026-12-02/README.md](docs/measurements/v200-2026-12-02/README.md)
+
+---
+
+## Doğrulanmış v2.0.0 Sonuçları (RTX 3050 Ti 4 GB + 32 GiB DDR4)
+
+| Yetenek | Ölçülen Kanıt (`gemma-4-26B_q4_0-it` + `gemma4_kat_v1`) | Referans |
+|---|---|---|
+| **Gemma 4 `ARGUS_HETERO_OVERLAP` (kayıpsız)** | **`K=8`: `16.95 → 19.43 tok/s` (`+14.6%`)**, **`K=4`: `26.23 → 29.05` (`+10.8%`)**, **`K=2`: `34.82 → 38.78` (`+11.4%`)** — tüm `K`'larda birebir greedy eşitliği (`true`) | [v2.0.0 Ölçümleri](docs/measurements/v200-2026-12-02/README.md) |
+| **Tek-Geçişli `preserve_kv` VoC + `P3`** | 666 tokenlik istemde **`664/666` (`%99.7`) KV yeniden kullanımı**, toplam süre **`10.83s → 5.42s` (`2.00×`)**, `K` yükseltmede `cache_n=0` (sıfır KV sızıntısı); `P3` `--embeddings` altında birebir (`cos=1.000000`) | [v2.0.0 Ölçümleri](docs/measurements/v200-2026-12-02/README.md) |
+| **Katman Profili (`4/8/4` Kum Saati) & Bellek** | **`23.20 tok/s` (`K=8`'e göre `+19.4%`)**, 4/4 matematik (`23.44 tok/s`); `ARGUS_AUTO=1` **`2,445 / 4,096 MiB` VRAM**, `30/30` katman RAM'de sabit + `923 MiB` geri kazanım | [v2.0.0 Ölçümleri](docs/measurements/v200-2026-12-02/README.md) |
 
 ---
 
