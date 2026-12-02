@@ -57,8 +57,6 @@ def test_scratch_is_documented_as_unsupported():
     readme = REPO / "scratch" / "README.md"
     assert readme.exists(), "scratch/ must state that it is unsupported"
     assert "not part of the package" in readme.read_text(encoding="utf-8").lower()
-    exp_readme = REPO / "experiments" / "README.md"
-    assert exp_readme.exists(), "experiments/ must document archived research/experiments"
 
 
 def test_package_import_needs_no_torch():

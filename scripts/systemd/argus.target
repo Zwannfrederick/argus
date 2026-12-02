@@ -1,6 +1,6 @@
 [Unit]
-Description=ARGUS Local AI Stack Target (LLM Engine + Studio WebUI)
-Wants=argus-llm.service argus-studio.service ydotoold.service
+Description=ARGUS Local Adaptive Inference Stack (LLM Engine + Bare Chat WebUI)
+Wants=argus-llm.service argus-studio.service
 
 # No [Install]: loading 18 GB at boot stalls the login screen (measured: the
 # engine started alongside SDDM at 10 s, the desktop came up 62 s later).

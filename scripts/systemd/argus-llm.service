@@ -1,5 +1,5 @@
 [Unit]
-Description=ARGUS CUDA Local AI Engine (Qwen3.6-35B-A3B + Dynamic Elastic RAM)
+Description=ARGUS Adaptive MoE & Memory Engine (llama.cpp + libargus)
 After=network.target
 Conflicts=neo-model.service
 

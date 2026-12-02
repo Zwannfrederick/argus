@@ -37,6 +37,7 @@ struct Entry {
     ggml_backend_dev_t dev;
     ggml_tensor * device = nullptr; // null until argus_kv_allocate_mirrors gives it a mirror
     int64_t cells = 0;
+    int64_t active_cells = 0;       // high-water mark of populated KV cells for minimal P3 re-attach copy
     std::shared_ptr<Allocation> allocation;
 };
 
@@ -172,7 +173,7 @@ std::shared_ptr<void> argus_kv_register(const ggml_tensor * host, ggml_backend_d
     }
     {
         std::lock_guard<std::mutex> guard(registry_lock);
-        if (!registry.emplace(host, Entry{dev, nullptr, 0, nullptr}).second) { throw std::logic_error("ARGUS KV tensor registered twice"); }
+        if (!registry.emplace(host, Entry{dev, nullptr, 0, 0, nullptr}).second) { throw std::logic_error("ARGUS KV tensor registered twice"); }
     }
     return std::make_shared<Registration>(host);
 }
@@ -253,18 +254,28 @@ void argus_kv_mirrors_detach() {
 }
 
 void argus_kv_mirrors_attach() {
-    std::vector<std::pair<const ggml_tensor *, ggml_tensor *>> mirrors;
+    struct SyncItem {
+        const ggml_tensor * host;
+        ggml_tensor * device;
+        int64_t cells;
+    };
+    std::vector<SyncItem> mirrors;
     {
         std::lock_guard<std::mutex> guard(registry_lock);
         if (!detached) { return; }
         detached = false;
         for (const auto & [host, entry] : registry) {
-            if (entry.device) { mirrors.emplace_back(host, entry.device); }
+            if (entry.device) {
+                const int64_t n_sync = std::min(entry.cells, entry.active_cells);
+                if (n_sync > 0) {
+                    mirrors.push_back({host, entry.device, n_sync});
+                }
+            }
         }
     }
-    // Whatever used the arena overwrote the mirrors: fill them from the host again.
-    for (const auto & [host, device] : mirrors) {
-        sync_mirror_from_host(host, device, device->ne[1] - 1);
+    // Whatever used the arena overwrote the mirrors: restore only populated host rows [0, active_cells).
+    for (const auto & item : mirrors) {
+        sync_mirror_from_host(item.host, item.device, item.cells);
     }
 }
 
@@ -279,7 +290,19 @@ ggml_backend_buffer_type_t argus_kv_host_buffer_type() {
 ggml_tensor * argus_kv_append(ggml_context * ctx, ggml_tensor * host, ggml_tensor * rows, ggml_tensor * indices,
                               int64_t n_kv, int64_t min_idx) {
     Mirror mirror;
-    if (!find(host, mirror)) { return nullptr; }
+    {
+        std::lock_guard<std::mutex> guard(registry_lock);
+        const auto it = registry.find(host);
+        if (it == registry.end() || !it->second.device) { return nullptr; }
+        if (n_kv > 0) {
+            it->second.active_cells = std::max(it->second.active_cells, std::min(it->second.cells, n_kv));
+        } else {
+            // Fallback when caller does not supply n_kv (e.g. direct unit tests): conservatively track full mirror.
+            it->second.active_cells = it->second.cells;
+        }
+        if (detached) { return nullptr; }
+        mirror = {it->second.device, it->second.cells};
+    }
 #ifdef ARGUS_CUDA
     const bool decode_batch = rows->ne[1] <= argus_k1_max_tokens();
     const bool mirror_prefill = argus_get_config().prefill_on_gpu && n_kv > 0 && n_kv <= mirror.cells;
@@ -326,7 +349,30 @@ bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, gg
 void argus_kv_mirror_refresh(const ggml_tensor * host) {
     const ggml_tensor * base = (host && host->view_src) ? host->view_src : host;
     Mirror mirror;
-    if (!find(base, mirror)) { return; }
+    {
+        std::lock_guard<std::mutex> guard(registry_lock);
+        const auto it = registry.find(base);
+        if (it == registry.end() || !it->second.device) { return; }
+        it->second.active_cells = it->second.cells;
+        if (detached) { return; }
+        mirror = {it->second.device, it->second.cells};
+    }
+    sync_mirror_from_host(base, mirror.device, mirror.cells);
+}
+
+void argus_kv_mirror_clear(const ggml_tensor * host) {
+    const ggml_tensor * base = (host && host->view_src) ? host->view_src : host;
+    Mirror mirror;
+    int64_t prev_active = 0;
+    {
+        std::lock_guard<std::mutex> guard(registry_lock);
+        const auto it = registry.find(base);
+        if (it == registry.end() || !it->second.device) { return; }
+        prev_active = std::min(it->second.cells, it->second.active_cells);
+        it->second.active_cells = 0;
+        if (detached || prev_active <= 0) { return; }
+        mirror = {it->second.device, prev_active};
+    }
     sync_mirror_from_host(base, mirror.device, mirror.cells);
 }
 

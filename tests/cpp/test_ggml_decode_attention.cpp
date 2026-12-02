@@ -239,11 +239,8 @@ void test_config() {
             auto_cfg.madv_random && auto_cfg.hetero_sched && auto_cfg.hetero_overlap,
             "ARGUS_AUTO=1 did not enable calibrated autonomous levers");
     const ArgusHardwareProfile hw = argus_probe_hardware(1750ULL << 20, 3824ULL << 20);
-    require(hw.cpu_logical_cores >= 1 && hw.ram_total_bytes > 0, "Hardware probe returned invalid host metrics");
-    const ArgusOpPlacementCost c1 = argus_evaluate_moe_cost(hw, 1, 489000000ULL, 256, 8);
-    const ArgusOpPlacementCost c32 = argus_evaluate_moe_cost(hw, 32, 489000000ULL, 256, 8);
-    require(!c1.prefer_gpu && c1.overlap_with_cpu && c32.prefer_gpu,
-            "Heterogeneous MoE cost model did not switch from CPU token-major (bs=1) to GPU P3 (bs=32)");
+    require(hw.cpu_logical_cores >= 1 && hw.ram_total_bytes > 0 && hw.has_gpu,
+            "Hardware probe returned invalid host/GPU metrics");
     require(argus_hetero_select_ubatch(2048, 32768, 1750ULL << 20, 3824ULL << 20, false) == 512,
             "Adaptive ubatch did not cap 32K P3 ubatch at 512");
     unsetenv("ARGUS_AUTO");

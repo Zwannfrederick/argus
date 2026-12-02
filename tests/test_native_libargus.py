@@ -169,6 +169,73 @@ def test_server_props_exposes_argus_telemetry_json(tmp_path):
         assert argus.get("auto") is True
         assert argus.get("k1") is True
         assert "kv_total_cells" in argus and "ram_pinned_layers" in argus
+        assert "moe_top_k" in argus and "moe_top_k_per_layer" in argus
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+
+
+def test_embeddings_preserve_kv_reuses_prompt_and_guards_k_mismatch(tmp_path):
+    """Single-pass VoC: /embeddings with preserve_kv=True preserves slot KV for matching K
+    and invalidates cached KV when moe_top_k changes (preventing K=2 -> K=8 contamination)."""
+    server = BUILD / "llama-server"
+    if not server.exists():
+        pytest.skip("llama-server was not built")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {**os.environ, "ARGUS_AUTO": "1"}
+    log = tmp_path / "server_preserve_kv.log"
+    with log.open("w") as sink:
+        process = subprocess.Popen(
+            [
+                server, "-m", MODEL, "-c", "512", "-np", "1", "-ngl", "0", "-t", "2",
+                "--embeddings", "--pooling", "last", "--port", str(port),
+            ],
+            env=env, stdout=sink, stderr=subprocess.STDOUT,
+        )
+
+    def _post(path: str, body: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps(body).encode(),
+        )
+        return json.load(urllib.request.urlopen(req, timeout=60))
+
+    try:
+        for _ in range(120):
+            if process.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.25)
+        assert process.poll() is None, log.read_text()[-2000:]
+
+        prompt = "Once upon a time in a quiet valley surrounded by tall pine trees there lived a clever little fox named Pip."
+        # 1. Probe with preserve_kv=True at moe_top_k=2
+        emb = _post("/embeddings", {"content": prompt, "embd_normalize": -1, "moe_top_k": 2, "preserve_kv": True})
+        assert isinstance(emb, list) and len(emb[0]["embedding"]) > 0
+
+        # 2. Matching K=2 completion MUST reuse cached KV (prompt_n == 1, cache_n >= 15)
+        same_k = _post("/completion", {"prompt": prompt, "n_predict": 4, "temperature": 0, "moe_top_k": 2})
+        timings_same = same_k["timings"]
+        assert timings_same["cache_n"] >= 15, f"expected preserved KV reuse, got {timings_same}"
+        assert timings_same["prompt_n"] <= 2, f"expected <=2 evaluated tokens, got {timings_same}"
+
+        # 3. Escalating K=2 -> K=8 MUST NOT reuse K=2 KV (zero KV contamination)
+        _post("/embeddings", {"content": prompt, "embd_normalize": -1, "moe_top_k": 2, "preserve_kv": True})
+        diff_k = _post("/completion", {"prompt": prompt, "n_predict": 4, "temperature": 0, "moe_top_k": 8})
+        timings_diff = diff_k["timings"]
+        assert timings_diff["cache_n"] == 0, f"expected K-mismatch invalidation, got {timings_diff}"
+
+        # 4. Per-layer moe_top_k_layers schedule is accepted and completes cleanly
+        layered = _post("/completion", {
+            "prompt": prompt, "n_predict": 4, "temperature": 0, "moe_top_k_layers": [2, 2, 4, 4, 2, 2],
+        })
+        assert layered.get("content") is not None
     finally:
         process.terminate()
         process.wait(timeout=30)

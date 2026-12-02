@@ -1,78 +1,38 @@
-# ARGUS (`libargus` + ARGUS Studio)
+# ARGUS (`libargus` + Adaptive MoE Runtime)
 
-**An autonomous C++/CUDA KV-cache & MoE bandwidth orchestrator for `llama.cpp`, paired with a local desktop assistant stack (ARGUS Studio, OS-first Hermes 2.0, and Hyprland Quick-Ask).**
+**A hardware-aware adaptive compute & memory optimization runtime for `llama.cpp` on consumer GPUs (4 GB VRAM + 32 GB RAM), paired with a bare Ollama-style local chat UI.**
 
-Instead of pinning KV caches and MoE expert weights to a single device or forcing multi-minute cold prefills on consumer GPUs, `libargus` orchestrates memory across GPU VRAM and host RAM with phase-shared buffers, dynamic RAM pressure control, and disk-persisted KV slots — while keeping every optimization exact and verified on real hardware.
+ARGUS attacks the real bottleneck of local sparse MoE inference — **DDR4 and PCIe bandwidth** — from two sides simultaneously:
+1. **Memory & Bandwidth Orchestration (`libargus`, C++/CUDA):** phase-shared `P3` layer-major MoE prefill, exact `S1/K1/C1` quantized KV tiers, async GPU shared-MLP ↔ CPU routed-MoE overlap (`qwen35moe` & `gemma4`), and an elastic host-RAM watchdog that keeps the desktop smooth.
+2. **Adaptive Compute (`Gemma-4-26B-A4B-QAT-KAT-v1` + Single-Pass `VoC` + Dynamic `moe_top_k`):** dynamically adjusts active MoE experts per request (`moe_top_k ∈ {2, 4, 8}`) and per layer (`moe_top_k_layers`) on one running `llama-server` using an `11 KB` self-supervised VoC gate (`voc_gate_q40.npz`) with `preserve_kv` single-pass KV reuse and multi-LoRA hot-swap.
 
-**Status: v1.0.0.** Measured on an RTX 3050 Ti Laptop (4 GB VRAM, PCIe Gen3 x4, 4-core Intel i5-11300H, 32 GiB RAM):
-- **Unified `llama.cpp-next` (`5bacb7c`) + `libargus` Engine (`Qwen3.6-35B-A3B`, 64K `-nkvo -ctk q4_0 -ctv q4_0`):**
-  One unified CUDA binary serves `qwen35moe`, `gemma4`, `inkling2_loop`, and dense models. On the same binary, `ARGUS_AUTO=1` + `ARGUS_P3_COALESCE=1` accelerates 2,865-token prefill **`2.89×`** (`105.78 → 305.73 tok/s`, `27.09 s → 9.37 s`) via `P3` layer-major prefill (`498 MiB` phase-shared arena) and accelerates decode **`2.45×`** (`8.50 → 20.83 tok/s`) via `S1` GPU mirrors (`65,536/65,536` cells in `360 MiB` VRAM) + `ARGUS_HETERO_OVERLAP`, while reclaiming `1,521.9 MiB` of non-active GGUF host pages and preserving exact needle recall through dirty-mirror file-backed slot restores ([v1.0 measurements](docs/measurements/v100-2026-11-24/README.md)).
-- **Long-Context 35B MoE at 32K–128K Filled Context (`Qwen3.6-35B-A3B` Q4_K_M, `--cpu-moe`):**
-  Where stock GPU KV OOMs at 64K and 128K, `libargus` (`S1` split decode + `K1` SIMD CPU attention + `P2` GPU prefill) delivers **`6.6×` faster decode at 64K** (`12.31` vs `1.86 tok/s`) and **`6.0×` faster decode at 128K** (`6.18` vs `1.02 tok/s`), while `P3` cuts 32K/64K prefill time **`1.93× / 1.86×`** (`114.3 s → 59.1 s` at 32K; `242.2 s → 130.4 s` at 64K) ([M1](docs/measurements/v080-m1-2026-09-27/README.md), [P3](docs/measurements/v080-prefill-2026-09-28/README.md), [Hetero](docs/measurements/v080-libargus-2026-10-27/hetero_architecture_report.md)).
-- **Looped-MoE Priority RAM Pinning + Slot Persistence (`Inkling-2-Mini-Unbound-v2`, 32K + Vision):**
-  `argus_dynamic_ram.cpp` pins hot loop-core layers first (`24/24L [loop-core]`, `784.3 MiB` non-active GGUF pages reclaimed, `2,496 / 4,096 MiB` VRAM), while `SlotCacheManager` (`--slot-save-path`, 4 GiB LRU) cuts Studio Turn-1 wall time from **`138.72 s` → `38.94 s` (`3.56×`, `-99.8 s`)** via warm base-prefix restore (`56.4 ms`) and cuts session-switch resume prefill **`66.8×`** (`2,620 → 27` evaluated tokens, `58.6 ms` restore). Hermes 2.0 OS-first tools read active window & selection in **`8.84 ms`** and clipboard in **`0.94 ms`** without touching Vision ([v1.0 measurements](docs/measurements/v100-2026-11-24/README.md)).
+Official adaptive-compute adapter & VoC gate: **[ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1)**.
 
 [![packaging](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml)
 
-Türkçe belge: [README_TR.md](README_TR.md)
+Türkçe belge: [README_TR.md](README_TR.md) · Mimari: [docs/architecture.md](docs/architecture.md)
 
 ---
 
-## Status at a glance
+## Verified Results (RTX 3050 Ti 4 GB + i5-11300H + 32 GiB DDR4)
 
-Every number below is backed by a recorded run or a failing-on-regression test. Unmeasured regimes are marked **Not measured**.
+Every figure below comes from a recorded run or regression test on the same consumer laptop (`PCIe Gen3 x4 = 3.14 GB/s`, `DDR4 = 42.2 GB/s`).
 
-| Claim | Status | Evidence |
+| Capability | Verified Evidence | Reference |
 |---|---|---|
-| Unified `llama.cpp-next` (`5bacb7c`) + `argus.patch` runs `qwen35moe`, `gemma4`, `inkling2_loop`, and dense models in one CUDA binary with live `GET /props` `"argus"` telemetry | Proven | [`integrations/llama.cpp/argus.patch`](integrations/llama.cpp/argus.patch), [`test_native_libargus.py`](tests/test_native_libargus.py) |
-| `K1` exact grouped SIMD CPU decode (`f32`/`f16`/`q8_0`/`q4_0`) matches `float64` within `2e-6` and is bit-identical across `{1,2,3,4,8}` threads | Proven (10 geometries, SIMD + scalar) | [`test_ggml_decode_attention.cpp`](tests/cpp/test_ggml_decode_attention.cpp) |
-| `S1` split decode (GPU `f16` mirror + CPU `K1`) & `C1` mixed-precision write-through (`f16`/`q8_0`/`q4_0`) match reference and survive `seq_rm`, `llama_state_set_data`, and dirty-mirror `llama_state_seq_load_file` (`POST /slots/0?action=restore`) | Proven (22-step E2E across `f16`/`q8_0`/`q4_0` × `k1`/`mirror`/`split` + 64K Qwen3.6 live slot restore) | [`test_llama_kv_tiers.cpp`](tests/cpp/test_llama_kv_tiers.cpp), [`qwen36_unified_ab.json`](docs/measurements/v100-2026-11-24/qwen36_unified_ab.json) |
-| Unified `Qwen3.6-35B-A3B` 64K (`-nkvo -ctk q4_0 -ctv q4_0`): `ARGUS_AUTO=1` vs stock `-nkvo` | Proven: **`2.89×` prefill** (`305.73` vs `105.78 tok/s`), **`2.45×` decode** (`20.83` vs `8.50 tok/s`), needle preserved across slot restore | [`v1.0 measurements`](docs/measurements/v100-2026-11-24/README.md) |
-| `Qwen3.6-35B-A3B` filled 64K & 128K decode where stock GPU KV OOMs | Proven: **`6.6×`** at 64K (`12.31` vs `1.86 tok/s`), **`6.0×`** at 128K (`6.18` vs `1.02 tok/s`); 128K live P3 prefill **Not measured** | [`M1 report`](docs/measurements/v080-m1-2026-09-27/README.md), [`P3 report`](docs/measurements/v080-prefill-2026-09-28/README.md) |
-| `Inkling-2-Mini` (32K + Vision) looped-MoE priority RAM pinning, warm slot persistence & Hermes OS-first `<10 ms` context | Proven: **`3.56×` Turn-1** (`138.72 s → 38.94 s`), **`66.8×` fewer prefill tokens** on session restore (`58.6 ms`), `8.84 ms` OS context | [`inkling2_slot_persistence.json`](docs/measurements/v100-2026-11-24/inkling2_slot_persistence.json) |
-| Upstream `--moe-cache-mib` on PCIe Gen3 x4 | **Empirically rejected** (`1.70 tok/s` vs `9.5 tok/s` baseline = `5.6×` slower decode; kept off) | [`v1.0 measurements`](docs/measurements/v100-2026-11-24/README.md) |
-| Unsupported attention features or `-np > 1` fall back cleanly to stock `llama.cpp` KV at load | Proven | [`test_unsupported_model_falls_back_to_stock_kv_at_load`](tests/test_native_libargus.py) |
-| End-to-end 32K–128K runs on `Gemma-4-26B-A4B` & 262K long-context throughput | **Not measured** | — |
+| **Gemma 4 26B QAT (`Q4_0`) + KAT-LoRA v1 + Dynamic `K ∈ {8,4,2}`** | `2,490–2,820 / 4,096 MiB` VRAM (Vision `--no-mmproj-offload` fits 4 GB); decode `18.6 → 28.7 → 38.4 tok/s` (`47.1 tok/s` text-only `K=2`); Hard 16-problem suite `Base 7/16 → KAT 14/16` at both `K=8` and `K=4` (`1.5×` speed, `2×` accuracy); live `11 KB` VoC `AUROC 0.9437`, `18/20 (90%)` | [HF Model Card](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1) |
+| **Unified `Qwen3.6-35B-A3B` 64K (`-nkvo -ctk q4_0 -ctv q4_0`)** | `ARGUS_AUTO=1 + ARGUS_P3_COALESCE=1` vs stock `-nkvo`: **`2.89×` prefill** (`305.73` vs `105.78 tok/s`), **`2.45×` decode** (`20.83` vs `8.50 tok/s`), `65,536/65,536` S1 GPU mirror (`360 MiB`), needle preserved across slot restore | [v1.0 measurements](docs/measurements/v100-2026-11-24/README.md) |
+| **Long-Context 64K / 128K Decode (`Qwen3.6-35B-A3B`, `-nkvo`)** | **`6.6×`** at 64K (`12.31` vs `1.86 tok/s`), **`6.0×`** at 128K (`6.18` vs `1.02 tok/s`); `P3` cuts 32K/64K prefill **`1.93× / 1.86×`** | [M1](docs/measurements/v080-m1-2026-09-27/README.md), [P3](docs/measurements/v080-prefill-2026-09-28/README.md) |
+| **Exact `K1` / `S1` / `C1` Kernel & E2E Parity** | `K1` matches `float64` within `< 6e-7` across 10 geometries & `{1,2,3,4,8}` threads; `S1`/`C1` (`f16`/`q8_0`/`q4_0`) pass 22-step E2E decode, `seq_rm`, and file-backed slot restore | [`test_native_libargus.py`](tests/test_native_libargus.py) |
+| **Empirically Rejected Paths (Kept Off)** | `--moe-cache-mib` on PCIe Gen3 x4: **`5.6×` slower** (`1.70` vs `9.5 tok/s`); `draft-mtp` on 128-expert DDR4 MoE: **`-9.6%..-18.9%` slower** (birthday paradox activates `~29.1` unique experts per 4-token verify batch) | [v1.0 measurements](docs/measurements/v100-2026-11-24/README.md) |
 
 ---
 
-## Architecture (`libargus` v1.0)
+## Quick Start
 
-```text
-llama.cpp-next (5bacb7c) + argus.patch + argus_cache/csrc/ (ARGUS_AUTO=1)
-  |
-  +-- [Memory & Telemetry Layer] ------------------------------------------------+
-  |   1. Dynamic RAM Watchdog (argus_dynamic_ram.cpp):                           |
-  |      Reclaims non-active GGUF mmap pages, enforces a 512 MiB hysteresis      |
-  |      headroom for desktop/IDE coexistence, and prioritizes looped-MoE        |
-  |      core layers (inkling2_loop) so hot layers pin first and yield last.     |
-  |   2. Lock-Free Telemetry (argus_telemetry.h -> GET /props ["argus"]):        |
-  |      Exports live P3 calls/tokens, S1/K1 attention counts, KV mirror cells,  |
-  |      and pinned/reclaimed RAM MiB with zero mutex contention.                |
-  |                                                                              |
-  +-- [Prefill Phase] -----------------------------------------------------------+
-  |   1. P3 Layer-Major MoE Prefill (ggml_layer_prefill.cpp):                    |
-  |      Detaches KV mirrors, borrows the phase-shared VRAM arena to stage one   |
-  |      layer's --cpu-moe experts on GPU across all ubatches (1x PCIe pass      |
-  |      per layer instead of N_ubatches x), then re-attaches KV mirrors.        |
-  |   2. P2 GPU Prefill Attention (ggml_kv_tiers.cpp):                           |
-  |      Streams host K/V views to GPU once per batch for FlashAttention.        |
-  |                                                                              |
-  +-- [Decode & Persistence Phase] ----------------------------------------------+
-      1. C1 Mixed-Precision Write-Through (ggml_split_attention.cu):             |
-         Writes new KV rows in F16 to GPU mirror and F16/Q8_0/Q4_0 to host RAM.  |
-      2. S1 Split Decode + K1 Exact SIMD CPU (ggml_decode_attention.cpp):        |
-         GPU attends mirrored [0, G) while AVX2/AVX-512 K1 attends [G, n_kv);    |
-         merged via exact log-sum-exp reduction.                                 |
-      3. Mirror-Safe Slot Restore (~llama_io_read_{host,file,device}):           |
-         Refreshes GPU KV mirrors immediately after state or file slot restore.  |
-```
+### 1. Build `llama-server` with `libargus`
 
----
-
-## Building `llama.cpp` with `libargus`
-
-Apply the single unified [`integrations/llama.cpp/argus.patch`](integrations/llama.cpp/argus.patch) onto pinned commit `5bacb7c868a2bc98682de15f447fc1ce17c9c49c` (full flags in [`integrations/llama.cpp/README.md`](integrations/llama.cpp/README.md)):
+Apply [`integrations/llama.cpp/argus.patch`](integrations/llama.cpp/argus.patch) onto pinned `llama.cpp` commit `5bacb7c868a2bc98682de15f447fc1ce17c9c49c`:
 
 ```bash
 git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/argus.patch
@@ -83,60 +43,64 @@ cmake -S /path/to/llama.cpp -B /path/to/llama.cpp/build-cuda \
 cmake --build /path/to/llama.cpp/build-cuda --target llama-server -j"$(nproc)"
 ```
 
-### Runtime Configuration (`argus_config.h`)
+### 2. Run Gemma 4 26B QAT + KAT-LoRA v1 + Single-Pass VoC (4 GB VRAM)
 
-| Variable | Values | Meaning |
-|---|---|---|
-| `ARGUS_AUTO` | `1` / `on` / `0` / `off` | Autonomous mode: enables `K1`, `S1` (`auto` VRAM mirror), `P2`, `P3`, `MADV_RANDOM`, `ARGUS_HETERO_SCHED`, and `ARGUS_HETERO_OVERLAP`. Any explicit knob below overrides its default. |
-| `ARGUS_KV_CPU_ATTENTION` | `k1` / `stock` | Enables exact grouped SIMD CPU decode attention over `-nkvo` host KV. |
-| `ARGUS_K1_MAX_TOKENS` | int (default `16`) | Max decode batch size routed to `K1`/`S1`. |
-| `ARGUS_KV_VRAM_BYTES` | `auto` or byte count | `S1` F16 GPU mirror budget (`auto` sizes dynamically from free VRAM). |
-| `ARGUS_KV_VRAM_MARGIN` | bytes (default `256 MiB`) | Free VRAM headroom preserved by `auto` (adapts down to `64 MiB` floor when needed for `P3`). |
-| `ARGUS_KV_PREFILL` | `gpu` / `cpu` | `P2` GPU FlashAttention during prefill on host KV. |
-| `ARGUS_PREFILL` | `layers` / `batches` | `P3` layer-major MoE prefill (`ARGUS_P3_COALESCE=1` coalesces checkpoints; `ARGUS_P3_MIN_TOKENS=auto` adapts `64..256`). |
-| `ARGUS_HETERO_SCHED` / `ARGUS_HETERO_OVERLAP` | `1` / `0` | Adaptive `n_ubatch`/2-layer reserve envelope and async GPU `ffn_shexp` ↔ CPU MoE overlap. |
-| `ARGUS_DYNAMIC_RAM` / `ARGUS_RAM_RESERVE_MIB` | `1` / `0`, MiB (default `3456`) | Elastic host MoE RAM controller with 512 MiB hysteresis and looped-MoE core pinning. |
-| `ARGUS_MMAP_POLICY` / `ARGUS_MADV_RANDOM` | `normal` / `sequential` / `random` | OS page-cache policy for host MoE tensors. |
+```bash
+ARGUS_AUTO=1 ARGUS_P3_COALESCE=1 ./llama-server \
+  -m gemma-4-26B_q4_0-it.gguf \
+  --lora gemma4_kat_v1.gguf \
+  --mmproj mmproj-gemma-4-26B-BF16.gguf --no-mmproj-offload \
+  -c 32768 -ngl 99 -ncmoe 30 -fa on -nkvo -ctk q4_0 -ctv q4_0 \
+  -np 1 -t 4 -tb 6 -b 512 -ub 512 --load-mode mmap --no-warmup \
+  --embeddings --pooling last --port 8080
+```
 
----
+### 3. Bare Ollama-Style Chat UI & CLI
 
-## Local Stack: ARGUS Studio, Hermes 2.0 & Hyprland Quick-Ask
+```bash
+# Bare chat UI on http://127.0.0.1:8090 (Auto VoC / K=2 / K=4 / K=8 / Layer Profile + LoRA toggle)
+python -m argus_cache.webui.server --upstream http://127.0.0.1:8080/v1 --port 8090
 
-| Component | Port / Trigger | Capabilities |
-|---|---|---|
-| `llama-server` (`ARGUS-next + libargus`) | `:8080` | OpenAI API, `--slot-save-path`, `--metrics`, `--sleep-idle-seconds`, auto `-nkvo` OOM guard, `/props` `"argus"` telemetry |
-| **ARGUS Studio** | `:8090` | Two sharp modes (`Operatör & Asistan` + `Araştırma & Çalışma`), persistent KV slot cache, multi-round Vision KV prefix stability, SQLite FTS5 BM25 Turkish-folded chat search, scanned PDF OCR (`tur+eng`), read-only session files in Python sandbox, Study Deck SQLite persistence, workspace bookmarks, live VRAM/RAM/libargus/slot meters |
-| **Hermes 2.0 (OS-First)** | `pc_system_context` | `<10 ms` Hyprland active window, Wayland clipboard/selection, SwayNC/Mako notifications & MPRIS media without Vision; adaptive settle-polling when Vision GUI clicks are needed |
-| **Global Quick-Ask** | `scripts/argus_quick_ask.py --popup` | Rofi prompt + live window/selection/clipboard → floating `kitty` streaming popup → `[c]` copy / `[s]` open exact `?session=` in Studio |
-
-Optional Hyprland keybind (`~/.config/hypr/hyprland.conf` or Lua config):
-```ini
-bind = SUPER SHIFT, A, exec, /path/to/ARGUS/scripts/argus_waybar.sh quick-ask
+# Or via service controller & terminal chat
+./scripts/argus_ctl.sh start
+./scripts/argus_ctl.sh status
+./scripts/argus_ctl.sh chat --voc
 ```
 
 ---
 
-## Verification Suites
+## Runtime Configuration
+
+| Knob | Values | Effect |
+|---|---|---|
+| `ARGUS_AUTO` | `1` / `0` | Autonomous mode: enables `K1`, `S1` (`auto` VRAM mirror), `P2`, `P3`, `ARGUS_HETERO_SCHED`, `ARGUS_HETERO_OVERLAP`, and `Dynamic RAM Watchdog`. |
+| `ARGUS_P3_COALESCE` | `1` / `0` | Keeps only the cheap `end-4` checkpoint split during prefill (1 P3 pass per request). |
+| `ARGUS_DYNAMIC_RAM` / `ARGUS_RAM_RESERVE_MIB` | `1`/`0`, MiB (`3456`) | Elastic host MoE RAM pinning with 512 MiB hysteresis (works under both `MADV_RANDOM` and `MADV_NORMAL`). |
+| `ARGUS_HETERO_OVERLAP` | `1` / `0` | Overlaps GPU shared MLP / shared expert with CPU routed MoE (`qwen35moe`, `gemma4`). |
+| Request `moe_top_k` | `0..64` | Runtime active MoE expert count per request (`0` = model default). |
+| Request `moe_top_k_layers` | `[int, ...]` (≤128) | Per-layer active MoE expert schedule (e.g. hourglass `[4×8, 8×14, 4×8]`). |
+| `/embeddings` `preserve_kv` | `true` / `false` | Keeps slot KV + `end-1` SWA checkpoint after embedding probe so matching `K` completions skip double prefill. |
+
+---
+
+## Verification
 
 ```bash
-# 1. Python unit, Studio, adapter & hygiene suite
+# Python runtime, VoC router, bare WebUI & packaging hygiene (37 tests)
 .venv/bin/python -m pytest -q --ignore=tests/test_native_libargus.py
 
-# 2. Native llama.cpp-next C++/CUDA kernel, slot-restore & telemetry suite
+# Native C++/CUDA kernels, slot-restore, preserve_kv & /props telemetry (15 tests)
 ARGUS_TEST_CUDA=1 \
 ARGUS_LLAMA_CPP_DIR="$PWD/scratch/llama.cpp-next" \
 ARGUS_LLAMA_BUILD=build-cuda \
 ARGUS_TEST_GGUF="$PWD/scratch/models/stories15M.gguf" \
 ARGUS_TEST_QUANT_GGUF="$PWD/scratch/models/qwen2.5-0.5b-instruct-q4_k_m.gguf" \
   .venv/bin/python -m pytest -v tests/test_native_libargus.py
+
+# Controlled hardware A/B benchmark on Gemma 4 26B QAT + KAT-v1
+.venv/bin/python benchmarks/bench_argus.py
 ```
-
-## Known Limits
-
-- **Single KV stream (`-np 1`):** Multi-stream (`-np > 1` without unified cache) or MLA/ALiBi/soft-capping/sinks fall back cleanly to `llama.cpp`'s native KV cache at load.
-- **S1 GPU head dimensions:** `d` in `{64, 128, 256, 512}`; other geometries fall back to CPU `K1`.
-- **Single test machine:** Measurements were recorded on i5-11300H + RTX 3050 Ti Laptop (4 GB VRAM, PCIe Gen3 x4). Re-measure before extrapolating to other hardware.
 
 ## License
 
-ARGUS is licensed under the [Apache 2.0 License](LICENSE).
+Apache 2.0 — see [LICENSE](LICENSE).

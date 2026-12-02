@@ -35,6 +35,7 @@ from argus_cache.adapters.llama_server import (  # noqa: E402
     estimate_kv_offload_needed,
     inspect_gguf_layout,
     llama_server_command,
+    plan_mmproj_cpu_fallback,
     plan_moe_placement,
     resolve_llama_server_binary,
     sanitize_spec_type,
@@ -243,7 +244,7 @@ _CONFIG_DEFAULTS = {
     "num_ctx": DEFAULT_LLAMA_SERVER_CTX,
     "kv_cache_type": DEFAULT_SERVER_LLAMA_KV_TYPE,
     "kv_offload": "auto",
-    "spec_type": "ngram-mod",
+    "spec_type": None,
     "spec_draft_n_max": 4,
     "draft_model": None,
     "flash_attn": "on",
@@ -253,16 +254,20 @@ _CONFIG_DEFAULTS = {
     "tensor_overrides": None,
     "threads": None,
     "threads_batch": None,
+    "batch_size": None,
     "cache_ram": None,
-    # Vision projector (mmproj GGUF) for screenshots; None keeps the server text-only.
     "mmproj": None,
+    "no_mmproj_offload": "auto",
+    "lora_paths": None,
+    "embeddings": False,
+    "pooling": "last",
+    "no_warmup": True,
     "p3_min_tokens": None,
     "mmap_policy": None,
     "slot_cache_enabled": True,
     "slot_save_path": None,
     "sleep_idle_seconds": 0,
     "metrics": True,
-    # llama-server's bundled page duplicates Studio on :8090; off saves its RAM.
     "webui": False,
     "nice_level": 5,
 }
@@ -346,8 +351,28 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     threads_batch = getattr(args, "threads_batch", None) or batch_t
 
     mmproj = getattr(args, "mmproj", None)
+    raw_no_mmproj_offload = getattr(args, "no_mmproj_offload", "auto")
+    vram = get_vram_metrics()
+    if raw_no_mmproj_offload in (True, "true", "on", 1):
+        no_mmproj_offload = True
+    elif raw_no_mmproj_offload in (False, "false", "off", 0):
+        no_mmproj_offload = False
+    else:
+        no_mmproj_offload = bool(
+            mmproj
+            and vram["available"]
+            and plan_mmproj_cpu_fallback(
+                args.llama_server_model or "",
+                mmproj,
+                free_vram_mib=vram["free_mib"],
+                num_ctx=args.num_ctx,
+                kv_cache_type=args.kv_cache_type,
+                prefer_p3_prefill=has_libargus and not is_next_gen_arch,
+            )
+        )
+
     mmproj_vram_mib = 0.0
-    if mmproj and os.path.isfile(mmproj):
+    if mmproj and not no_mmproj_offload and os.path.isfile(mmproj):
         try:
             mmproj_vram_mib = (os.path.getsize(mmproj) / 1048576.0) + 96.0
         except OSError:
@@ -373,7 +398,6 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
 
     n_cpu_moe = getattr(args, "n_cpu_moe", None)
     tensor_overrides: List[str] = list(getattr(args, "tensor_overrides", None) or [])
-    vram = get_vram_metrics()
     extra_vram = mmproj_vram_mib + kq_b_vram_mib
     if n_cpu_moe is None and not tensor_overrides and vram["available"] and args.llama_server_model:
         n_cpu_moe, tensor_overrides = plan_moe_placement(
@@ -413,6 +437,11 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     sleep_idle_raw = getattr(args, "sleep_idle_seconds", 0) or 0
     sleep_idle_seconds = int(sleep_idle_raw) if (is_local_cuda_bin and int(sleep_idle_raw) > 0) else None
     enable_metrics = bool(getattr(args, "metrics", True)) and is_local_cuda_bin
+    lora_paths = list(getattr(args, "lora_paths", None) or [])
+    embeddings = bool(getattr(args, "embeddings", False))
+    pooling = str(getattr(args, "pooling", "last") or "last") if embeddings else None
+    no_warmup = bool(getattr(args, "no_warmup", False)) and is_local_cuda_bin
+    batch_size = getattr(args, "batch_size", None)
 
     cmd = llama_server_command(
         model_path=args.llama_server_model,
@@ -429,9 +458,15 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         n_cpu_moe=n_cpu_moe,
         threads=threads,
         threads_batch=threads_batch,
+        batch_size=batch_size,
         webui=webui,
         cache_ram=effective_cache_ram,
         mmproj=mmproj,
+        no_mmproj_offload=no_mmproj_offload,
+        lora_paths=lora_paths or None,
+        embeddings=embeddings,
+        pooling=pooling,
+        no_warmup=no_warmup,
         tensor_overrides=tensor_overrides or None,
         ubatch_size=ubatch_size,
         no_op_offload=no_op_offload,
@@ -753,93 +788,21 @@ def cmd_web(args) -> int:
 
 
 def cmd_chat(args) -> int:
-    """Zero-load interactive streaming terminal chat against the running ARGUS backend."""
+    """Interactive streaming terminal chat with optional single-pass VoC dynamic-K routing."""
+    from argus_cache.chat_cli import run_terminal_chat
+
     base_url = _ensure_backend_for_interactive(args)
-    endpoint = f"{base_url}/chat/completions"
-    thinking = bool(getattr(args, "think", False))
-    messages = []
-    if getattr(args, "system", None):
-        messages.append({"role": "system", "content": args.system})
-
-    def _stream_turn(user_text: str) -> None:
-        messages.append({"role": "user", "content": user_text})
-        payload = {
-            "messages": messages,
-            "stream": True,
-            "temperature": getattr(args, "temp", 0.6),
-            "n_predict": -1,
-            "reasoning_budget_tokens": -1 if thinking else 0,
-            "chat_template_kwargs": {"enable_thinking": thinking},
-        }
-        full_reply = []
-        t0 = time.perf_counter()
-        tok_count = 0
-        printed_timings = False
-        with httpx.Client(timeout=httpx.Timeout(connect=15.0, read=None, write=60.0, pool=15.0)) as client:
-            with client.stream("POST", endpoint, json=payload) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines():
-                    if not line or not line.startswith("data: "):
-                        continue
-                    raw = line[6:].strip()
-                    if raw == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
-                    r_piece = delta.get("reasoning_content") or ""
-                    c_piece = delta.get("content") or ""
-                    if r_piece:
-                        sys.stdout.write(f"\033[2m{r_piece}\033[0m")
-                        sys.stdout.flush()
-                        tok_count += 1
-                    if c_piece:
-                        sys.stdout.write(c_piece)
-                        sys.stdout.flush()
-                        full_reply.append(c_piece)
-                        tok_count += 1
-                    timings = chunk.get("timings")
-                    if timings and timings.get("predicted_per_second"):
-                        tps = timings["predicted_per_second"]
-                        pps = timings.get("prompt_per_second", 0.0)
-                        sys.stdout.write(f"\n\033[36m[⚡ {tps:.1f} tok/s decode | {pps:.1f} tok/s prefill]\033[0m")
-                        printed_timings = True
-        elapsed = max(1e-3, time.perf_counter() - t0)
-        if tok_count and not printed_timings:
-            sys.stdout.write(f"\n\033[36m[⚡ ~{tok_count / elapsed:.1f} tok/s]\033[0m")
-        print("\n")
-        messages.append({"role": "assistant", "content": "".join(full_reply)})
-
-    one_shot = " ".join(getattr(args, "prompt", []) or []).strip()
-    if one_shot:
-        _stream_turn(one_shot)
-        return 0
-
-    print(f"⚡ ARGUS Terminal Chat ({base_url}) — '/clear' sıfırlar, '/think' düşünme modunu değiştirir, '/exit' çıkar.\n")
-    while True:
-        try:
-            user_inp = input("\033[1;32msen>\033[0m ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-        if not user_inp:
-            continue
-        if user_inp in ("/exit", "/quit", "exit", "quit"):
-            return 0
-        if user_inp == "/clear":
-            messages = [m for m in messages if m["role"] == "system"]
-            print("🧹 Bağlam temizlendi.\n")
-            continue
-        if user_inp == "/think":
-            thinking = not thinking
-            print(f"🧠 Thinking modu: {'AÇIK' if thinking else 'KAPALI'}\n")
-            continue
-        try:
-            _stream_turn(user_inp)
-        except Exception as exc:
-            print(f"\n❌ İstek hatası: {exc}\n")
+    return run_terminal_chat(
+        base_url,
+        prompt=getattr(args, "prompt", None),
+        system=getattr(args, "system", None),
+        temp=getattr(args, "temp", 0.6),
+        think=bool(getattr(args, "think", False)),
+        voc=bool(getattr(args, "voc", False)),
+        voc_dir=getattr(args, "voc_dir", None),
+        moe_top_k=int(getattr(args, "moe_top_k", 0) or 0),
+        think_k=int(getattr(args, "think_k", 4) or 4),
+    )
 
 
 def main() -> None:
@@ -872,7 +835,11 @@ def main() -> None:
 
 
     chat_parser = subparsers.add_parser("chat", help="Interactive terminal chat with the loaded ARGUS model")
-    chat_parser.add_argument("--think", action="store_true", help="Enable Qwen3.6 reasoning (<think>) mode")
+    chat_parser.add_argument("--think", action="store_true", help="Enable extended thinking mode")
+    chat_parser.add_argument("--voc", action="store_true", help="Enable single-pass VoC dynamic-K routing")
+    chat_parser.add_argument("--voc-dir", type=str, default=None, help="Directory with voc_gate_q40.npz")
+    chat_parser.add_argument("--k", dest="moe_top_k", type=int, default=0, help="Fixed moe_top_k override (e.g. 2/4/8)")
+    chat_parser.add_argument("--think-k", type=int, default=4, choices=[4, 8], help="Active experts when VoC enables thinking")
     chat_parser.add_argument("--temp", type=float, default=0.6)
     chat_parser.add_argument("--system", type=str, default=None)
     chat_parser.add_argument("prompt", nargs="*", help="Optional one-shot prompt")

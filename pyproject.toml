@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argus_cache"
-version = "0.8.1"
-description = "Hardware-aware LLM inference optimization for llama.cpp: CPU/GPU resource management, less redundant computation and data movement, plus the ARGUS Studio local UI"
+version = "2.0.0"
+description = "Hardware-aware adaptive compute and memory runtime for llama.cpp: P3 prefill, S1/K1 KV tiers, elastic RAM watchdog, single-pass VoC dynamic moe_top_k, and bare chat UI"
 readme = "README.md"
 authors = [
     { name = "Muhammed Emin Çelik" }
@@ -38,11 +38,13 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-# ARGUS Studio (:8090): the local chat UI.
-studio = ["fastapi", "uvicorn", "httpx", "pydantic", "python-multipart"]
-dev = ["pytest", "matplotlib", "httpx", "fastapi", "uvicorn", "pydantic", "python-multipart", "ruff"]
+# Bare Ollama-style local chat UI (:8090) + pure-NumPy VoC dynamic-K router.
+webui = ["fastapi", "uvicorn", "httpx", "pydantic", "numpy"]
+studio = ["fastapi", "uvicorn", "httpx", "pydantic", "numpy"]
+dev = ["pytest", "httpx", "fastapi", "uvicorn", "pydantic", "numpy", "ruff"]
 
 [project.scripts]
+argus-chat = "argus_cache.webui.server:main"
 argus-studio = "argus_cache.webui.server:main"
 
 [tool.setuptools.packages.find]

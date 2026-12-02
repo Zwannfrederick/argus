@@ -197,6 +197,9 @@ void warm_layer_active_pages(int slot_idx) {
         for (size_t off = 0; off < nbytes; off += page_sz) {
             sink ^= p[off];
         }
+        if (moe_was_random_advised) {
+            argus_moe_advise_range(t->data, nbytes, false, false, true, false, false);
+        }
     }
     (void) sink;
 #else
@@ -554,6 +557,8 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
                 std::fprintf(stderr, "ARGUS MoE: MADV_RANDOM applied to %zu host expert tensors (%.1f MiB)\n",
                              count, total_bytes / 1048576.0);
             }
+            rebalance_ram_locked(true);
+            start_watchdog = cfg.dynamic_ram && moe_is_file_mapped;
         }
     }
     if (start_watchdog) { ram_watchdog.start(); }

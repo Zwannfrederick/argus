@@ -60,6 +60,9 @@ bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, gg
 // Host cells were rewritten outside appends: copy host rows [0, G) of `host` to its mirror.
 void argus_kv_mirror_refresh(const ggml_tensor * host);
 
+// Host KV cache was cleared to zero: reset active cell watermark and clear mirror rows.
+void argus_kv_mirror_clear(const ggml_tensor * host);
+
 // Decode attention over host views k/v whose storage has mirrors; nullptr otherwise (and
 // for prefill batches). Its GPU nodes are assigned to the CUDA backend and its K1 nodes to
 // `cpu` (GGML would otherwise spread the CPU from K1 to its GPU neighbours).

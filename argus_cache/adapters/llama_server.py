@@ -26,18 +26,8 @@ LLAMA_KV_CACHE_TYPES = (
 #: Fallback when the in-tree ARGUS build is absent: a stock llama-server on PATH.
 DEFAULT_LLAMA_SERVER = shutil.which("llama-server") or "llama-server"
 
-#: In-tree ARGUS-instrumented llama-server binary (P3 GPU prefill, Hetero_Overlap, S1/S2, WebUI).
+#: Single unified in-tree ARGUS CUDA binary (llama.cpp-next + libargus + dynamic moe_top_k).
 ARGUS_LLAMA_SERVER = str(
-    Path(__file__).resolve().parent.parent.parent
-    / "scratch"
-    / "llama.cpp-v050"
-    / "build-cuda"
-    / "bin"
-    / "llama-server"
-)
-
-#: In-tree upstream llama.cpp >= b12611 CUDA binary for next-gen architectures (e.g. inkling2_loop).
-ARGUS_NEXT_LLAMA_SERVER = str(
     Path(__file__).resolve().parent.parent.parent
     / "scratch"
     / "llama.cpp-next"
@@ -45,6 +35,7 @@ ARGUS_NEXT_LLAMA_SERVER = str(
     / "bin"
     / "llama-server"
 )
+ARGUS_NEXT_LLAMA_SERVER = ARGUS_LLAMA_SERVER
 
 NEXT_GEN_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
 
@@ -128,15 +119,9 @@ def binary_has_libargus(binary_path: Optional[str]) -> bool:
 
 
 def resolve_llama_server_binary(explicit: Optional[str] = None) -> str:
-    """Prefer the unified ARGUS-next CUDA build when it includes libargus, else v050, else PATH."""
+    """Prefer the unified ARGUS CUDA build when executable, else stock ``llama-server`` on PATH."""
     if explicit:
         return explicit
-    if (
-        os.path.isfile(ARGUS_NEXT_LLAMA_SERVER)
-        and os.access(ARGUS_NEXT_LLAMA_SERVER, os.X_OK)
-        and binary_has_libargus(ARGUS_NEXT_LLAMA_SERVER)
-    ):
-        return ARGUS_NEXT_LLAMA_SERVER
     if os.path.isfile(ARGUS_LLAMA_SERVER) and os.access(ARGUS_LLAMA_SERVER, os.X_OK):
         return ARGUS_LLAMA_SERVER
     return DEFAULT_LLAMA_SERVER
@@ -497,6 +482,116 @@ def estimate_kv_offload_needed(
     return needed_mib > free_vram_mib
 
 
+def plan_mmproj_cpu_fallback(
+    model_path: str,
+    mmproj_path: Optional[str],
+    *,
+    free_vram_mib: float,
+    num_ctx: int = 32768,
+    kv_cache_type: str = "q4_0",
+    vram_reserve_mib: float = 320.0,
+    prefer_p3_prefill: bool = True,
+) -> bool:
+    """Return True when ``mmproj`` should stay in host RAM (``--no-mmproj-offload``) to avoid GPU OOM.
+
+    Measured on RTX 3050 Ti (4 GB): offloading ``mmproj-gemma-4-26B-BF16.gguf`` (1.2 GiB) onto
+    GPU triggers a 3,678 + 545 MiB compute-buffer OOM, whereas ``--no-mmproj-offload`` keeps
+    total VRAM at 2,724-2,820 MiB with >1.25 GiB headroom and full visual comprehension.
+    """
+    if not mmproj_path or not os.path.isfile(mmproj_path) or free_vram_mib <= 0:
+        return False
+    try:
+        mmproj_mib = (os.path.getsize(mmproj_path) / 1048576.0) + 128.0
+    except OSError:
+        return False
+    layout = inspect_gguf_layout(model_path) if model_path and os.path.isfile(model_path) else {}
+    if not layout:
+        return mmproj_mib > (free_vram_mib * 0.25)
+    needed_with_mmproj = _base_vram_usage_mib(
+        layout,
+        num_ctx=num_ctx,
+        kv_cache_type=kv_cache_type,
+        vram_reserve_mib=vram_reserve_mib,
+        prefer_p3_prefill=prefer_p3_prefill,
+        extra_vram_mib=mmproj_mib,
+    )
+    return needed_with_mmproj > free_vram_mib
+
+
+def match_mmproj_for_model(model_path: str | Path) -> Optional[str]:
+    """Find a sibling mmproj GGUF matching a vision-capable model, preferring Q8_0 > F16 > BF16."""
+    mp = Path(model_path)
+    parent = mp.parent
+    if not parent.is_dir():
+        return None
+    low = mp.name.lower()
+    candidates = sorted(p for p in parent.glob("mmproj*.gguf") if p.is_file())
+    for sub in sorted(parent.glob("mmproj*")):
+        if sub.is_dir():
+            candidates.extend(sorted(p for p in sub.glob("*.gguf") if p.is_file()))
+    if not candidates:
+        return None
+
+    matched: List[Path] = []
+    for key in ("gemma-4-26b", "gemma-4-e4b", "inkling-2-mini", "inkling2", "qwen3.6", "ui-mate-9b"):
+        if key in low:
+            tok = "inkling" if "inkling" in key else ("qwen36" if "qwen3.6" in key else key)
+            matched = [p for p in candidates if tok in p.name.lower() or tok in p.parent.name.lower()]
+            if matched:
+                break
+    if not matched:
+        return None
+
+    def _rank(p: Path) -> Tuple[int, int]:
+        n = p.name.lower()
+        if "q8_0" in n:
+            return (0, p.stat().st_size)
+        if "f16" in n and "bf16" not in n:
+            return (1, p.stat().st_size)
+        if "bf16" in n:
+            return (2, p.stat().st_size)
+        return (3, p.stat().st_size)
+
+    matched.sort(key=_rank)
+    return str(matched[0])
+
+
+def discover_local_loras(extra_dirs: Optional[List[str | Path]] = None) -> List[Dict[str, Any]]:
+    """Find local GGUF LoRA adapters (e.g. ``gemma4_kat_v1.gguf``)."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    dirs: List[Path] = [Path(d).expanduser() for d in (extra_dirs or []) if d]
+    dirs.extend([
+        repo_root / "scratch" / "models" / "gemma4-kat-v1",
+        repo_root / "scratch" / "models" / "loras",
+        repo_root / "scratch" / "models",
+        Path.home() / ".argus_runtime" / "loras",
+        repo_root.parent / "yeniaidenemesi" / "crte" / "release" / "gemma-4-26b-a4b-qat-kat-v1",
+    ])
+    seen: set[Path] = set()
+    found: List[Dict[str, Any]] = []
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("*.gguf")):
+            low = p.name.lower()
+            if "kat" not in low and "lora" not in low:
+                continue
+            try:
+                rp = p.resolve()
+                sz = p.stat().st_size
+            except OSError:
+                continue
+            if rp in seen or sz < 1024 * 1024 or sz > 512 * 1024 * 1024:
+                continue
+            seen.add(rp)
+            found.append({
+                "name": p.stem,
+                "path": str(rp),
+                "size_mib": round(sz / 1048576.0, 1),
+            })
+    return found
+
+
 def llama_server_command(
     *,
     model_path: str,
@@ -517,6 +612,12 @@ def llama_server_command(
     webui: bool = False,
     cache_ram: Optional[int] = None,
     mmproj: Optional[str] = None,
+    no_mmproj_offload: bool = False,
+    lora_paths: Optional[List[str]] = None,
+    embeddings: bool = False,
+    pooling: Optional[str] = None,
+    no_warmup: bool = False,
+    batch_size: Optional[int] = None,
     tensor_overrides: Optional[List[str]] = None,
     ubatch_size: Optional[int] = None,
     no_op_offload: bool = False,
@@ -525,44 +626,17 @@ def llama_server_command(
     sleep_idle_seconds: Optional[int] = None,
     metrics: bool = False,
 ) -> List[str]:
-    """Argument vector for a llama-server tuned for a small-VRAM machine.
+    """Build argument vector for an ARGUS-tuned ``llama-server`` on consumer GPU/RAM hardware.
 
-    Ollama cannot serve this configuration: it does not expose ``--cpu-moe``,
-    which on a mixture-of-experts model is the difference between 12.09 and
-    19.14 tok/s (measured, RTX 3050 Ti 4 GB, qwen3.6-35b-a3b at 32k). Running
-    llama-server directly is the only way to reach it.
-
-    The three settings that matter, and why:
-
-    * ``--cpu-moe`` pins the experts to host memory. Only 8 of 256 are active
-      per token, so they are poor tenants of scarce VRAM; the attention weights
-      and KV cache are what benefit from being resident.
-    * ``-ctk``/``-ctv`` quantize the KV cache. Whether that cache fits in VRAM
-      is the only thing that moves throughput -- about 18 tok/s while it does,
-      8.8 tok/s once it spills -- and q4_0 raised the ceiling from 96k to 160k
-      at no measured cost in speed.
-    * ``-fa`` is a precondition: llama.cpp needs flash attention for a
-      quantized KV cache, and silently ignores the request without it.
-    * Speculative decoding (MTP + N-Gram) dramatically boosts token generation
-      rate on CPU-MoE setups by verifying multiple tokens per RAM read.
-
-    The default is ``q4_0`` because that is the rung the numbers above were
-    measured on. ``iq4_nl`` is the same width with a non-linear codebook and
-    should dominate it, but it has not been measured here -- defaulting to it
-    would mean shipping an unmeasured setting justified by another setting's
-    data.
-
-    On quality: a multi-key retrieval probe -- four codes recalled from 31k
-    tokens against eight confusable distractors, each answer required to bind
-    the right code to the right project name -- scored 4/4 at f16, q8_0 and
-    q4_0 alike, with byte-identical answers
-    (``docs/measurements/kv-quantization-retrieval-2026-08-16.json``).
-
-    Read that narrowly. It rules out retrieval damage at this width and
-    length, which was the specific worry. It does not measure reasoning, code
-    generation, or long-range coherence, it ran at 31k rather than at the
-    131072 window shipped, and three identical answers suggest the probe still
-    sits inside the model's comfortable range rather than at its margin.
+    Key levers:
+    * ``--cpu-moe`` / ``-ncmoe`` pins sparse MoE experts in host RAM so attention weights and KV
+      stay on GPU.
+    * ``-ctk``/``-ctv`` ``q4_0`` with ``-fa on`` keeps long context inside 4 GB VRAM; ``-nkvo``
+      engages ``libargus`` S1/K1 tiered KV when full KV exceeds VRAM.
+    * ``--lora`` + ``--embeddings --pooling last`` + runtime ``moe_top_k`` power adaptive
+      compute (e.g. Gemma 4 26B QAT + KAT-LoRA + VoC) instead of MTP speculation, which slows
+      128-expert DDR4 MoE by 10-19% due to multi-token expert read amplification.
+    * ``--no-mmproj-offload`` keeps large vision projectors in host RAM so 4 GB GPUs do not OOM.
     """
     if kv_cache_type not in LLAMA_KV_CACHE_TYPES:
         raise ValueError(
@@ -576,8 +650,6 @@ def llama_server_command(
         "--port", str(port),
         "--host", host,
     ]
-    # Tool calling needs the jinja chat template whether or not the bundled
-    # web page is served; the two used to share one flag.
     cmd.append("--jinja")
     if not webui:
         cmd.append("--no-webui")
@@ -601,6 +673,10 @@ def llama_server_command(
         cmd.extend(["-t", str(threads)])
     if threads_batch is not None and threads_batch > 0:
         cmd.extend(["-tb", str(threads_batch)])
+    if batch_size is not None and batch_size > 0:
+        cmd.extend(["-b", str(batch_size)])
+    if ubatch_size is not None and ubatch_size > 0:
+        cmd.extend(["-ub", str(ubatch_size)])
     if effective_spec:
         cmd.extend(["--spec-type", effective_spec])
         if spec_draft_n_max > 0:
@@ -618,10 +694,19 @@ def llama_server_command(
         cmd.extend(["--load-mode", load_mode])
     if cache_ram is not None:
         cmd.extend(["--cache-ram", str(cache_ram)])
+    for lora in lora_paths or ():
+        if lora:
+            cmd.extend(["--lora", str(lora)])
     if mmproj:
         cmd.extend(["--mmproj", mmproj])
-    if ubatch_size is not None and ubatch_size > 0:
-        cmd.extend(["-ub", str(ubatch_size)])
+        if no_mmproj_offload:
+            cmd.append("--no-mmproj-offload")
+    if embeddings:
+        cmd.append("--embeddings")
+        if pooling:
+            cmd.extend(["--pooling", pooling])
+    if no_warmup:
+        cmd.append("--no-warmup")
     if no_op_offload:
         cmd.append("--no-op-offload")
     if not kv_offload:

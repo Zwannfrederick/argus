@@ -20,7 +20,7 @@ from scripts.argus_service import (  # noqa: E402
 )
 
 DEFAULT_FALLBACK_MODEL = str(
-    PROJECT_ROOT / "scratch" / "models" / "Qwen3.6-35B-A3B-uncensored-heretic.i1-Q4_K_S.gguf"
+    PROJECT_ROOT / "scratch" / "models" / "gemma-4-26B_q4_0-it.gguf"
 )
 
 

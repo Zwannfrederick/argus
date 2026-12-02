@@ -26,11 +26,6 @@ struct ArgusHardwareProfile {
     bool   cpu_avx2          = false;
     bool   cpu_avx512        = false;
     bool   cpu_fma           = false;
-    double cpu_mem_bw_gbps   = 34.0;   // Measured DDR4/DDR5 host read bandwidth
-    double pcie_h2d_gbps     = 3.05;   // Pinned async H2D DMA bandwidth
-    double pcie_d2h_gbps     = 3.20;   // Pinned async D2H DMA bandwidth
-    double sync_overhead_us  = 5.50;   // Per-cudaStreamSynchronize round-trip cost
-    double async_copy_us     = 1.80;   // Stream-ordered async copy enqueue cost
 
     size_t ram_total_bytes   = 0;
     size_t ram_avail_bytes   = 0;
@@ -45,17 +40,6 @@ struct ArgusHardwareProfile {
 
     ArgusPressureLevel ram_pressure  = ARGUS_PRESSURE_NORMAL;
     ArgusPressureLevel vram_pressure = ARGUS_PRESSURE_NORMAL;
-};
-
-struct ArgusOpPlacementCost {
-    double gpu_compute_us  = 0.0;
-    double cpu_compute_us  = 0.0;
-    double pcie_xfer_us    = 0.0;
-    double sync_us         = 0.0;
-    double total_gpu_us    = 0.0;
-    double total_cpu_us    = 0.0;
-    bool   prefer_gpu      = true;
-    bool   overlap_with_cpu = false;
 };
 
 inline ArgusHardwareProfile argus_probe_hardware(size_t free_vram = 0, size_t total_vram = 0) {
@@ -111,38 +95,6 @@ inline ArgusHardwareProfile argus_probe_hardware(size_t free_vram = 0, size_t to
         }
     }
     return prof;
-}
-
-// Unified cost model evaluating whether a routed MoE FFN execution for `n_tokens` is faster on
-// CPU (reading active expert slices in-place from DDR4/DDR5 with MADV_RANDOM) or on GPU (streaming
-// weights across PCIe + MMQ kernel execution).
-inline ArgusOpPlacementCost argus_evaluate_moe_cost(
-        const ArgusHardwareProfile & prof,
-        int64_t n_tokens,
-        size_t layer_expert_bytes,
-        int n_experts,
-        int n_expert_used,
-        double shared_expert_gpu_us = 46.2) {
-    ArgusOpPlacementCost c{};
-    const double p_miss = 1.0 - double(n_expert_used) / std::max(1, n_experts);
-    const double active_frac = 1.0 - std::pow(p_miss, double(std::max<int64_t>(1, n_tokens)));
-    const double active_bytes = double(layer_expert_bytes) * active_frac;
-
-    // CPU execution reads only active expert slices from host RAM + small activation D2H/H2D (16 KiB/tok)
-    const double d2h_h2d_bytes = double(std::max<int64_t>(1, n_tokens)) * 16384.0;
-    c.cpu_compute_us = (active_bytes / (prof.cpu_mem_bw_gbps * 1e3)) + double(std::max<int64_t>(1, n_tokens)) * 180.0;
-    c.pcie_xfer_us   = (d2h_h2d_bytes / (prof.pcie_d2h_gbps * 1e3)) + 2.0 * prof.async_copy_us;
-    c.sync_us        = prof.sync_overhead_us; // Single batched stream sync per layer
-    c.total_cpu_us   = c.cpu_compute_us + c.pcie_xfer_us + c.sync_us;
-
-    // GPU execution streams active experts over PCIe (unless P3 layer-major prefill amortizes across ubatches)
-    const double gpu_pcie_us = active_bytes / (prof.pcie_h2d_gbps * 1e3);
-    c.gpu_compute_us = double(std::max<int64_t>(1, n_tokens)) * 12.0;
-    c.total_gpu_us   = gpu_pcie_us + c.gpu_compute_us + prof.sync_overhead_us;
-
-    c.prefer_gpu       = (n_tokens >= 32) || (c.total_gpu_us < c.total_cpu_us);
-    c.overlap_with_cpu = !c.prefer_gpu && (shared_expert_gpu_us > 0.0) && (c.cpu_compute_us > shared_expert_gpu_us);
-    return c;
 }
 
 // Select optimal micro-batch size (`n_ubatch`) before compute buffer reservation so that

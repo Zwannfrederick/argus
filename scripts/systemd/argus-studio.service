@@ -1,7 +1,7 @@
 [Unit]
-Description=ARGUS Studio WebUI & Hermes Background Desktop Agent (:8090)
+Description=ARGUS Bare Chat WebUI & VoC Proxy (:8090)
 After=network.target argus-llm.service
-Wants=argus-llm.service ydotoold.service
+Wants=argus-llm.service
 Conflicts=neo-gateway.service
 
 [Service]

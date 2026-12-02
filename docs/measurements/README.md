@@ -9,9 +9,7 @@ to a file in this directory. If it is not, it is not a measurement.
 ## Regenerating
 
 ```bash
-python scripts/record_baseline.py --output docs/measurements/baseline-<date>.json
-python benchmarks/bench_native_runtime.py --json docs/measurements/native-<date>.json
-python benchmarks/bench_jl_fidelity.py --json docs/measurements/jl-<date>.json
+.venv/bin/python benchmarks/bench_argus.py --out docs/measurements/v200-<date>/gemma4_kat_v200_ab.json
 ```
 
 ## Claim classes

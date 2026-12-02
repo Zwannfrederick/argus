@@ -1,4 +1,4 @@
-"""ARGUS Studio WebUI: document-to-Markdown, permissioned tools, free web search, and study/draft canvas."""
+"""Minimal Ollama-style bare chat WebUI for ARGUS."""
 
-DEFAULT_STUDIO_PORT = 8090
-
+DEFAULT_WEBUI_PORT = 8090
+DEFAULT_STUDIO_PORT = DEFAULT_WEBUI_PORT

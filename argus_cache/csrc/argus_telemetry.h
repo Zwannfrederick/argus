@@ -23,6 +23,8 @@ struct ArgusTelemetrySnapshot {
     uint64_t ram_total_bytes = 0;
     uint64_t ram_reclaimed_bytes = 0;
     bool ram_loop_prioritized = false;
+    uint32_t active_moe_top_k = 0;
+    bool active_moe_top_k_per_layer = false;
 };
 
 struct ArgusTelemetryState {
@@ -43,6 +45,8 @@ struct ArgusTelemetryState {
     std::atomic<uint64_t> ram_total_bytes{0};
     std::atomic<uint64_t> ram_reclaimed_bytes{0};
     std::atomic<bool> ram_loop_prioritized{false};
+    std::atomic<uint32_t> active_moe_top_k{0};
+    std::atomic<bool> active_moe_top_k_per_layer{false};
 };
 
 inline ArgusTelemetryState & argus_telemetry_state() {
@@ -70,5 +74,7 @@ inline ArgusTelemetrySnapshot argus_get_telemetry_snapshot() {
     out.ram_total_bytes      = s.ram_total_bytes.load(std::memory_order_relaxed);
     out.ram_reclaimed_bytes  = s.ram_reclaimed_bytes.load(std::memory_order_relaxed);
     out.ram_loop_prioritized = s.ram_loop_prioritized.load(std::memory_order_relaxed);
+    out.active_moe_top_k     = s.active_moe_top_k.load(std::memory_order_relaxed);
+    out.active_moe_top_k_per_layer = s.active_moe_top_k_per_layer.load(std::memory_order_relaxed);
     return out;
 }
