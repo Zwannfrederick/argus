@@ -10,14 +10,15 @@ ARGUS, yerel seyrek MoE çıkarımını dört net optimizasyon ekseninde çözer
 
 Uyumlu adaptif-hesaplama adaptörü ve VoC kapısı: **[ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1)**.
 
-İngilizce belge: [README.md](README.md) · Mimari: [docs/architecture.md](docs/architecture.md) · v2.0 Ölçümleri: [docs/measurements/v200-2026-12-02/README.md](docs/measurements/v200-2026-12-02/README.md)
+İngilizce belge: [README.md](README.md) · Mimari: [docs/architecture.md](docs/architecture.md) · v2.0.1 Ölçümleri: [docs/measurements/v201-2026-12-02/README.md](docs/measurements/v201-2026-12-02/README.md)
 
 ---
 
-## Doğrulanmış v2.0.0 Sonuçları (RTX 3050 Ti 4 GB + 32 GiB DDR4)
+## Doğrulanmış v2.0.x Sonuçları (RTX 3050 Ti 4 GB + 32 GiB DDR4)
 
-| Yetenek | Ölçülen Kanıt (`gemma-4-26B_q4_0-it` + `gemma4_kat_v1`) | Referans |
+| Yetenek | Ölçülen Kanıt (`gemma-4-26B_q4_0-it` + `gemma4_kat_v1` / Multi-LoRA) | Referans |
 |---|---|---|
+| **v2.0.1 Decode Roofline Profilleyici & Çoklu LoRA (3 Kaset)** | `ARGUS_DECODE_PROFILE=1\|2` (`0` ring taşması, ortalama `+0.14%` ölçüm sapması): `K=8`'de CPU MoE `%72.6` (`41.08/56.60 ms`, `%92.4` `MUL_MAT_ID`, bariyer sadece `%2.1`); `K=2`'de GPU bekleyişi başa geçer (`11.33/24.45 ms`, `%46.4`); `overlap=1` teorik `3.63–3.65 ms` üst sınırın `%91–95`'ini gerçekleştirir; LoRA `+2.9 ms` GPU HW (`+1.65–1.81 ms` duvar saati, kalanı overlap'te gizli); 3 uyumluluk-doğrulanmış kaset **`2,525 MiB`** VRAM (`7.08 ms` hot-swap, çapraz LoRA `cache_n=0`, `A→B→A` ve eşzamanlı istek izolasyonu %100 birebir, 12 döngüde `+9.4 MiB` RSS / `+6 MiB` VRAM) | [v2.0.1 Ölçümleri](docs/measurements/v201-2026-12-02/README.md) |
 | **Gemma 4 `ARGUS_HETERO_OVERLAP` (kayıpsız)** | **`K=8`: `16.95 → 19.43 tok/s` (`+14.6%`)**, **`K=4`: `26.23 → 29.05` (`+10.8%`)**, **`K=2`: `34.82 → 38.78` (`+11.4%`)** — tüm `K`'larda birebir greedy eşitliği (`true`) | [v2.0.0 Ölçümleri](docs/measurements/v200-2026-12-02/README.md) |
 | **Tek-Geçişli `preserve_kv` VoC + `P3`** | 666 tokenlik istemde **`664/666` (`%99.7`) KV yeniden kullanımı**, toplam süre **`10.83s → 5.42s` (`2.00×`)**, `K` yükseltmede `cache_n=0` (sıfır KV sızıntısı); `P3` `--embeddings` altında birebir (`cos=1.000000`) | [v2.0.0 Ölçümleri](docs/measurements/v200-2026-12-02/README.md) |
 | **Katman Profili (`4/8/4` Kum Saati) & Bellek** | **`23.20 tok/s` (`K=8`'e göre `+19.4%`)**, 4/4 matematik (`23.44 tok/s`); `ARGUS_AUTO=1` **`2,445 / 4,096 MiB` VRAM**, `30/30` katman RAM'de sabit + `923 MiB` geri kazanım | [v2.0.0 Ölçümleri](docs/measurements/v200-2026-12-02/README.md) |
