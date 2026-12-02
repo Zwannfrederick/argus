@@ -272,8 +272,13 @@ def test_looped_moe_inkling2_pins_hot_loop_core_layers_to_gpu(tmp_path):
     """On looped MoE (Inkling 2 Mini), spare VRAM must pin 3x loop-core layers, not 1x coda layers."""
     gguf = tmp_path / "inkling2-mini-fake.gguf"
     # 12 physical layers: prelude 0..2, loop core 3..8 (3x), coda 9..11; 5:1 SWA pattern (2 full physical).
+    # Real Inkling-2-Mini has distinct output.weight (untied embeddings).
     swa_pattern = [True, True, True, True, True, False, True, True, True, True, True, False]
-    tensors = [("token_embd.weight", 0), ("blk.0.attn_q.weight", 200 * 1048576)]
+    tensors = [
+        ("token_embd.weight", 0),
+        ("blk.0.attn_q.weight", 200 * 1048576),
+        ("output.weight", 400 * 1048576),
+    ]
     off = 600 * 1048576
     for il in range(12):
         tensors.append((f"blk.{il}.ffn_gate_exps.weight", off))
@@ -299,6 +304,7 @@ def test_looped_moe_inkling2_pins_hot_loop_core_layers_to_gpu(tmp_path):
     )
     layout = inspect_gguf_layout(str(gguf))
     assert layout["architecture"] == "inkling2_loop"
+    assert layout["has_output_weight"] is True
     assert layout["loop_count"] == 3
     assert layout["loop_start"] == 3 and layout["loop_end"] == 9
     assert layout["layer_exec_weights"] == [1, 1, 1, 3, 3, 3, 3, 3, 3, 1, 1, 1]
@@ -307,7 +313,7 @@ def test_looped_moe_inkling2_pins_hot_loop_core_layers_to_gpu(tmp_path):
     # 20 SWA passes across prelude(3) + core(5*3=15) + coda(2)
     assert layout["swa_kv_elems_fixed"] == 20 * 1024 * 8 * 256
 
-    # Give enough VRAM for base (~1950 MiB) + 2 MoE layers (~1000 MiB) => should pin loop layers 3 & 4 on GPU!
+    # Give enough VRAM for base (~1912 MiB) + 240 MiB GPU-MoE compute overhead + 2 MoE layers (1000 MiB) => pins loop layers 3 & 4!
     n_cpu, overrides = plan_moe_placement(str(gguf), free_vram_mib=3200.0, num_ctx=32768)
     assert n_cpu == 0
     assert len(overrides) == 1
@@ -323,3 +329,91 @@ def test_looped_moe_inkling2_pins_hot_loop_core_layers_to_gpu(tmp_path):
     assert "--cpu-moe" not in cmd
     assert "-ncmoe" not in cmd
     assert cmd[cmd.index("-ot") + 1] == ov
+
+
+def test_p1_adaptive_vram_planner_profiles_and_tied_embeddings(tmp_path):
+    """P1 fixes tied-embedding accounting, -nkvo shared arena, +240 MiB GPU-MoE jump, and Q4_0 CPU_REPACK."""
+    import struct
+    from argus_cache.adapters.llama_server import plan_vram_budget
+
+    # Synthetic Gemma-4-like tied-embedding Q4_0 MoE model:
+    # token_embd 577 MiB + dense 927 MiB = 1504 MiB (NO output.weight), 30 layers x 408 MiB Q4_0 (type=2).
+    gguf = tmp_path / "gemma4-q4_0-fake.gguf"
+    swa_pattern = [True, True, True, True, True, False] * 5
+    kv_heads = [8, 8, 8, 8, 8, 2] * 5
+    kv_entries = [
+        ("general.architecture", 8, "gemma4"),
+        ("gemma4.block_count", 4, 30),
+        ("gemma4.attention.head_count_kv", 9, (4, kv_heads)),
+        ("gemma4.attention.sliding_window_pattern", 9, (7, swa_pattern)),
+        ("gemma4.attention.sliding_window", 4, 1024),
+        ("gemma4.attention.key_length", 4, 512),
+        ("gemma4.attention.value_length", 4, 512),
+        ("gemma4.attention.key_length_swa", 4, 256),
+        ("gemma4.attention.value_length_swa", 4, 256),
+    ]
+    tensors = [
+        ("token_embd.weight", 0, 2),
+        ("blk.0.attn_q.weight", 577 * 1048576, 2),
+    ]
+    off = 1504 * 1048576
+    for il in range(30):
+        tensors.append((f"blk.{il}.ffn_gate_exps.weight", off, 2))
+        off += 408 * 1048576
+
+    def s(text: str) -> bytes:
+        b = text.encode("utf-8")
+        return struct.pack("<Q", len(b)) + b
+
+    buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(kv_entries)))
+    for key, vtype, val in kv_entries:
+        buf += s(key) + struct.pack("<I", vtype)
+        if vtype == 8:
+            buf += s(val)
+        elif vtype == 4:
+            buf += struct.pack("<I", val)
+        elif vtype == 9:
+            elem_type, items = val
+            buf += struct.pack("<IQ", elem_type, len(items))
+            fmt = {4: "<I", 7: "<?"}[elem_type]
+            for it in items:
+                buf += struct.pack(fmt, it)
+    for name, toff, ttype in tensors:
+        buf += s(name) + struct.pack("<IQIQ", 1, 1024, ttype, toff)
+    with open(gguf, "wb") as f:
+        f.write(buf)
+        f.truncate(off + 1048576)
+
+    layout = inspect_gguf_layout(str(gguf))
+    assert layout["has_output_weight"] is False
+    assert layout["moe_q4_0"] is True
+    # Tied embeddings must NOT subtract token_embd from gpu_non_moe_mib!
+    assert abs(layout["gpu_non_moe_mib"] - layout["non_moe_mib"]) < 1.0
+
+    # RTX 3050 Ti (3754 MiB free VRAM, 25 GiB free RAM, 95 MiB LoRAs):
+    bal = plan_vram_budget(str(gguf), free_vram_mib=3754.0, free_ram_mib=25000.0, num_ctx=32768, profile="balanced", extra_vram_mib=95.0)
+    assert bal.kv_offload is False
+    assert bal.p3_buffers == 2
+    assert bal.n_cpu_moe == 30 and bal.gpu_moe_layers == 0
+    assert bal.load_mode == "none" and bal.no_host is True
+    assert bal.remaining_prefill_vram_mib >= 512.0
+
+    dec = plan_vram_budget(str(gguf), free_vram_mib=3754.0, free_ram_mib=25000.0, num_ctx=32768, profile="decode", extra_vram_mib=95.0)
+    assert dec.kv_offload is False
+    assert dec.gpu_moe_layers == 1 and dec.n_cpu_moe == 29
+    assert dec.p3_buffers == 1  # cannot fit slot1 on top of +648 MiB GPU MoE + 512 MiB reserve
+    assert dec.load_mode == "none" and dec.no_host is True
+
+    coex = plan_vram_budget(str(gguf), free_vram_mib=3754.0, free_ram_mib=25000.0, num_ctx=32768, profile="coexist", extra_vram_mib=95.0)
+    assert coex.gpu_moe_layers == 0 and coex.p3_buffers == 1
+    assert coex.load_mode == "mmap" and coex.no_host is False
+    assert coex.vram_reserve_mib == 1024.0
+
+    # Low RAM (< moe_total + 6 GiB) must safely keep mmap instead of CPU_REPACK!
+    low_ram = plan_vram_budget(str(gguf), free_vram_mib=3754.0, free_ram_mib=14000.0, num_ctx=32768, profile="balanced", extra_vram_mib=95.0)
+    assert low_ram.load_mode == "mmap" and low_ram.no_host is False
+
+    cmd = llama_server_command(model_path=str(gguf), port=8080, load_mode="none", no_host=True, kv_offload=False)
+    assert "--load-mode" in cmd and cmd[cmd.index("--load-mode") + 1] == "none"
+    assert "--no-host" in cmd
+    assert "-nkvo" in cmd

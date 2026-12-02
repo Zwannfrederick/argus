@@ -3,6 +3,7 @@
 // Usage: test_ggml_decode_attention
 #include "ggml_decode_attention.h"
 #include "argus_config.h"
+#include "ggml_cuda_external.h"
 
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -255,7 +256,104 @@ void test_config() {
         unsetenv(gone);
         require(refused, std::string(gone) + " was accepted although the feature is gone");
     }
+    // P3 double-buffer configuration parsing: auto -> 0, 1 -> 1, 2 -> 2, invalid rejected.
+    unsetenv("ARGUS_P3_BUFFERS");
     argus_reset_config();
+    require(argus_get_config().p3_buffers == 0, "default ARGUS_P3_BUFFERS must be 0 (auto)");
+    setenv("ARGUS_P3_BUFFERS", "1", 1);
+    argus_reset_config();
+    require(argus_get_config().p3_buffers == 1, "ARGUS_P3_BUFFERS=1 failed");
+    setenv("ARGUS_P3_BUFFERS", "2", 1);
+    argus_reset_config();
+    require(argus_get_config().p3_buffers == 2, "ARGUS_P3_BUFFERS=2 failed");
+    setenv("ARGUS_P3_BUFFERS", "auto", 1);
+    argus_reset_config();
+    require(argus_get_config().p3_buffers == 0, "ARGUS_P3_BUFFERS=auto failed");
+    for (const char * bad : {"0", "3", "yes"}) {
+        setenv("ARGUS_P3_BUFFERS", bad, 1);
+        argus_reset_config();
+        bool refused = false;
+        try { (void) argus_get_config(); } catch (const std::runtime_error &) { refused = true; }
+        require(refused, std::string("ARGUS_P3_BUFFERS=") + bad + " was accepted");
+    }
+    unsetenv("ARGUS_P3_BUFFERS");
+    argus_reset_config();
+}
+
+void test_unrepack_q4_0x8() {
+    // Verify bit-exact roundtrip against both a reference Q4_0_8x8 packer and
+    // libggml-cpu's real CPU_REPACK buffer (when AVX2/SVE is available).
+    constexpr int64_t ne0 = 128;      // 4 Q4_0 blocks per row
+    constexpr int64_t ne1 = 16;       // 2 strips of 8 rows per expert
+    constexpr int64_t ne2 = 3;        // 3 experts (3D MoE shape)
+    constexpr int64_t nblocks = ne0 / 32;
+    constexpr int64_t nrows = ne1 * ne2;
+    constexpr int64_t nstrips = nrows / 8;
+    constexpr size_t total_bytes = static_cast<size_t>(nrows * nblocks) * 18u;
+
+    std::mt19937 rng(0x41524755u);
+    std::vector<uint8_t> orig(total_bytes);
+    for (auto & b : orig) { b = static_cast<uint8_t>(rng() & 0xffu); }
+
+    // Reference Q4_0_8x8 layout matching ggml-cpu/repack.cpp::make_block_q4_0x8(in, 8).
+    std::vector<uint8_t> packed(total_bytes, 0);
+    constexpr uint64_t xor_mask = 0x8888888888888888ULL;
+    const size_t strip_bytes = static_cast<size_t>(nblocks) * 144u;
+    for (int64_t s = 0; s < nstrips; ++s) {
+        const uint8_t * s_in = orig.data() + static_cast<size_t>(s) * strip_bytes;
+        uint8_t * s_out = packed.data() + static_cast<size_t>(s) * strip_bytes;
+        for (int64_t x = 0; x < nblocks; ++x) {
+            uint8_t * bx = s_out + static_cast<size_t>(x) * 144u;
+            for (int i = 0; i < 8; ++i) {
+                const uint8_t * blk = s_in + (static_cast<size_t>(i) * static_cast<size_t>(nblocks) + static_cast<size_t>(x)) * 18u;
+                std::memcpy(bx + static_cast<size_t>(i) * 2u, blk, 2u);
+                uint64_t lo, hi;
+                std::memcpy(&lo, blk + 2u, 8u);
+                std::memcpy(&hi, blk + 10u, 8u);
+                lo ^= xor_mask;
+                hi ^= xor_mask;
+                std::memcpy(bx + 16u + static_cast<size_t>(i) * 8u, &lo, 8u);
+                std::memcpy(bx + 16u + static_cast<size_t>(i + 8) * 8u, &hi, 8u);
+            }
+        }
+    }
+
+    std::vector<uint8_t> roundtrip(total_bytes, 0);
+    argus_unrepack_q4_0x8_strips(roundtrip.data(), packed.data(), nblocks, nstrips);
+    require(std::memcmp(roundtrip.data(), orig.data(), total_bytes) == 0,
+            "argus_unrepack_q4_0x8_strips failed reference roundtrip");
+
+    // Also verify against ggml's live CPU_REPACK buffer implementation when active on this host.
+    ggml_backend_buffer_type_t rbuft = nullptr;
+    if (ggml_backend_reg_t reg = ggml_backend_cpu_reg()) {
+        using get_extra_fn = ggml_backend_buffer_type_t * (*)(ggml_backend_dev_t);
+        auto fn = reinterpret_cast<get_extra_fn>(ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts"));
+        if (fn && ggml_backend_reg_dev_count(reg) > 0) {
+            if (ggml_backend_buffer_type_t * bufts = fn(ggml_backend_reg_dev_get(reg, 0))) {
+                for (size_t i = 0; bufts[i] != nullptr; ++i) {
+                    if (std::strcmp(ggml_backend_buft_name(bufts[i]), "CPU_REPACK") == 0) {
+                        rbuft = bufts[i];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (rbuft) {
+        ggml_context * rctx = ggml_init({ggml_tensor_overhead() * 4, nullptr, true});
+        ggml_tensor * t = ggml_new_tensor_3d(rctx, GGML_TYPE_Q4_0, ne0, ne1, ne2);
+        ggml_backend_buffer_t rbuf = ggml_backend_alloc_ctx_tensors_from_buft(rctx, rbuft);
+        if (rbuf && ggml_cpu_repack_is_q4_0_8x8(t)) {
+            ggml_backend_tensor_set(t, orig.data(), 0, total_bytes);
+            std::vector<uint8_t> live_rt(total_bytes, 0);
+            argus_unrepack_q4_0x8_strips(live_rt.data(), t->data, nblocks, nstrips);
+            require(std::memcmp(live_rt.data(), orig.data(), total_bytes) == 0,
+                    "argus_unrepack_q4_0x8_strips disagreed with live ggml CPU_REPACK Q4_0_8x8");
+            std::printf("unrepack_q4_0x8: live CPU_REPACK roundtrip bit-exact (%zu bytes)\n", total_bytes);
+        }
+        if (rbuf) { ggml_backend_buffer_free(rbuf); }
+        ggml_free(rctx);
+    }
 }
 } // namespace
 
@@ -292,6 +390,7 @@ int main() try {
     }
     test_sinks();
     test_config();
+    test_unrepack_q4_0x8();
     // Declines: disabled, too many tokens for decode, unsupported features.
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
     auto * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 4, 32);

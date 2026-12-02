@@ -31,6 +31,7 @@ from argus_cache.adapters.llama_server import (  # noqa: E402
     DEFAULT_SERVER_LLAMA_KV_TYPE,
     LLAMA_KV_CACHE_TYPES,
     NEXT_GEN_ARCHITECTURES,
+    VRAM_PROFILES,
     binary_has_libargus,
     estimate_kv_offload_needed,
     estimate_lora_vram_mib,
@@ -39,6 +40,7 @@ from argus_cache.adapters.llama_server import (  # noqa: E402
     plan_mmproj_cpu_fallback,
     plan_moe_placement,
     plan_multi_lora_scales,
+    plan_vram_budget,
     resolve_llama_server_binary,
     sanitize_spec_type,
 )
@@ -265,6 +267,10 @@ _CONFIG_DEFAULTS = {
     "pooling": "last",
     "no_warmup": True,
     "p3_min_tokens": None,
+    "p3_buffers": "auto",
+    "vram_profile": "balanced",
+    "vram_reserve_mib": None,
+    "no_host": None,
     "mmap_policy": None,
     "slot_cache_enabled": True,
     "slot_save_path": None,
@@ -290,6 +296,12 @@ def apply_config(args, config_path: Path = None):
         raise ValueError(
             f"kv_cache_type must be one of {', '.join(LLAMA_KV_CACHE_TYPES)}; "
             f"got {kv_type!r} (from {path})"
+        )
+    vram_profile = getattr(args, "vram_profile", None) or config.get("vram_profile")
+    if vram_profile is not None and vram_profile not in VRAM_PROFILES:
+        raise ValueError(
+            f"vram_profile must be one of {', '.join(VRAM_PROFILES)}; "
+            f"got {vram_profile!r} (from {path})"
         )
 
     for key, fallback in _CONFIG_DEFAULTS.items():
@@ -342,7 +354,8 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     spec_draft_n_max = getattr(args, "spec_draft_n_max", 4)
     draft_model = getattr(args, "draft_model", None)
     flash_attn = getattr(args, "flash_attn", "on")
-    load_mode = getattr(args, "load_mode", None)
+    raw_load_mode = getattr(args, "load_mode", None)
+    load_mode = raw_load_mode
     if load_mode is None or load_mode == "auto":
         load_mode = "mmap" if is_local_cuda_bin else None
     spec_draft_p_min = getattr(args, "spec_draft_p_min", None)
@@ -422,7 +435,42 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     n_cpu_moe = getattr(args, "n_cpu_moe", None)
     tensor_overrides: List[str] = list(getattr(args, "tensor_overrides", None) or [])
     extra_vram = mmproj_vram_mib + kq_b_vram_mib + lora_vram_mib
-    if n_cpu_moe is None and not tensor_overrides and vram["available"] and args.llama_server_model:
+    vram_profile = str(getattr(args, "vram_profile", None) or "balanced")
+    raw_reserve = getattr(args, "vram_reserve_mib", None)
+    vram_reserve = float(raw_reserve) if raw_reserve is not None else None
+    raw_p3_bufs = getattr(args, "p3_buffers", "auto")
+    explicit_p3_bufs = int(raw_p3_bufs) if str(raw_p3_bufs).strip() in ("1", "2") else None
+    raw_no_host = getattr(args, "no_host", None)
+    explicit_no_host = None if raw_no_host is None else bool(raw_no_host)
+    raw_kv_offload = getattr(args, "kv_offload", "auto")
+    if raw_kv_offload in (False, "false", "off", "host", 0):
+        explicit_kv_offload: Optional[bool] = False
+    elif raw_kv_offload in (True, "true", "on", "gpu", 1):
+        explicit_kv_offload = True
+    else:
+        explicit_kv_offload = None
+
+    budget_plan = None
+    if vram["available"] and args.llama_server_model and os.path.isfile(args.llama_server_model):
+        budget_plan = plan_vram_budget(
+            args.llama_server_model,
+            free_vram_mib=vram["free_mib"],
+            num_ctx=args.num_ctx,
+            kv_cache_type=args.kv_cache_type,
+            profile=vram_profile,
+            vram_reserve_mib=vram_reserve,
+            kv_offload=explicit_kv_offload,
+            prefer_p3_prefill=has_libargus and not is_next_gen_arch,
+            extra_vram_mib=extra_vram,
+            explicit_p3_buffers=explicit_p3_bufs,
+            explicit_load_mode=raw_load_mode if is_local_cuda_bin else None,
+            explicit_no_host=explicit_no_host,
+        )
+
+    if n_cpu_moe is None and not tensor_overrides and budget_plan is not None:
+        n_cpu_moe = budget_plan.n_cpu_moe
+        tensor_overrides = list(budget_plan.tensor_overrides)
+    elif n_cpu_moe is None and not tensor_overrides and vram["available"] and args.llama_server_model:
         n_cpu_moe, tensor_overrides = plan_moe_placement(
             args.llama_server_model,
             free_vram_mib=vram["free_mib"],
@@ -432,11 +480,10 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
             extra_vram_mib=extra_vram,
         )
 
-    raw_kv_offload = getattr(args, "kv_offload", "auto")
-    if raw_kv_offload in (False, "false", "off", "host", 0):
-        kv_offload = False
-    elif raw_kv_offload in (True, "true", "on", "gpu", 1):
-        kv_offload = True
+    if explicit_kv_offload is not None:
+        kv_offload = explicit_kv_offload
+    elif budget_plan is not None and has_libargus:
+        kv_offload = budget_plan.kv_offload
     else:
         kv_offload = not (
             has_libargus
@@ -451,6 +498,16 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
                 extra_vram_mib=extra_vram,
             )
         )
+
+    effective_no_host = bool(explicit_no_host) if explicit_no_host is not None else False
+    effective_p3_bufs = explicit_p3_bufs
+    if budget_plan is not None and is_local_cuda_bin:
+        if raw_load_mode is None or raw_load_mode == "auto":
+            load_mode = budget_plan.load_mode
+        if explicit_no_host is None:
+            effective_no_host = budget_plan.no_host
+        if effective_p3_bufs is None:
+            effective_p3_bufs = budget_plan.p3_buffers
 
     raw_cache_ram = getattr(args, "cache_ram", None)
     effective_cache_ram = raw_cache_ram if raw_cache_ram is not None else (1536 if is_local_cuda_bin else None)
@@ -494,6 +551,7 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         tensor_overrides=tensor_overrides or None,
         ubatch_size=ubatch_size,
         no_op_offload=no_op_offload,
+        no_host=effective_no_host,
         kv_offload=kv_offload,
         slot_save_path=slot_save_path,
         sleep_idle_seconds=sleep_idle_seconds,
@@ -510,6 +568,8 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         env.setdefault("ARGUS_AUTO", "1")
         env.setdefault("ARGUS_KV_VRAM_MARGIN", "268435456")
         env.setdefault("ARGUS_P3_LOG", "1")
+        if effective_p3_bufs in (1, 2):
+            env.setdefault("ARGUS_P3_BUFFERS", str(effective_p3_bufs))
         p3_min = getattr(args, "p3_min_tokens", None)
         if p3_min is not None and str(p3_min).strip():
             env["ARGUS_P3_MIN_TOKENS"] = str(p3_min).strip()
@@ -525,7 +585,8 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     else:
         moe_desc = f"ncmoe={n_cpu_moe}" if n_cpu_moe is not None else "cpu-moe"
     spec_desc = f", spec={spec_type}" if spec_type else ""
-    lm_desc = f", load={load_mode}" if load_mode else ""
+    lm_desc = f", load={load_mode}{'+repack' if effective_no_host else ''}" if load_mode else ""
+    p3_desc = f", p3buf={effective_p3_bufs}" if (has_libargus and effective_p3_bufs in (1, 2)) else ""
     kv_tier_desc = " [tiered/-nkvo]" if not kv_offload else ""
     if is_next_bin:
         engine_label = "ARGUS-next CUDA+libargus" if has_libargus else "ARGUS-next CUDA"
@@ -535,7 +596,7 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         engine_label = "stock"
     summary = (
         f"{engine_label}, ctx {args.num_ctx:,}, KV {args.kv_cache_type}{kv_tier_desc}, "
-        f"{moe_desc}, t={threads}/{threads_batch}{spec_desc}{lm_desc}"
+        f"{moe_desc}, t={threads}/{threads_batch}{spec_desc}{lm_desc}{p3_desc}"
     )
     return cmd, env, load_mode, summary
 

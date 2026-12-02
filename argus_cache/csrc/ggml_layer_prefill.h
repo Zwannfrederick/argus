@@ -76,6 +76,15 @@ void argus_expert_cache_prefetch(const std::vector<ggml_tensor *> & experts);
 // Copies `experts` into the cache; graphs built afterwards use the copies. Replaces the
 // previous layer's. When `layer_idx` >= dynamic RAM window, releases clean overflow pages after copy.
 void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int layer_idx = -1);
+// Double-buffered async P3 lifecycle: begin_p3 leases slot 1 on-demand when VRAM allows and
+// returns 2 (double-buffered) or 1 (single-buffered fallback). unload() always frees slot 1.
+int  argus_expert_cache_begin_p3(ggml_backend_t compute_backend);
+void argus_expert_cache_prefetch_async(const std::vector<ggml_tensor *> & experts, int layer_idx, int slot);
+void argus_expert_cache_activate_slot(int slot, ggml_backend_t compute_backend);
+void argus_expert_cache_mark_slot_done(int slot, ggml_backend_t compute_backend);
+// Cooperatively pause/resume background DMA submission during brief compute-side H2D input copies
+// so single-copy-engine consumer GPUs do not starve ubatch input transfers behind 400+ MiB DMA.
+void argus_expert_cache_dma_pause(bool pause);
 // Graphs use the host tensors again.
 void argus_expert_cache_unload();
 

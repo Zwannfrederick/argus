@@ -32,6 +32,7 @@ struct ArgusConfig {
     bool hetero_overlap = false;     // ARGUS_HETERO_OVERLAP=1: parallel GPU shared-expert & CPU routed-expert execution (or auto_mode)
     int64_t p3_min_tokens = 256;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (64/128/256/512 or "auto")
     bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto" (residency-aware 64..256)
+    int p3_buffers = 0;              // ARGUS_P3_BUFFERS: 0=auto (2 if VRAM permits), 1=single, 2=double-buffered async DMA
     bool p3_log = false;             // ARGUS_P3_LOG=1: log every P3 sub-batch engagement to stderr for benchmarking
     int mmap_policy = 0;             // ARGUS_MMAP_POLICY: 0=default(madv_random), 1=normal, 2=sequential
     bool dynamic_ram = true;         // ARGUS_DYNAMIC_RAM=1: elastic host MoE RAM window expanding/shrinking with MemAvailable
@@ -195,6 +196,13 @@ inline ArgusConfig argus_get_config() {
             cfg.p3_adaptive = false;
             cfg.p3_min_tokens = val;
         }
+    }
+
+    if (const char * pb = std::getenv("ARGUS_P3_BUFFERS"); pb && *pb) {
+        if (str_eq(pb, "auto")) { cfg.p3_buffers = 0; }
+        else if (str_eq(pb, "1")) { cfg.p3_buffers = 1; }
+        else if (str_eq(pb, "2")) { cfg.p3_buffers = 2; }
+        else { throw std::runtime_error("ARGUS_P3_BUFFERS must be auto, 1, or 2"); }
     }
 
     if (const char * pl = std::getenv("ARGUS_P3_LOG"); pl && *pl) {

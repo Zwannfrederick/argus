@@ -216,8 +216,8 @@ def inspect_gguf_layout(model_path: str, *, include_tensor_shapes: bool = False)
                     tensor_shapes[tname] = tuple(int(d) for d in dims)
                 else:
                     f.read(8 * nd)
-                _, off = struct.unpack("<IQ", f.read(12))
-                tensors.append((off, tname))
+                ttype, off = struct.unpack("<IQ", f.read(12))
+                tensors.append((off, tname, int(ttype)))
             data_start = (f.tell() + 31) & ~31
     except (OSError, struct.error, ValueError):
         return {}
@@ -225,11 +225,13 @@ def inspect_gguf_layout(model_path: str, *, include_tensor_shapes: bool = False)
     arch = meta.get("general.architecture", "")
     block_count = int(meta.get(f"{arch}.block_count", 0))
     tensors.sort()
-    has_mtp = any(".nextn." in name for _, name in tensors)
+    has_mtp = any(".nextn." in name for _, name, _ in tensors)
+    has_output_weight = any(name == "output.weight" for _, name, _ in tensors)
     non_moe_bytes = 0
     embd_bytes = 0
     moe_by_layer: Dict[int, int] = {}
-    for idx, (off, name) in enumerate(tensors):
+    moe_weight_types: set[int] = set()
+    for idx, (off, name, ttype) in enumerate(tensors):
         nxt = tensors[idx + 1][0] if idx + 1 < len(tensors) else max(off, file_size - data_start)
         sz = max(0, nxt - off)
         if ".nextn." in name or (block_count > 0 and name.startswith(f"blk.{block_count}.")):
@@ -241,12 +243,19 @@ def inspect_gguf_layout(model_path: str, *, include_tensor_shapes: bool = False)
                 continue
             if block_count == 0 or il < block_count:
                 moe_by_layer[il] = moe_by_layer.get(il, 0) + sz
+                if name.endswith(".weight"):
+                    moe_weight_types.add(ttype)
         else:
             non_moe_bytes += sz
             if name.startswith("token_embd."):
                 embd_bytes += sz
 
-    gpu_non_moe_bytes = (non_moe_bytes - embd_bytes) if non_moe_bytes > embd_bytes else non_moe_bytes
+    # Tied-embedding models (no distinct output.weight, e.g. Gemma 4) place token_embd on GPU
+    # for lm_head; only subtract token_embd when output.weight is a separate tensor.
+    if has_output_weight and non_moe_bytes > embd_bytes:
+        gpu_non_moe_bytes = non_moe_bytes - embd_bytes
+    else:
+        gpu_non_moe_bytes = non_moe_bytes
     n_moe_layers = block_count if block_count > 0 else (max(moe_by_layer) + 1 if moe_by_layer else 0)
     # MTP GGUFs sometimes include the unused nextn block in block_count with zero MoE bytes.
     if has_mtp and moe_by_layer and n_moe_layers > 1 and moe_by_layer.get(n_moe_layers - 1, 0) == 0:
@@ -306,13 +315,16 @@ def inspect_gguf_layout(model_path: str, *, include_tensor_shapes: bool = False)
 
     is_lora = (
         (meta.get("general.type") == "adapter" and meta.get("adapter.type") == "lora")
-        or any(name.endswith((".lora_a", ".lora_b")) for _, name in tensors)
+        or any(name.endswith((".lora_a", ".lora_b")) for _, name, _ in tensors)
     )
     out: Dict[str, Any] = {
         "architecture": arch,
         "is_lora": is_lora,
         "block_count": n_moe_layers,
         "has_mtp": has_mtp,
+        "has_output_weight": has_output_weight,
+        "moe_q4_0": bool(moe_weight_types and moe_weight_types == {2}),
+        "moe_total_mib": sum(moe_layers_mib),
         "non_moe_mib": non_moe_bytes / 1048576.0,
         "gpu_non_moe_mib": gpu_non_moe_bytes / 1048576.0,
         "moe_layers_mib": moe_layers_mib,
@@ -351,15 +363,20 @@ def _base_vram_usage_mib(
     vram_reserve_mib: float,
     prefer_p3_prefill: bool,
     extra_vram_mib: float = 0.0,
+    kv_offload: bool = True,
 ) -> float:
     bpe = _KV_BYTES_PER_ELEM.get(kv_cache_type, 1.0625)
     kv_elems = num_ctx * layout.get("kv_elems_per_token", 10240) + layout.get("swa_kv_elems_fixed", 0)
     kv_mib = (kv_elems * bpe) / 1048576.0
-    s2_and_cuda_mib = 200.0
-    compute_mib = 424.0 + max(0, num_ctx - 32768) * (40.0 / 32768.0)
+    # Calibrated on RTX 3050 Ti (Gemma 4 26B Q4_0, 32K, -nkvo): CUDA ctx/cuBLAS/S2 ~250 MiB,
+    # compute buffer ~275 MiB (275.3 MiB measured with all MoE on CPU).
+    s2_and_cuda_mib = 250.0
+    compute_mib = 275.0 + max(0, num_ctx - 32768) * (40.0 / 32768.0)
     p3_mib = layout.get("p3_arena_mib", 0.0) if prefer_p3_prefill else 0.0
+    # Under -nkvo (kv_offload=False), libargus shares one device arena between KV mirrors and P3 slot 0.
+    kv_and_p3_mib = max(kv_mib, p3_mib) if (not kv_offload and prefer_p3_prefill) else (kv_mib + p3_mib)
     gpu_non_moe = layout.get("gpu_non_moe_mib", layout.get("non_moe_mib", 0.0))
-    return gpu_non_moe + s2_and_cuda_mib + compute_mib + kv_mib + p3_mib + vram_reserve_mib + max(0.0, extra_vram_mib)
+    return gpu_non_moe + s2_and_cuda_mib + compute_mib + kv_and_p3_mib + vram_reserve_mib + max(0.0, extra_vram_mib)
 
 
 def plan_moe_offload(
@@ -371,6 +388,7 @@ def plan_moe_offload(
     vram_reserve_mib: float = 320.0,
     prefer_p3_prefill: bool = True,
     extra_vram_mib: float = 0.0,
+    kv_offload: bool = True,
 ) -> Optional[int]:
     """Choose ``-ncmoe N`` so trailing MoE layers use spare VRAM without freezing the desktop."""
     layout = inspect_gguf_layout(model_path)
@@ -385,11 +403,17 @@ def plan_moe_offload(
         vram_reserve_mib=vram_reserve_mib,
         prefer_p3_prefill=prefer_p3_prefill,
         extra_vram_mib=extra_vram_mib,
+        kv_offload=kv_offload,
     )
 
     n_cpu = len(moe_layers)
-    while n_cpu > 0 and (used_mib + moe_layers[n_cpu - 1]) <= free_vram_mib:
-        used_mib += moe_layers[n_cpu - 1]
+    gpu_count = 0
+    while n_cpu > 0:
+        layer_cost = moe_layers[n_cpu - 1] + (GPU_MOE_COMPUTE_OVERHEAD_MIB if gpu_count == 0 else 0.0)
+        if (used_mib + layer_cost) > free_vram_mib:
+            break
+        used_mib += layer_cost
+        gpu_count += 1
         n_cpu -= 1
     return n_cpu
 
@@ -403,6 +427,7 @@ def plan_moe_placement(
     vram_reserve_mib: float = 320.0,
     prefer_p3_prefill: bool = True,
     extra_vram_mib: float = 0.0,
+    kv_offload: bool = True,
 ) -> Tuple[Optional[int], List[str]]:
     """Plan MoE layer placement: standard ``-ncmoe`` or loop-aware hot-core GPU pinning.
 
@@ -425,6 +450,7 @@ def plan_moe_placement(
             vram_reserve_mib=vram_reserve_mib,
             prefer_p3_prefill=prefer_p3_prefill,
             extra_vram_mib=extra_vram_mib,
+            kv_offload=kv_offload,
         )
         return n_cpu, []
 
@@ -435,6 +461,7 @@ def plan_moe_placement(
         vram_reserve_mib=vram_reserve_mib,
         prefer_p3_prefill=prefer_p3_prefill,
         extra_vram_mib=extra_vram_mib,
+        kv_offload=kv_offload,
     )
     weights = layout.get("layer_exec_weights") or [1] * len(moe_layers)
     # Highest execution-frequency / MiB ROI first (loop core layers before 1x prelude/coda).
@@ -444,8 +471,9 @@ def plan_moe_placement(
     )
     gpu_layers = set()
     for il in ranked:
-        if used_mib + moe_layers[il] <= free_vram_mib:
-            used_mib += moe_layers[il]
+        layer_cost = moe_layers[il] + (GPU_MOE_COMPUTE_OVERHEAD_MIB if not gpu_layers else 0.0)
+        if used_mib + layer_cost <= free_vram_mib:
+            used_mib += layer_cost
             gpu_layers.add(il)
 
     if not gpu_layers:
@@ -600,6 +628,7 @@ def llama_server_command(
     tensor_overrides: Optional[List[str]] = None,
     ubatch_size: Optional[int] = None,
     no_op_offload: bool = False,
+    no_host: bool = False,
     kv_offload: bool = True,
     slot_save_path: Optional[str] = None,
     sleep_idle_seconds: Optional[int] = None,
@@ -671,6 +700,8 @@ def llama_server_command(
             cmd.extend(["--spec-draft-model", draft_model])
     if load_mode:
         cmd.extend(["--load-mode", load_mode])
+    if no_host:
+        cmd.append("--no-host")
     if cache_ram is not None:
         cmd.extend(["--cache-ram", str(cache_ram)])
     need_init_without_apply = bool(lora_init_without_apply)
@@ -720,4 +751,11 @@ from argus_cache.adapters.lora import (  # noqa: E402, F401
     estimate_lora_vram_mib,
     plan_multi_lora_scales,
     verify_lora_compatibility,
+)
+from argus_cache.adapters.vram_planner import (  # noqa: E402, F401
+    GPU_MOE_COMPUTE_OVERHEAD_MIB,
+    VRAM_PROFILES,
+    VramBudgetPlan,
+    plan_vram_budget,
+    read_available_ram_mib,
 )

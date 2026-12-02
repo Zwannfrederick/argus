@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argus_cache"
-version = "2.0.1"
+version = "2.1.0"
 description = "Hardware-aware adaptive compute and memory runtime for llama.cpp: P3 prefill, S1/K1 KV tiers, elastic RAM watchdog, single-pass VoC dynamic moe_top_k, and bare chat UI"
 readme = "README.md"
 authors = [

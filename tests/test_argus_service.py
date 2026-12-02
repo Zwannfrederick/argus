@@ -158,7 +158,11 @@ def test_plan_llama_server_launch_uses_loop_core_pinning_for_inkling2(monkeypatc
 
     gguf = tmp_path / "inkling2-mini.gguf"
     swa_pattern = [True, True, True, True, True, False] * 2
-    tensors = [("token_embd.weight", 0), ("blk.0.attn_q.weight", 200 * 1048576)]
+    tensors = [
+        ("token_embd.weight", 0),
+        ("blk.0.attn_q.weight", 200 * 1048576),
+        ("output.weight", 400 * 1048576),
+    ]
     off = 600 * 1048576
     for il in range(12):
         tensors.append((f"blk.{il}.ffn_gate_exps.weight", off))
@@ -187,7 +191,7 @@ def test_plan_llama_server_launch_uses_loop_core_pinning_for_inkling2(monkeypatc
     monkeypatch.setattr(
         argus_service,
         "get_vram_metrics",
-        lambda **kw: {"available": True, "free_mib": 3200.0, "total_mib": 4096.0, "used_mib": 896.0, "utilization_pct": 21.9, "gpu_name": "RTX 3050 Ti"},
+        lambda **kw: {"available": True, "free_mib": 3500.0, "total_mib": 4096.0, "used_mib": 596.0, "utilization_pct": 14.6, "gpu_name": "RTX 3050 Ti"},
     )
     args = argus_service.apply_config(
         _Args(llama_server_model=str(gguf), num_ctx=32768),
@@ -285,3 +289,92 @@ def test_plan_llama_server_launch_routes_inkling2_to_next_engine_and_accounts_mm
     assert "-ot" in cmd
     assert "ARGUS-next CUDA" in summary
     assert "loop-core-gpu" in summary
+
+
+def test_config_rejects_unknown_vram_profile(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"vram_profile": "turbo"}))
+    with pytest.raises(ValueError, match="vram_profile"):
+        argus_service.apply_config(_Args(), config_path=config)
+
+
+def test_plan_llama_server_launch_wires_p1_vram_profile_and_p3_buffers(monkeypatch, tmp_path):
+    """vram_profile=coexist forces p3buf=1 + mmap; balanced on roomy Q4_0 MoE enables p3buf=2 + CPU_REPACK."""
+    import struct
+
+    gguf = tmp_path / "gemma4-q4.gguf"
+    swa = [True, True, True, True, True, False] * 5
+    kvh = [8, 8, 8, 8, 8, 2] * 5
+    kv_entries = [
+        ("general.architecture", 8, "gemma4"),
+        ("gemma4.block_count", 4, 30),
+        ("gemma4.attention.head_count_kv", 9, (4, kvh)),
+        ("gemma4.attention.sliding_window_pattern", 9, (7, swa)),
+        ("gemma4.attention.sliding_window", 4, 1024),
+        ("gemma4.attention.key_length", 4, 512),
+        ("gemma4.attention.value_length", 4, 512),
+        ("gemma4.attention.key_length_swa", 4, 256),
+        ("gemma4.attention.value_length_swa", 4, 256),
+    ]
+    tensors = [("token_embd.weight", 0, 2), ("blk.0.attn_q.weight", 577 * 1048576, 2)]
+    off = 1504 * 1048576
+    for il in range(30):
+        tensors.append((f"blk.{il}.ffn_gate_exps.weight", off, 2))
+        off += 408 * 1048576
+
+    def s(text: str) -> bytes:
+        b = text.encode("utf-8")
+        return struct.pack("<Q", len(b)) + b
+
+    buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(kv_entries)))
+    for key, vtype, val in kv_entries:
+        buf += s(key) + struct.pack("<I", vtype)
+        if vtype == 8:
+            buf += s(val)
+        elif vtype == 4:
+            buf += struct.pack("<I", val)
+        elif vtype == 9:
+            et, items = val
+            buf += struct.pack("<IQ", et, len(items))
+            fmt = {4: "<I", 7: "<?"}[et]
+            for it in items:
+                buf += struct.pack(fmt, it)
+    for name, toff, ttype in tensors:
+        buf += s(name) + struct.pack("<IQIQ", 1, 1024, ttype, toff)
+    with open(gguf, "wb") as f:
+        f.write(buf)
+        f.truncate(off + 1048576)
+
+    binary = tmp_path / "llama-server"
+    binary.write_text("")
+    monkeypatch.setattr(argus_service, "ARGUS_LLAMA_SERVER", str(binary))
+    monkeypatch.setattr(argus_service, "ARGUS_NEXT_LLAMA_SERVER", str(binary))
+    monkeypatch.setattr(argus_service, "resolve_llama_server_binary", lambda _: str(binary))
+    monkeypatch.setattr(
+        argus_service,
+        "get_vram_metrics",
+        lambda **kw: {"available": True, "free_mib": 3754.0, "total_mib": 4096.0, "used_mib": 342.0, "utilization_pct": 8.3, "gpu_name": "RTX 3050 Ti"},
+    )
+    monkeypatch.setattr("argus_cache.adapters.vram_planner.read_available_ram_mib", lambda: 25000.0)
+    monkeypatch.delenv("ARGUS_P3_BUFFERS", raising=False)
+
+    bal_args = argus_service.apply_config(
+        _Args(llama_server_model=str(gguf), num_ctx=32768, vram_profile="balanced"),
+        config_path=tmp_path / "absent.json",
+    )
+    cmd_b, env_b, lm_b, sum_b = argus_service.plan_llama_server_launch(bal_args)
+    assert lm_b == "none"
+    assert "--no-host" in cmd_b
+    assert "-nkvo" in cmd_b
+    assert env_b["ARGUS_P3_BUFFERS"] == "2"
+    assert "p3buf=2" in sum_b
+
+    coex_args = argus_service.apply_config(
+        _Args(llama_server_model=str(gguf), num_ctx=32768, vram_profile="coexist"),
+        config_path=tmp_path / "absent.json",
+    )
+    cmd_c, env_c, lm_c, sum_c = argus_service.plan_llama_server_launch(coex_args)
+    assert lm_c == "mmap"
+    assert "--no-host" not in cmd_c
+    assert env_c["ARGUS_P3_BUFFERS"] == "1"
+    assert "p3buf=1" in sum_c

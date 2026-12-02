@@ -6,8 +6,14 @@
 #include "ggml-impl.h"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cuda_runtime.h>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace {
 void cpu_refused(ggml_tensor *, int, int, void *) { GGML_ABORT("ARGUS CUDA operation assigned to CPU"); }
@@ -186,5 +192,253 @@ void argus_cuda_prof_resolve(
     if (gpu_post_hw_us) { *gpu_post_hw_us = post_us; }
     if (overlap_upper_bound_us) { *overlap_upper_bound_us = ov_ub; }
     if (overflows) { *overflows = ovf; }
+}
+
+// ---------------------------------------------------------------------------
+// P2: Double-buffered async P3 DMA engine (dedicated CUDA copy stream +
+// 2x16 MiB pinned host bounce ring + background staging worker thread).
+// ---------------------------------------------------------------------------
+struct ArgusP3Job {
+    int slot = 0;
+    int layer_idx = -1;
+    std::vector<ArgusP3UploadItem> items;
+    bool release_overflow = false;
+    ArgusP3PostCopyFn post_cb = nullptr;
+};
+
+struct ArgusP3Dma {
+    static constexpr size_t kChunkBytes = size_t(2) << 20;   // 2 MiB per bounce buffer (4 MiB pinned total, ~0.65ms yield quantum)
+    int device = 0;
+    cudaStream_t dma_stream = nullptr;
+    void * bounce[2] = {nullptr, nullptr};
+    cudaEvent_t bounce_done[2] = {nullptr, nullptr};
+    cudaEvent_t dma_done[2] = {nullptr, nullptr};
+    cudaEvent_t compute_done[2] = {nullptr, nullptr};
+    std::atomic<bool> yield_requested{false};
+
+    std::mutex mtx;
+    std::condition_variable cv_work;
+    std::condition_variable cv_done;
+    std::deque<ArgusP3Job> queue;
+    bool slot_busy[2] = {false, false};
+    bool slot_has_dma_event[2] = {false, false};
+    bool slot_compute_recorded[2] = {false, false};
+    bool stop = false;
+    std::thread worker;
+};
+
+static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
+    cudaSetDevice(dma->device);
+    bool bounce_in_flight[2] = {false, false};
+    size_t chunk_seq = 0;
+
+    while (true) {
+        ArgusP3Job job;
+        bool wait_compute_event = false;
+        {
+            std::unique_lock<std::mutex> lk(dma->mtx);
+            dma->cv_work.wait(lk, [&] { return dma->stop || !dma->queue.empty(); });
+            if (dma->stop && dma->queue.empty()) {
+                break;
+            }
+            job = std::move(dma->queue.front());
+            dma->queue.pop_front();
+            wait_compute_event = dma->slot_compute_recorded[job.slot];
+            dma->slot_compute_recorded[job.slot] = false;
+        }
+
+        if (job.items.empty()) {
+            std::lock_guard<std::mutex> lk(dma->mtx);
+            dma->slot_has_dma_event[job.slot] = false;
+            dma->slot_busy[job.slot] = false;
+            dma->cv_done.notify_all();
+            continue;
+        }
+
+        if (wait_compute_event) {
+            cudaStreamWaitEvent(dma->dma_stream, dma->compute_done[job.slot], 0);
+        }
+
+        for (const auto & item : job.items) {
+            if (!item.dst_dev || !item.src_host || item.nbytes == 0) {
+                continue;
+            }
+            const uint8_t * src_base = static_cast<const uint8_t *>(item.src_host);
+            uint8_t * dst_base = static_cast<uint8_t *>(item.dst_dev);
+
+            if (item.unrepack_q4_0_8x8 && item.ne0 >= 32 && item.nrows >= 8) {
+                const int64_t nblocks = item.ne0 / 32;
+                const size_t strip_bytes = static_cast<size_t>(nblocks) * 144u;
+                const int64_t total_strips = item.nrows / 8;
+                const int64_t max_strips = std::max<int64_t>(1, static_cast<int64_t>(ArgusP3Dma::kChunkBytes / strip_bytes));
+                for (int64_t s = 0; s < total_strips; s += max_strips) {
+                    while (dma->yield_requested.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+                    const int64_t cur_strips = std::min(max_strips, total_strips - s);
+                    const size_t off = static_cast<size_t>(s) * strip_bytes;
+                    const size_t len = static_cast<size_t>(cur_strips) * strip_bytes;
+                    const int bi = static_cast<int>(chunk_seq++ & 1u);
+                    if (bounce_in_flight[bi]) {
+                        cudaEventSynchronize(dma->bounce_done[bi]);
+                    }
+                    argus_unrepack_q4_0x8_strips(dma->bounce[bi], src_base + off, nblocks, cur_strips);
+                    while (dma->yield_requested.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+                    cudaMemcpyAsync(dst_base + off, dma->bounce[bi], len, cudaMemcpyHostToDevice, dma->dma_stream);
+                    cudaEventRecord(dma->bounce_done[bi], dma->dma_stream);
+                    bounce_in_flight[bi] = true;
+                }
+            } else {
+                for (size_t off = 0; off < item.nbytes; off += ArgusP3Dma::kChunkBytes) {
+                    while (dma->yield_requested.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+                    const size_t len = std::min(ArgusP3Dma::kChunkBytes, item.nbytes - off);
+                    const int bi = static_cast<int>(chunk_seq++ & 1u);
+                    if (bounce_in_flight[bi]) {
+                        cudaEventSynchronize(dma->bounce_done[bi]);
+                    }
+                    std::memcpy(dma->bounce[bi], src_base + off, len);
+                    while (dma->yield_requested.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+                    cudaMemcpyAsync(dst_base + off, dma->bounce[bi], len, cudaMemcpyHostToDevice, dma->dma_stream);
+                    cudaEventRecord(dma->bounce_done[bi], dma->dma_stream);
+                    bounce_in_flight[bi] = true;
+                }
+            }
+
+            if (job.post_cb && item.host_tensor) {
+                job.post_cb(item.host_tensor, job.layer_idx, job.release_overflow);
+            }
+        }
+
+        cudaEventRecord(dma->dma_done[job.slot], dma->dma_stream);
+        {
+            std::lock_guard<std::mutex> lk(dma->mtx);
+            dma->slot_has_dma_event[job.slot] = true;
+            dma->slot_busy[job.slot] = false;
+            dma->cv_done.notify_all();
+        }
+    }
+}
+
+ArgusP3Dma * argus_p3_dma_create() {
+    auto * dma = new ArgusP3Dma();
+    cudaGetDevice(&dma->device);
+    int least_prio = 0, greatest_prio = 0;
+    cudaDeviceGetStreamPriorityRange(&least_prio, &greatest_prio);
+    bool ok = cudaStreamCreateWithPriority(&dma->dma_stream, cudaStreamNonBlocking, least_prio) == cudaSuccess;
+    if (!ok) {
+        ok = cudaStreamCreateWithFlags(&dma->dma_stream, cudaStreamNonBlocking) == cudaSuccess;
+    }
+    for (int i = 0; i < 2 && ok; ++i) {
+        ok = ok && (cudaHostAlloc(&dma->bounce[i], ArgusP3Dma::kChunkBytes, cudaHostAllocDefault) == cudaSuccess);
+        ok = ok && (cudaEventCreateWithFlags(&dma->bounce_done[i], cudaEventDisableTiming) == cudaSuccess);
+        ok = ok && (cudaEventCreateWithFlags(&dma->dma_done[i], cudaEventDisableTiming) == cudaSuccess);
+        ok = ok && (cudaEventCreateWithFlags(&dma->compute_done[i], cudaEventDisableTiming) == cudaSuccess);
+    }
+    if (!ok) {
+        argus_p3_dma_destroy(dma);
+        return nullptr;
+    }
+    dma->worker = std::thread(argus_p3_dma_worker_loop, dma);
+    return dma;
+}
+
+void argus_p3_dma_destroy(ArgusP3Dma * dma) {
+    if (!dma) { return; }
+    dma->yield_requested.store(false, std::memory_order_release);
+    if (dma->worker.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(dma->mtx);
+            dma->stop = true;
+        }
+        dma->cv_work.notify_all();
+        dma->worker.join();
+    }
+    if (dma->dma_stream) {
+        cudaStreamSynchronize(dma->dma_stream);
+        cudaStreamDestroy(dma->dma_stream);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (dma->bounce[i]) { cudaFreeHost(dma->bounce[i]); }
+        if (dma->bounce_done[i]) { cudaEventDestroy(dma->bounce_done[i]); }
+        if (dma->dma_done[i]) { cudaEventDestroy(dma->dma_done[i]); }
+        if (dma->compute_done[i]) { cudaEventDestroy(dma->compute_done[i]); }
+    }
+    delete dma;
+}
+
+void argus_p3_dma_submit(
+        ArgusP3Dma * dma, int slot, int layer_idx,
+        const ArgusP3UploadItem * items, size_t n_items,
+        bool release_overflow, ArgusP3PostCopyFn post_cb) {
+    if (!dma || slot < 0 || slot > 1) { return; }
+    ArgusP3Job job;
+    job.slot = slot;
+    job.layer_idx = layer_idx;
+    if (items && n_items > 0) {
+        job.items.assign(items, items + n_items);
+    }
+    job.release_overflow = release_overflow;
+    job.post_cb = post_cb;
+    {
+        std::unique_lock<std::mutex> lk(dma->mtx);
+        // Ensure any earlier queued upload for the same slot has completed before reusing it.
+        dma->cv_done.wait(lk, [&] { return !dma->slot_busy[slot]; });
+        dma->slot_busy[slot] = true;
+        dma->slot_has_dma_event[slot] = false;
+        dma->queue.push_back(std::move(job));
+    }
+    dma->cv_work.notify_one();
+}
+
+void argus_p3_dma_wait_slot(ArgusP3Dma * dma, int slot, struct ggml_backend * compute_backend) {
+    if (!dma || slot < 0 || slot > 1) { return; }
+    bool has_event = false;
+    {
+        std::unique_lock<std::mutex> lk(dma->mtx);
+        dma->cv_done.wait(lk, [&] { return !dma->slot_busy[slot]; });
+        has_event = dma->slot_has_dma_event[slot];
+    }
+    if (!has_event) { return; }
+    void * raw_stream = compute_backend ? ggml_backend_cuda_get_stream(compute_backend) : nullptr;
+    if (raw_stream) {
+        cudaStreamWaitEvent(static_cast<cudaStream_t>(raw_stream), dma->dma_done[slot], 0);
+    } else {
+        cudaEventSynchronize(dma->dma_done[slot]);
+    }
+}
+
+void argus_p3_dma_mark_compute_done(ArgusP3Dma * dma, int slot, struct ggml_backend * compute_backend) {
+    if (!dma || slot < 0 || slot > 1) { return; }
+    void * raw_stream = compute_backend ? ggml_backend_cuda_get_stream(compute_backend) : nullptr;
+    if (raw_stream) {
+        cudaEventRecord(dma->compute_done[slot], static_cast<cudaStream_t>(raw_stream));
+        std::lock_guard<std::mutex> lk(dma->mtx);
+        dma->slot_compute_recorded[slot] = true;
+    }
+}
+
+void argus_p3_dma_set_yield(ArgusP3Dma * dma, bool pause) {
+    if (!dma) { return; }
+    dma->yield_requested.store(pause, std::memory_order_release);
+}
+
+void argus_p3_dma_drain(ArgusP3Dma * dma) {
+    if (!dma) { return; }
+    dma->yield_requested.store(false, std::memory_order_release);
+    {
+        std::unique_lock<std::mutex> lk(dma->mtx);
+        dma->cv_done.wait(lk, [&] { return dma->queue.empty() && !dma->slot_busy[0] && !dma->slot_busy[1]; });
+        dma->slot_compute_recorded[0] = false;
+        dma->slot_compute_recorded[1] = false;
+        dma->slot_has_dma_event[0] = false;
+        dma->slot_has_dma_event[1] = false;
+    }
+    cudaStreamSynchronize(dma->dma_stream);
 }
 

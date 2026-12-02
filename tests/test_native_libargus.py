@@ -341,3 +341,59 @@ def test_decode_profiler_props_and_reset(tmp_path):
     finally:
         process.terminate()
         process.wait(timeout=30)
+
+
+def test_q4_0_kv_rotation_gpu_placement_and_p3_telemetry_fields(tmp_path):
+    """P0.5 keeps Q4_0 Hadamard KV-rotation matrices on GPU under -nkvo (no CPU rot splits),
+    and P2 exports p3_buffers_active / p3_dma_overlapped_layers in /props telemetry."""
+    server = BUILD / "llama-server"
+    if not server.exists() or not QWEN.exists():
+        pytest.skip("llama-server or ARGUS_TEST_QUANT_GGUF was not provided")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {**os.environ, "ARGUS_AUTO": "1", "ARGUS_DECODE_PROFILE": "1", "ARGUS_P3_BUFFERS": "2"}
+    log = tmp_path / "server_q4rot.log"
+    with log.open("w") as sink:
+        process = subprocess.Popen(
+            [server, "-m", QWEN, "-c", "1024", "-np", "1", "-nkvo", "-fa", "on", "-ngl", "99",
+             "-ctk", "q4_0", "-ctv", "q4_0", "--port", str(port), "--no-warmup"],
+            env=env, stdout=sink, stderr=subprocess.STDOUT,
+        )
+
+    def _get(path: str):
+        return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30))
+
+    def _post(path: str, payload: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps(payload).encode(),
+        )
+        return json.load(urllib.request.urlopen(req, timeout=60))
+
+    try:
+        for _ in range(120):
+            if process.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.25)
+        assert process.poll() is None, log.read_text()[-2000:]
+
+        _get("/props?reset_profile=1")
+        out = _post("/completion", {"prompt": "Once upon a time", "n_predict": 8, "temperature": 0})
+        assert out.get("content")
+        props = _get("/props")
+        argus = props["argus"]
+        assert "p3_buffers_active" in argus and argus["p3_buffers_active"] in (0, 1, 2)
+        assert "p3_dma_overlapped_layers" in argus and argus["p3_dma_overlapped_layers"] >= 0
+        prof = argus["profile"]
+        # With k_rot/v_rot placed on CUDA0, a dense GPU model under -nkvo -ctk q4_0 must not
+        # bounce to CPU per layer for Hadamard rotation.
+        assert prof["cpu_splits_per_tok"] <= 1.0, f"unexpected CPU splits under q4_0 KV: {prof}"
+    finally:
+        process.terminate()
+        process.wait(timeout=30)

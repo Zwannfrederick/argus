@@ -17,6 +17,8 @@ struct ArgusTelemetrySnapshot {
     uint64_t p3_tokens_total = 0;
     uint64_t p3_arena_bytes = 0;
     bool p3_ready = false;
+    int32_t p3_buffers_active = 0;
+    uint64_t p3_dma_overlapped_layers = 0;
     int32_t ram_pinned_layers = 0;
     int32_t ram_total_layers = 0;
     uint64_t ram_pinned_bytes = 0;
@@ -39,6 +41,8 @@ struct ArgusTelemetryState {
     std::atomic<uint64_t> p3_tokens_total{0};
     std::atomic<uint64_t> p3_arena_bytes{0};
     std::atomic<bool> p3_ready{false};
+    std::atomic<int32_t> p3_buffers_active{0};
+    std::atomic<uint64_t> p3_dma_overlapped_layers{0};
     std::atomic<int32_t> ram_pinned_layers{0};
     std::atomic<int32_t> ram_total_layers{0};
     std::atomic<uint64_t> ram_pinned_bytes{0};
@@ -68,6 +72,8 @@ inline ArgusTelemetrySnapshot argus_get_telemetry_snapshot() {
     out.p3_tokens_total      = s.p3_tokens_total.load(std::memory_order_relaxed);
     out.p3_arena_bytes       = s.p3_arena_bytes.load(std::memory_order_relaxed);
     out.p3_ready             = s.p3_ready.load(std::memory_order_relaxed);
+    out.p3_buffers_active    = s.p3_buffers_active.load(std::memory_order_relaxed);
+    out.p3_dma_overlapped_layers = s.p3_dma_overlapped_layers.load(std::memory_order_relaxed);
     out.ram_pinned_layers    = s.ram_pinned_layers.load(std::memory_order_relaxed);
     out.ram_total_layers     = s.ram_total_layers.load(std::memory_order_relaxed);
     out.ram_pinned_bytes     = s.ram_pinned_bytes.load(std::memory_order_relaxed);
