@@ -355,6 +355,108 @@ void test_unrepack_q4_0x8() {
         ggml_free(rctx);
     }
 }
+
+void test_unrepack_q4_kx8() {
+    // Verify bit-exact roundtrip for Q4_K_8x8 (AVX2 / NEON i8mm) and Q4_K_8x4 (NEON dotprod)
+    // against both a reference packer and libggml-cpu's live CPU_REPACK buffer.
+    constexpr int64_t ne0 = 512;      // 2 Q4_K blocks per row (QK_K = 256)
+    constexpr int64_t ne1 = 16;       // 2 strips of 8 rows per expert
+    constexpr int64_t ne2 = 3;        // 3 experts (3D MoE shape)
+    constexpr int64_t nblocks = ne0 / 256;
+    constexpr int64_t nrows = ne1 * ne2;
+    constexpr int64_t nstrips = nrows / 8;
+    constexpr size_t total_bytes = static_cast<size_t>(nrows * nblocks) * 144u;
+
+    std::mt19937 rng(0x51344B38u);
+    std::vector<uint8_t> orig(total_bytes);
+    for (auto & b : orig) { b = static_cast<uint8_t>(rng() & 0xffu); }
+
+    const size_t strip_bytes = static_cast<size_t>(nblocks) * 1152u;
+    for (int ib : {8, 4}) {
+        std::vector<uint8_t> packed(total_bytes, 0);
+        for (int64_t s = 0; s < nstrips; ++s) {
+            const uint8_t * s_in = orig.data() + static_cast<size_t>(s) * strip_bytes;
+            uint8_t * s_out = packed.data() + static_cast<size_t>(s) * strip_bytes;
+            for (int64_t x = 0; x < nblocks; ++x) {
+                uint8_t * bx = s_out + static_cast<size_t>(x) * 1152u;
+                const uint8_t * in_blks[8];
+                for (int j = 0; j < 8; ++j) {
+                    in_blks[j] = s_in + (static_cast<size_t>(j) * static_cast<size_t>(nblocks) + static_cast<size_t>(x)) * 144u;
+                    std::memcpy(bx + static_cast<size_t>(j) * 2u, in_blks[j], 2u);
+                    std::memcpy(bx + 16u + static_cast<size_t>(j) * 2u, in_blks[j] + 2u, 2u);
+                }
+                const int end = 1024 / ib;
+                for (int k = 0; k < end; ++k) {
+                    const int src_id = k % 8;
+                    const int src_off = (k / 8) * ib;
+                    std::memcpy(bx + 128u + static_cast<size_t>(k * ib), in_blks[src_id] + 16u + static_cast<size_t>(src_off), static_cast<size_t>(ib));
+                }
+                uint8_t sv[8], mv[8];
+                uint8_t * sc_out = bx + 32u;
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = 0; j < 8; ++j) {
+                        sv[j] = in_blks[j][4 + i] & 63u;
+                        mv[j] = in_blks[j][4 + i + 4] & 63u;
+                    }
+                    uint8_t * g0 = sc_out + static_cast<size_t>(i) * 12u;
+                    for (int r = 0; r < 4; ++r) {
+                        g0[r]     = static_cast<uint8_t>((sv[r] & 63u) + ((sv[r + 4] & 48u) << 2));
+                        g0[r + 4] = static_cast<uint8_t>((mv[r] & 63u) + ((mv[r + 4] & 48u) << 2));
+                        g0[r + 8] = static_cast<uint8_t>((sv[r + 4] & 15u) + ((mv[r + 4] & 15u) << 4));
+                    }
+                }
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = 0; j < 8; ++j) {
+                        sv[j] = static_cast<uint8_t>(((in_blks[j][4 + i] & 192u) >> 2) | (in_blks[j][4 + i + 8] & 15u));
+                        mv[j] = static_cast<uint8_t>(((in_blks[j][4 + i + 4] & 192u) >> 2) | ((in_blks[j][4 + i + 8] & 240u) >> 4));
+                    }
+                    uint8_t * g1 = sc_out + 48u + static_cast<size_t>(i) * 12u;
+                    for (int r = 0; r < 4; ++r) {
+                        g1[r]     = static_cast<uint8_t>((sv[r] & 63u) + ((sv[r + 4] & 48u) << 2));
+                        g1[r + 4] = static_cast<uint8_t>((mv[r] & 63u) + ((mv[r + 4] & 48u) << 2));
+                        g1[r + 8] = static_cast<uint8_t>((sv[r + 4] & 15u) + ((mv[r + 4] & 15u) << 4));
+                    }
+                }
+            }
+        }
+        std::vector<uint8_t> rt(total_bytes, 0);
+        argus_unrepack_q4_kx8_strips(rt.data(), packed.data(), nblocks, nstrips, ib);
+        require(std::memcmp(rt.data(), orig.data(), total_bytes) == 0,
+                "argus_unrepack_q4_kx8_strips failed reference roundtrip");
+    }
+
+    ggml_backend_buffer_type_t rbuft = nullptr;
+    if (ggml_backend_reg_t reg = ggml_backend_cpu_reg()) {
+        using get_extra_fn = ggml_backend_buffer_type_t * (*)(ggml_backend_dev_t);
+        auto fn = reinterpret_cast<get_extra_fn>(ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts"));
+        if (fn && ggml_backend_reg_dev_count(reg) > 0) {
+            if (ggml_backend_buffer_type_t * bufts = fn(ggml_backend_reg_dev_get(reg, 0))) {
+                for (size_t i = 0; bufts[i] != nullptr; ++i) {
+                    if (std::strcmp(ggml_backend_buft_name(bufts[i]), "CPU_REPACK") == 0) {
+                        rbuft = bufts[i];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (rbuft) {
+        ggml_context * rctx = ggml_init({ggml_tensor_overhead() * 4, nullptr, true});
+        ggml_tensor * t = ggml_new_tensor_3d(rctx, GGML_TYPE_Q4_K, ne0, ne1, ne2);
+        ggml_backend_buffer_t rbuf = ggml_backend_alloc_ctx_tensors_from_buft(rctx, rbuft);
+        const int live_ib = rbuf ? ggml_cpu_repack_q4_k_interleave(t) : 0;
+        if (rbuf && live_ib > 0) {
+            ggml_backend_tensor_set(t, orig.data(), 0, total_bytes);
+            std::vector<uint8_t> live_rt(total_bytes, 0);
+            argus_unrepack_q4_kx8_strips(live_rt.data(), t->data, nblocks, nstrips, live_ib);
+            require(std::memcmp(live_rt.data(), orig.data(), total_bytes) == 0,
+                    "argus_unrepack_q4_kx8_strips disagreed with live ggml CPU_REPACK Q4_K");
+            std::printf("unrepack_q4_kx8(ib=%d): live CPU_REPACK roundtrip bit-exact (%zu bytes)\n", live_ib, total_bytes);
+        }
+        if (rbuf) { ggml_backend_buffer_free(rbuf); }
+        ggml_free(rctx);
+    }
+}
 } // namespace
 
 int main() try {
@@ -391,6 +493,7 @@ int main() try {
     test_sinks();
     test_config();
     test_unrepack_q4_0x8();
+    test_unrepack_q4_kx8();
     // Declines: disabled, too many tokens for decode, unsupported features.
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
     auto * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 4, 32);

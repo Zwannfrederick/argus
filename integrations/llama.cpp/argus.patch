@@ -33,10 +33,10 @@ index afb8633..4362617 100644
      // Meta backend
      //
 diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
-index dc6453c..116c042 100644
+index dc6453c..5389802 100644
 --- a/ggml/include/ggml-cpu.h
 +++ b/ggml/include/ggml-cpu.h
-@@ -147,6 +147,18 @@ extern "C" {
+@@ -147,6 +147,20 @@ extern "C" {
      GGML_BACKEND_API void ggml_cpu_fp32_to_bf16(const float *, ggml_bf16_t *, int64_t);
      GGML_BACKEND_API void ggml_cpu_bf16_to_fp32(const ggml_bf16_t *, float *, int64_t);
  
@@ -51,6 +51,8 @@ index dc6453c..116c042 100644
 +        uint64_t * other_ops_us);
 +    // True when `t` lives in CPU_REPACK with the Q4_0_8x8 interleaved layout (exact inverse supported by ARGUS P3).
 +    GGML_BACKEND_API bool ggml_cpu_repack_is_q4_0_8x8(const struct ggml_tensor * t);
++    // Returns 8 (Q4_K_8x8) or 4 (Q4_K_8x4) when `t` lives in CPU_REPACK with a Q4_Kx8 layout; 0 otherwise.
++    GGML_BACKEND_API int ggml_cpu_repack_q4_k_interleave(const struct ggml_tensor * t);
 +
  #ifdef __cplusplus
  }
@@ -502,10 +504,10 @@ index ba075ff..ad6fa78 100644
  #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
      ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index 9282ca2..dfdde97 100644
+index 9282ca2..d9c7995 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
-@@ -5258,3 +5258,15 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
+@@ -5258,3 +5258,34 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
  
      return &ggml_backend_cpu_buffer_type_repack;
  }
@@ -520,6 +522,25 @@ index 9282ca2..dfdde97 100644
 +    return (t->ne[1] % 8 == 0) && (t->ne[0] % QK4_0 == 0) &&
 +           (ggml_cpu_has_avx2() ||
 +            (ggml_cpu_has_sve() && ggml_cpu_has_matmul_int8() && ggml_cpu_get_sve_cnt() == QK8_0));
++}
++
++extern "C" int ggml_cpu_repack_q4_k_interleave(const struct ggml_tensor * t) {
++    if (!t || !t->buffer || t->type != GGML_TYPE_Q4_K) {
++        return 0;
++    }
++    if (t->buffer->buft != ggml_backend_cpu_repack_buffer_type()) {
++        return 0;
++    }
++    if ((t->ne[1] % 8 != 0) || (t->ne[0] % QK_K != 0)) {
++        return 0;
++    }
++    if (ggml_cpu_has_avx2() || (ggml_cpu_has_neon() && ggml_cpu_has_matmul_int8())) {
++        return 8;
++    }
++    if (ggml_cpu_has_neon() && ggml_cpu_has_dotprod()) {
++        return 4;
++    }
++    return 0;
 +}
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
 index 3e1f167..7d79443 100644

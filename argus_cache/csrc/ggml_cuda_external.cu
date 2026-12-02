@@ -289,7 +289,7 @@ static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
             const uint8_t * src_base = static_cast<const uint8_t *>(item.src_host);
             uint8_t * dst_base = static_cast<uint8_t *>(item.dst_dev);
 
-            if (item.unrepack_q4_0_8x8 && item.ne0 >= 32 && item.nrows >= 8) {
+            if (item.unrepack_kind == argus_unrepack_q4_0_8x8 && item.ne0 >= 32 && item.nrows >= 8) {
                 const int64_t nblocks = item.ne0 / 32;
                 const size_t strip_bytes = static_cast<size_t>(nblocks) * 144u;
                 const int64_t total_strips = item.nrows / 8;
@@ -306,6 +306,33 @@ static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
                         cudaEventSynchronize(dma->bounce_done[bi]);
                     }
                     argus_unrepack_q4_0x8_strips(dma->bounce[bi], src_base + off, nblocks, cur_strips);
+                    while (dma->yield_requested.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+                    cudaMemcpyAsync(dst_base + off, dma->bounce[bi], len, cudaMemcpyHostToDevice, dma->dma_stream);
+                    cudaEventRecord(dma->bounce_done[bi], dma->dma_stream);
+                    bounce_in_flight[bi] = true;
+                }
+            } else if ((item.unrepack_kind == argus_unrepack_q4_k_8x8 || item.unrepack_kind == argus_unrepack_q4_k_8x4) &&
+                       item.ne0 >= 256 && item.nrows >= 8) {
+                const int ib = (item.unrepack_kind == argus_unrepack_q4_k_8x8) ? 8 : 4;
+                const int64_t nblocks = item.ne0 / 256;
+                const size_t strip_bytes = static_cast<size_t>(nblocks) * 1152u;
+                const int64_t total_strips = item.nrows / 8;
+                GGML_ASSERT(strip_bytes <= ArgusP3Dma::kChunkBytes);
+                const int64_t max_strips = std::max<int64_t>(1, static_cast<int64_t>(ArgusP3Dma::kChunkBytes / strip_bytes));
+                for (int64_t s = 0; s < total_strips; s += max_strips) {
+                    while (dma->yield_requested.load(std::memory_order_acquire)) {
+                        std::this_thread::yield();
+                    }
+                    const int64_t cur_strips = std::min(max_strips, total_strips - s);
+                    const size_t off = static_cast<size_t>(s) * strip_bytes;
+                    const size_t len = static_cast<size_t>(cur_strips) * strip_bytes;
+                    const int bi = static_cast<int>(chunk_seq++ & 1u);
+                    if (bounce_in_flight[bi]) {
+                        cudaEventSynchronize(dma->bounce_done[bi]);
+                    }
+                    argus_unrepack_q4_kx8_strips(dma->bounce[bi], src_base + off, nblocks, cur_strips, ib);
                     while (dma->yield_requested.load(std::memory_order_acquire)) {
                         std::this_thread::yield();
                     }

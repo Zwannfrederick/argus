@@ -354,11 +354,16 @@ pub fn plan_vram_budget_for_layout(
         .map(|l| l.moe_total_mib)
         .unwrap_or_else(|| moe_layers.iter().sum());
     // Tensor-level quantization + runtime CPU SIMD verification (never infer from filename!).
+    let cpu_feats = detect_cpu_features();
     let simd_ok = req
         .cpu_supports_repack
-        .unwrap_or_else(|| detect_cpu_features().supports_repack_q4_0);
+        .unwrap_or(cpu_feats.supports_repack_q4_0);
+    let is_neon_only = cpu_feats.neon && !cpu_feats.avx2 && !cpu_feats.avx512f;
     let moe_q4_0 = layout.map(|l| l.moe_q4_0).unwrap_or(false);
-    let can_repack_q4_0 = moe_q4_0
+    let moe_repack_ok = layout
+        .map(|l| l.moe_repack_supported(is_neon_only))
+        .unwrap_or(false);
+    let can_repack = moe_repack_ok
         && simd_ok
         && !moe_layers.is_empty()
         && req.profile != "coexist"
@@ -371,11 +376,15 @@ pub fn plan_vram_budget_for_layout(
         Some(m) if m != "auto" => {
             let nh = req
                 .explicit_no_host
-                .unwrap_or(m == "none" && moe_q4_0 && simd_ok);
+                .unwrap_or(m == "none" && moe_repack_ok && simd_ok);
             (Some(m.to_string()), nh)
         }
-        _ if can_repack_q4_0 => {
-            reason_parts.push("cpu_repack_q4_0".into());
+        _ if can_repack => {
+            reason_parts.push(if moe_q4_0 {
+                "cpu_repack_q4_0".into()
+            } else {
+                "cpu_repack_q4_k".into()
+            });
             (Some("none".into()), req.explicit_no_host.unwrap_or(true))
         }
         _ => {

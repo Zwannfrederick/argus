@@ -503,10 +503,15 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
 
         moe_is_file_mapped = sample_host_ptr ? is_regular_file_vma(sample_host_ptr) : false;
         if (!moe_is_file_mapped && sample_buf != nullptr) {
-            size_t count = 0, total_bytes = 0;
+            size_t count = 0, repack_count = 0, total_bytes = 0;
             for (int il : moe_pin_order) {
                 count += moe_layers[il].tensors.size();
                 total_bytes += moe_layers[il].total_bytes;
+                for (ggml_tensor * t : moe_layers[il].tensors) {
+                    if (t && t->buffer && std::strcmp(ggml_backend_buffer_name(t->buffer), "CPU_REPACK") == 0) {
+                        repack_count += 1;
+                    }
+                }
             }
             moe_was_random_advised = false;
             auto & tel = argus_telemetry_state();
@@ -515,8 +520,16 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
             tel.ram_total_bytes.store(total_bytes, std::memory_order_relaxed);
             tel.ram_pinned_bytes.store(total_bytes, std::memory_order_relaxed);
             if (count > 0) {
-                std::fprintf(stderr, "ARGUS Hetero Mem: %zu host expert tensors resident in active RAM (%.1f MiB, buffer=%s, zero SSD faults)\n",
-                             count, total_bytes / 1048576.0, ggml_backend_buffer_name(sample_buf));
+                if (repack_count == count) {
+                    std::fprintf(stderr, "ARGUS Hetero Mem: %zu host expert tensors resident in active RAM (%.1f MiB, buffer=CPU_REPACK, zero SSD faults)\n",
+                                 count, total_bytes / 1048576.0);
+                } else if (repack_count > 0) {
+                    std::fprintf(stderr, "ARGUS Hetero Mem: %zu host expert tensors resident in active RAM (%.1f MiB, buffer=CPU_REPACK(%zu/%zu)+CPU, zero SSD faults)\n",
+                                 count, total_bytes / 1048576.0, repack_count, count);
+                } else {
+                    std::fprintf(stderr, "ARGUS Hetero Mem: %zu host expert tensors resident in active RAM (%.1f MiB, buffer=%s, zero SSD faults)\n",
+                                 count, total_bytes / 1048576.0, ggml_backend_buffer_name(sample_buf));
+                }
             }
             return;
         }

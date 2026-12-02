@@ -49,10 +49,19 @@ bool is_layer_expert(const std::string & name, int layer) {
     return name.compare(0, prefix.size(), prefix) == 0 && name.find("_exps") != std::string::npos;
 }
 
+ArgusP3UnrepackKind detect_repack_kind(const ggml_tensor * tensor) {
+    if (!tensor || !tensor->data) { return argus_unrepack_none; }
+    if (ggml_cpu_repack_is_q4_0_8x8(tensor)) { return argus_unrepack_q4_0_8x8; }
+    const int q4k_ib = ggml_cpu_repack_q4_k_interleave(tensor);
+    if (q4k_ib == 8) { return argus_unrepack_q4_k_8x8; }
+    if (q4k_ib == 4) { return argus_unrepack_q4_k_8x4; }
+    return argus_unrepack_none;
+}
+
 bool is_host_or_supported_repack(const ggml_tensor * tensor) {
     if (!tensor || !tensor->data) { return false; }
     if (!tensor->buffer || ggml_backend_buffer_is_host(tensor->buffer)) { return true; }
-    return ggml_cpu_repack_is_q4_0_8x8(tensor);
+    return detect_repack_kind(tensor) != argus_unrepack_none;
 }
 
 size_t aligned(size_t bytes, size_t alignment) { return (bytes + alignment - 1) / alignment * alignment; }
@@ -347,7 +356,7 @@ void argus_expert_cache_prefetch_async(const std::vector<ggml_tensor *> & expert
             it.dst_dev = copy->data;
             it.src_host = host->data;
             it.nbytes = nbytes;
-            it.unrepack_q4_0_8x8 = ggml_cpu_repack_is_q4_0_8x8(host);
+            it.unrepack_kind = detect_repack_kind(host);
             it.ne0 = host->ne[0];
             it.nrows = ggml_nrows(host);
             it.host_tensor = host;
@@ -440,7 +449,8 @@ void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int lay
             argus_moe_advise_range(host->data, nbytes, true, false, false, true, false);
         }
 #endif
-        if (ggml_cpu_repack_is_q4_0_8x8(host)) {
+        const ArgusP3UnrepackKind rkind = detect_repack_kind(host);
+        if (rkind == argus_unrepack_q4_0_8x8) {
             const int64_t nblocks = host->ne[0] / 32;
             const size_t strip_bytes = static_cast<size_t>(nblocks) * 144u;
             const int64_t total_strips = ggml_nrows(host) / 8;
@@ -456,6 +466,25 @@ void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int lay
                 const size_t off = static_cast<size_t>(s) * strip_bytes;
                 const size_t len = static_cast<size_t>(cur_strips) * strip_bytes;
                 argus_unrepack_q4_0x8_strips(cache.sync_unrepack_buf.data(), sbase + off, nblocks, cur_strips);
+                ggml_backend_tensor_set(copy, cache.sync_unrepack_buf.data(), off, len);
+            }
+        } else if (rkind == argus_unrepack_q4_k_8x8 || rkind == argus_unrepack_q4_k_8x4) {
+            const int ib = (rkind == argus_unrepack_q4_k_8x8) ? 8 : 4;
+            const int64_t nblocks = host->ne[0] / 256;
+            const size_t strip_bytes = static_cast<size_t>(nblocks) * 1152u;
+            const int64_t total_strips = ggml_nrows(host) / 8;
+            constexpr size_t kChunk = size_t(16) << 20;
+            const int64_t max_strips = std::max<int64_t>(1, static_cast<int64_t>(kChunk / strip_bytes));
+            const size_t need_buf = static_cast<size_t>(max_strips) * strip_bytes;
+            if (cache.sync_unrepack_buf.size() < need_buf) {
+                cache.sync_unrepack_buf.resize(need_buf);
+            }
+            const uint8_t * sbase = static_cast<const uint8_t *>(host->data);
+            for (int64_t s = 0; s < total_strips; s += max_strips) {
+                const int64_t cur_strips = std::min(max_strips, total_strips - s);
+                const size_t off = static_cast<size_t>(s) * strip_bytes;
+                const size_t len = static_cast<size_t>(cur_strips) * strip_bytes;
+                argus_unrepack_q4_kx8_strips(cache.sync_unrepack_buf.data(), sbase + off, nblocks, cur_strips, ib);
                 ggml_backend_tensor_set(copy, cache.sync_unrepack_buf.data(), off, len);
             }
         } else {

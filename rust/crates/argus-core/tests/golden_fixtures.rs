@@ -214,6 +214,105 @@ fn golden_gemma4_vram_profiles_and_simd_fallback() {
 }
 
 #[test]
+fn golden_q4_k_repack_eligibility_uses_per_tensor_ratios_and_isa_safety() {
+    let tmp = TempDir::new().unwrap();
+    let mib = 1024 * 1024u64;
+
+    // 1. Mixed Q4_K (90%) + Q5_K (10%), like Qwen3.6-35B Q4_K_S -> eligible on x86, NOT on NEON-only
+    let qwen_q4k = tmp.path().join("opaque_name_no_quant_hint.gguf");
+    let mut tensors = vec![
+        (
+            "token_embd.weight".to_string(),
+            vec![2048, 248320],
+            12u32,
+            0u64,
+        ),
+        (
+            "output.weight".to_string(),
+            vec![2048, 248320],
+            12u32,
+            270 * mib,
+        ),
+    ];
+    let mut off = 1400 * mib;
+    for il in 0..10 {
+        tensors.push((
+            format!("blk.{il}.ffn_gate_exps.weight"),
+            vec![2048, 512, 256],
+            12,
+            off,
+        ));
+        off += 150 * mib;
+        tensors.push((
+            format!("blk.{il}.ffn_up_exps.weight"),
+            vec![2048, 512, 256],
+            12,
+            off,
+        ));
+        off += 150 * mib;
+        // 9 layers Q4_K (12), 1 layer Q5_K (13)
+        let down_t = if il == 0 { 13 } else { 12 };
+        tensors.push((
+            format!("blk.{il}.ffn_down_exps.weight"),
+            vec![512, 2048, 256],
+            down_t,
+            off,
+        ));
+        off += 150 * mib;
+    }
+    let refs: Vec<(&str, &[u64], u32, u64)> = tensors
+        .iter()
+        .map(|(n, d, t, o)| (n.as_str(), d.as_slice(), *t, *o))
+        .collect();
+    write_gguf(
+        &qwen_q4k,
+        &[
+            ("general.architecture", KvVal::Str("qwen35moe")),
+            ("qwen35moe.block_count", KvVal::U32(10)),
+            ("qwen35moe.attention.head_count_kv", KvVal::U32(2)),
+            ("qwen35moe.attention.key_length", KvVal::U32(256)),
+            ("qwen35moe.expert_count", KvVal::U32(256)),
+            ("qwen35moe.expert_used_count", KvVal::U32(8)),
+        ],
+        &refs,
+        off + 16 * mib,
+    );
+    let layout = inspect_gguf_layout(&qwen_q4k, false).unwrap();
+    assert!(!layout.moe_q4_0);
+    assert!(layout.moe_repack_bytes_ratio > 0.95);
+    assert!(layout.moe_repack_supported(false));
+    assert!(!layout.moe_repack_supported(true)); // Q5_K is repacked on NEON without un-repacker
+
+    let plan = plan_vram_budget(
+        &qwen_q4k,
+        &VramPlanRequest {
+            free_vram_mib: 3754.0,
+            free_ram_mib: Some(25_000.0),
+            profile: "balanced",
+            cpu_supports_repack: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.p3_buffers, 2);
+    assert_eq!(plan.load_mode.as_deref(), Some("none"));
+    assert!(plan.no_host);
+    assert!(plan.reason.contains("cpu_repack_q4_k"));
+
+    // 2. Mixed Q4_K (60%) + Q5_1 (40%) like Gemma4 UD-Q4_K_M -> ratio < 0.80 -> safe mmap fallback
+    let mut mixed_layout = layout.clone();
+    mixed_layout.moe_weight_types = vec![7, 8, 12];
+    mixed_layout.moe_repack_bytes_ratio = 0.62;
+    assert!(!mixed_layout.moe_repack_supported(false));
+
+    // 3. Unsupported repacked type on x86 (IQ4_NL=20) -> MUST refuse even at 90% Q4_K
+    let mut iq_layout = layout.clone();
+    iq_layout.moe_weight_types = vec![12, 20];
+    iq_layout.moe_repack_bytes_ratio = 0.90;
+    assert!(!iq_layout.moe_repack_supported(false));
+}
+
+#[test]
 fn golden_lora_verification_checks_shapes_and_base_fingerprint() {
     let tmp = TempDir::new().unwrap();
     let base = build_gemma4_fixture(tmp.path());

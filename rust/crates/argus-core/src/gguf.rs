@@ -58,6 +58,8 @@ pub struct GgufLayout {
     pub has_output_weight: bool,
     pub moe_q4_0: bool,
     pub moe_weight_types: Vec<u32>,
+    #[serde(default)]
+    pub moe_repack_bytes_ratio: f64,
     pub moe_total_mib: f64,
     pub non_moe_mib: f64,
     pub gpu_non_moe_mib: f64,
@@ -87,6 +89,26 @@ pub struct GgufLayout {
 impl GgufLayout {
     pub fn is_next_gen(&self) -> bool {
         NEXT_GEN_ARCHITECTURES.contains(&self.architecture.as_str())
+    }
+
+    /// True when MoE weight tensors benefit from CPU_REPACK (`Q4_0` or `Q4_K` covering >=80%
+    /// of MoE weight bytes) and contain no other quant types that ggml's `CPU_REPACK` buffer
+    /// would repack without a P3 streaming un-repacker on this host ISA.
+    pub fn moe_repack_supported(&self, is_neon_only: bool) -> bool {
+        if self.moe_q4_0 {
+            return true;
+        }
+        let has_q4k_or_q40 = self.moe_weight_types.iter().any(|&t| t == 2 || t == 12);
+        if !has_q4k_or_q40 || self.moe_repack_bytes_ratio < 0.80 {
+            return false;
+        }
+        // On x86-64 (AVX2/AVX-512), ggml CPU_REPACK also repacks Q2_K(10), IQ4_NL(20), MXFP4(39).
+        // On ARM NEON-only, it additionally repacks Q8_0(8), Q5_K(13), Q6_K(14), Q1_0(41).
+        let has_unsupported_repack = self
+            .moe_weight_types
+            .iter()
+            .any(|&t| matches!(t, 10 | 20 | 39) || (is_neon_only && matches!(t, 8 | 13 | 14 | 41)));
+        !has_unsupported_repack
     }
 }
 
@@ -386,6 +408,8 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     let mut embd_bytes: u64 = 0;
     let mut moe_by_layer: BTreeMap<usize, u64> = BTreeMap::new();
     let mut moe_weight_types: BTreeSet<u32> = BTreeSet::new();
+    let mut moe_weight_bytes_total: u64 = 0;
+    let mut moe_weight_bytes_repackable: u64 = 0;
     let tail_limit = file_len.saturating_sub(data_start);
 
     for (idx, (off, name, ttype)) in tensors.iter().enumerate() {
@@ -408,6 +432,11 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
                         *entry = entry.saturating_add(sz);
                         if name.ends_with(".weight") {
                             moe_weight_types.insert(*ttype);
+                            moe_weight_bytes_total = moe_weight_bytes_total.saturating_add(sz);
+                            if *ttype == 2 || *ttype == 12 {
+                                moe_weight_bytes_repackable =
+                                    moe_weight_bytes_repackable.saturating_add(sz);
+                            }
                         }
                     }
                 }
@@ -558,6 +587,11 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
 
     let moe_weight_types_vec: Vec<u32> = moe_weight_types.iter().copied().collect();
     let moe_q4_0 = moe_weight_types.len() == 1 && moe_weight_types.contains(&2);
+    let moe_repack_bytes_ratio = if moe_weight_bytes_total > 0 {
+        (moe_weight_bytes_repackable as f64) / (moe_weight_bytes_total as f64)
+    } else {
+        0.0
+    };
     let moe_total_mib: f64 = moe_layers_mib.iter().sum();
     let p3_arena_mib = moe_layers_mib.iter().copied().fold(0.0_f64, f64::max);
 
@@ -569,6 +603,7 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
         has_output_weight,
         moe_q4_0,
         moe_weight_types: moe_weight_types_vec,
+        moe_repack_bytes_ratio,
         moe_total_mib,
         non_moe_mib: (non_moe_bytes as f64) / 1_048_576.0,
         gpu_non_moe_mib: (gpu_non_moe_bytes as f64) / 1_048_576.0,
