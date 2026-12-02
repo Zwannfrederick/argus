@@ -164,6 +164,7 @@ def _chat(
     moe_top_k: int,
     max_tokens: int = 64,
     lora: Optional[List[Dict[str, Any]]] = None,
+    cache_prompt: Optional[bool] = None,
 ) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "messages": [{"role": "user", "content": prompt}],
@@ -175,6 +176,8 @@ def _chat(
     }
     if lora is not None:
         payload["lora"] = lora
+    if cache_prompt is not None:
+        payload["cache_prompt"] = cache_prompt
     with httpx.Client(timeout=240.0) as client:
         r = client.post(f"{base_url}/v1/chat/completions", json=payload)
         r.raise_for_status()
@@ -246,23 +249,43 @@ def run_multi_lora_gates(base_url: str, server_pid: int, n_loaded: int) -> Dict[
     if n_loaded < 2:
         return {"skipped": True, "reason": f"need >= 2 loaded adapters, got {n_loaded}"}
 
-    prompt = "Explain in two short sentences why CPU cache lines matter for sparse matrix multiplication."
-    # 1. A (id=0) baseline
+    prompt_kv = "Explain in two short sentences why CPU cache lines matter for sparse matrix multiplication."
+    prompt_cold = "Explain in two short sentences how branch prediction impacts instruction pipelining on modern CPUs."
+
+    # 1. Cross-LoRA KV invalidation (default server --cache-ram ON):
+    #    A caches prompt_kv -> switching to B must NOT reuse A's KV (cache_n == 0).
+    #    If a 3rd adapter C is loaded, B -> C must also have cache_n == 0.
     _set_global_lora(base_url, [{"id": 0, "scale": 1.0}])
     _chat(base_url, "reset lora gate 0", moe_top_k=4, max_tokens=2)
-    res_a1 = _chat(base_url, prompt, moe_top_k=4, max_tokens=48)
+    _chat(base_url, prompt_kv, moe_top_k=4, max_tokens=48, cache_prompt=True)
+    res_a_warm = _chat(base_url, prompt_kv, moe_top_k=4, max_tokens=48, cache_prompt=True)
 
-    # 2. Switch A -> B (id=1): must invalidate KV (cache_n == 0)
     t0 = time.perf_counter()
     _set_global_lora(base_url, [{"id": 1, "scale": 1.0}])
     switch_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    res_b = _chat(base_url, prompt, moe_top_k=4, max_tokens=48)
+    res_b_kv = _chat(base_url, prompt_kv, moe_top_k=4, max_tokens=48, cache_prompt=True)
 
-    # 3. Switch B -> A (id=0): must invalidate KV AND match A1 greedy text bit-for-bit
+    res_c_cache_n: Optional[int] = None
+    if n_loaded >= 3:
+        _set_global_lora(base_url, [{"id": 2, "scale": 1.0}])
+        res_c_kv = _chat(base_url, prompt_kv, moe_top_k=4, max_tokens=24, cache_prompt=True)
+        res_c_cache_n = res_c_kv["cache_n"]
+
+    # Per-LoRA prompt-cache round-trip: switching back to A restores A's own LoRA-tagged
+    # prompt cache entry (not B's) and must match A_warm bit-for-bit.
     _set_global_lora(base_url, [{"id": 0, "scale": 1.0}])
-    res_a2 = _chat(base_url, prompt, moe_top_k=4, max_tokens=48)
+    res_a_restored = _chat(base_url, prompt_kv, moe_top_k=4, max_tokens=48, cache_prompt=True)
 
-    # 4. Repeated 12-cycle switch leak check (RSS & VRAM)
+    # 2. Cold A -> B -> A bit-exact greedy parity (cache_prompt=False isolates adapter state
+    #    from checkpoint batch-size rounding so A1 and A2 evaluate identical 1-shot prefills).
+    _set_global_lora(base_url, [{"id": 0, "scale": 1.0}])
+    res_a1 = _chat(base_url, prompt_cold, moe_top_k=4, max_tokens=48, cache_prompt=False)
+    _set_global_lora(base_url, [{"id": 1, "scale": 1.0}])
+    res_b1 = _chat(base_url, prompt_cold, moe_top_k=4, max_tokens=48, cache_prompt=False)
+    _set_global_lora(base_url, [{"id": 0, "scale": 1.0}])
+    res_a2 = _chat(base_url, prompt_cold, moe_top_k=4, max_tokens=48, cache_prompt=False)
+
+    # 3. Repeated 12-cycle switch leak check (RSS & VRAM)
     rss_before = _proc_rss_mib(server_pid)
     vram_before = _vram_used_mib()
     switch_times: List[float] = []
@@ -271,28 +294,39 @@ def run_multi_lora_gates(base_url: str, server_pid: int, n_loaded: int) -> Dict[
         ts = time.perf_counter()
         _set_global_lora(base_url, [{"id": target_id, "scale": 1.0}])
         switch_times.append(round((time.perf_counter() - ts) * 1000.0, 2))
-        _chat(base_url, f"ping {i}", moe_top_k=2, max_tokens=4)
+        _chat(base_url, f"ping {i}", moe_top_k=2, max_tokens=4, cache_prompt=False)
     rss_after = _proc_rss_mib(server_pid)
     vram_after = _vram_used_mib()
 
-    # 5. Concurrent per-request isolation (id=0 vs id=1 fired concurrently against llama-server)
+    # 4. Concurrent per-request isolation (id=0 vs id=1 fired concurrently against llama-server)
     _set_global_lora(base_url, [{"id": 0, "scale": 1.0}])
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        f0 = pool.submit(_chat, base_url, prompt, moe_top_k=4, max_tokens=48, lora=[{"id": 0, "scale": 1.0}])
-        f1 = pool.submit(_chat, base_url, prompt, moe_top_k=4, max_tokens=48, lora=[{"id": 1, "scale": 1.0}])
+        f0 = pool.submit(
+            _chat, base_url, prompt_cold, moe_top_k=4, max_tokens=48,
+            lora=[{"id": 0, "scale": 1.0}], cache_prompt=False,
+        )
+        f1 = pool.submit(
+            _chat, base_url, prompt_cold, moe_top_k=4, max_tokens=48,
+            lora=[{"id": 1, "scale": 1.0}], cache_prompt=False,
+        )
         conc_a = f0.result()
         conc_b = f1.result()
 
+    kv_inv_pass = (res_b_kv["cache_n"] == 0) and (res_c_cache_n in (None, 0))
     return {
         "loaded_adapters": n_loaded,
         "switch_ms_first": switch_ms,
         "switch_ms_median_12x": round(statistics.median(switch_times), 2),
-        "kv_invalidation_a_to_b_cache_n": res_b["cache_n"],
-        "kv_invalidation_b_to_a_cache_n": res_a2["cache_n"],
-        "kv_invalidation_pass": (res_b["cache_n"] == 0 and res_a2["cache_n"] == 0),
+        "kv_invalidation_a_to_b_cache_n": res_b_kv["cache_n"],
+        "kv_invalidation_b_to_c_cache_n": res_c_cache_n,
+        "kv_invalidation_pass": kv_inv_pass,
+        "per_lora_prompt_cache_a_restored_cache_n": res_a_restored["cache_n"],
+        "per_lora_prompt_cache_a_matches_warm": (res_a_restored["content"] == res_a_warm["content"]),
+        "adapters_diverge_on_same_prompt": (res_a1["content"] != res_b1["content"]),
+        "a_b_a_cold_cache_n": [res_a1["cache_n"], res_b1["cache_n"], res_a2["cache_n"]],
         "a_b_a_greedy_exact_parity": (res_a1["content"] == res_a2["content"]),
         "concurrent_isolation_a_matches_a1": (conc_a["content"] == res_a1["content"]),
-        "concurrent_isolation_b_matches_b": (conc_b["content"] == res_b["content"]),
+        "concurrent_isolation_b_matches_b1": (conc_b["content"] == res_b1["content"]),
         "rss_before_mib": rss_before,
         "rss_after_mib": rss_after,
         "rss_delta_mib": round(rss_after - rss_before, 1),
@@ -341,21 +375,54 @@ def main() -> None:
         "max_tokens": args.max_tokens,
     }
 
-    # 1. Baseline PROFILE=0 (perturbation reference)
-    proc0 = _start_server(
-        model=args.model,
-        lora_scales=lora_scales[:1] if lora_scales else None,
-        port=args.port,
-        extra_env={"ARGUS_AUTO": "1", "ARGUS_P3_COALESCE": "1", "ARGUS_DECODE_PROFILE": "0"},
-        log_path=log_dir / "prof0.log",
-    )
-    try:
-        p0: Dict[str, Any] = {}
-        for k in (8, 4, 2):
-            p0[f"K={k}"] = _run_repeated_profiled(base_url, prompt, moe_top_k=k, repeats=args.repeats, max_tokens=args.max_tokens)
-        report["profile_0_baseline"] = p0
-    finally:
-        _stop_server(proc0)
+    # 1. Interleaved A-B-A-B perturbation gate (PROFILE=0 vs PROFILE=1) to cancel laptop CPU thermal drift.
+    #    Uses exact same lora_scales on both modes across 2 interleaved rounds x 3 repeats = 6 paired samples/K.
+    pert_samples: Dict[int, Dict[str, List[float]]] = {
+        0: {f"K={k}": [] for k in (8, 4, 2)},
+        1: {f"K={k}": [] for k in (8, 4, 2)},
+    }
+    for rnd, p_lvl in enumerate((0, 1, 0, 1)):
+        proc_ab = _start_server(
+            model=args.model,
+            lora_scales=lora_scales or None,
+            port=args.port,
+            extra_env={"ARGUS_AUTO": "1", "ARGUS_P3_COALESCE": "1", "ARGUS_DECODE_PROFILE": str(p_lvl)},
+            log_path=log_dir / f"pert_r{rnd}_p{p_lvl}.log",
+        )
+        try:
+            _chat(base_url, "warmup pert", moe_top_k=4, max_tokens=8, cache_prompt=False)
+            for k in (8, 4, 2):
+                for i in range(3):
+                    res = _chat(base_url, prompt, moe_top_k=k, max_tokens=args.max_tokens, cache_prompt=False)
+                    pert_samples[p_lvl][f"K={k}"].append(res["tok_s"])
+        finally:
+            _stop_server(proc_ab)
+        (log_dir / f"pert_r{rnd}_p{p_lvl}.log").unlink(missing_ok=True)
+        time.sleep(2.0)
+
+    report["profile_0_baseline"] = {
+        f"K={k}": {
+            "repeats": len(pert_samples[0][f"K={k}"]),
+            "median_tok_s": round(statistics.median(pert_samples[0][f"K={k}"]), 2),
+            "samples_tok_s": pert_samples[0][f"K={k}"],
+        }
+        for k in (8, 4, 2)
+    }
+    pert: Dict[str, Any] = {}
+    for k in (8, 4, 2):
+        key = f"K={k}"
+        b_tps = round(statistics.median(pert_samples[0][key]), 2)
+        m_tps = round(statistics.median(pert_samples[1][key]), 2)
+        pct = round(((m_tps - b_tps) / b_tps) * 100.0, 2) if b_tps > 0 else 0.0
+        pert[key] = {
+            "design": "interleaved_ABAB_6_samples",
+            "baseline_tok_s": b_tps,
+            "profile1_tok_s": m_tps,
+            "profile1_samples_tok_s": pert_samples[1][key],
+            "delta_pct": pct,
+            "pass_lt_1_5pct": abs(pct) < 1.5,
+        }
+    report["perturbation_gate"] = pert
 
     # 2. Level 1 PROFILE=1 with overlap=1 (with LoRA ON, LoRA OFF, + Multi-LoRA live gates)
     proc1 = _start_server(
@@ -371,16 +438,6 @@ def main() -> None:
         for k in (8, 4, 2):
             p1_lora_on[f"K={k}"] = _run_repeated_profiled(base_url, prompt, moe_top_k=k, repeats=args.repeats, max_tokens=args.max_tokens)
         report["profile_1_overlap1_lora1"] = p1_lora_on
-
-        # Perturbation gate check (< 1.5% tolerance on median tok/s)
-        pert: Dict[str, Any] = {}
-        for k in (8, 4, 2):
-            key = f"K={k}"
-            b_tps = report["profile_0_baseline"][key]["median_tok_s"]
-            m_tps = p1_lora_on[key]["median_tok_s"]
-            pct = round(((m_tps - b_tps) / b_tps) * 100.0, 2) if b_tps > 0 else 0.0
-            pert[key] = {"baseline_tok_s": b_tps, "profile1_tok_s": m_tps, "delta_pct": pct, "pass_lt_1_5pct": abs(pct) < 1.5}
-        report["perturbation_gate"] = pert
 
         # LoRA OFF A/B (scale=0.0 on all loaded adapters)
         if lora_scales:
@@ -405,11 +462,12 @@ def main() -> None:
         report["multi_lora_gates"] = run_multi_lora_gates(base_url, proc1.pid, len(lora_scales))
     finally:
         _stop_server(proc1)
+    time.sleep(4.0)
 
     # 3. Level 1 PROFILE=1 with overlap=0 (measured real overlap delta vs overlap_upper_bound_ms!)
     proc_ov0 = _start_server(
         model=args.model,
-        lora_scales=lora_scales[:1] if lora_scales else None,
+        lora_scales=lora_scales or None,
         port=args.port,
         extra_env={
             "ARGUS_AUTO": "1",
@@ -426,11 +484,12 @@ def main() -> None:
         report["profile_1_overlap0_lora1"] = p1_ov0
     finally:
         _stop_server(proc_ov0)
+    time.sleep(4.0)
 
     # 4. Level 2 PROFILE=2 (CPU inner MUL_MAT_ID prep/compute vs ggml_barrier wait breakdown)
     proc2 = _start_server(
         model=args.model,
-        lora_scales=lora_scales[:1] if lora_scales else None,
+        lora_scales=lora_scales or None,
         port=args.port,
         extra_env={"ARGUS_AUTO": "1", "ARGUS_P3_COALESCE": "1", "ARGUS_DECODE_PROFILE": "2"},
         log_path=log_dir / "prof2_cpu.log",
