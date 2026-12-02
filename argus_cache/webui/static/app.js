@@ -1,15 +1,36 @@
 (() => {
+  "use strict";
+
   const STORE_KEY = "argus_bare_chats_v2";
+  const MD = window.ArgusMarkdown || {
+    escapeHtml: (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m])),
+    renderMarkdown: (s) => String(s ?? ""),
+  };
+
   const el = {
     sidebar: document.getElementById("sidebar"),
+    sidebarBackdrop: document.getElementById("sidebar-backdrop"),
     toggleSidebar: document.getElementById("toggle-sidebar"),
     newChat: document.getElementById("new-chat-btn"),
+    exportChat: document.getElementById("export-chat-btn"),
     chatList: document.getElementById("chat-list"),
     modelSelect: document.getElementById("model-select"),
     routingSelect: document.getElementById("routing-select"),
     loraSelect: document.getElementById("lora-select"),
+    metricsBtn: document.getElementById("metrics-btn"),
     statusDot: document.getElementById("status-dot"),
     metricsStrip: document.getElementById("metrics-strip"),
+    popover: document.getElementById("telemetry-popover"),
+    popoverClose: document.getElementById("popover-close"),
+    vramProfileSelect: document.getElementById("vram-profile-select"),
+    applyProfileBtn: document.getElementById("apply-profile-btn"),
+    telemetryDetails: document.getElementById("telemetry-details"),
+    profilerSection: document.getElementById("profiler-section"),
+    profilerDetails: document.getElementById("profiler-details"),
+    resetProfileBtn: document.getElementById("reset-profile-btn"),
+    errorBanner: document.getElementById("error-banner"),
+    errorBannerText: document.getElementById("error-banner-text"),
+    errorBannerClose: document.getElementById("error-banner-close"),
     messages: document.getElementById("messages"),
     emptyState: document.getElementById("empty-state"),
     emptySub: document.getElementById("empty-sub"),
@@ -19,6 +40,7 @@
     imgBtn: document.getElementById("img-btn"),
     imgInput: document.getElementById("img-input"),
     pendingImages: document.getElementById("pending-images"),
+    imageStorageNote: document.getElementById("image-storage-note"),
   };
 
   let chats = loadChats();
@@ -26,16 +48,58 @@
   let pendingImgs = [];
   let streaming = false;
   let loadedLoras = [];
+  let activeModelPath = "";
+  let storageWarned = false;
+
+  function showError(msg) {
+    if (!msg) return;
+    el.errorBannerText.textContent = String(msg);
+    el.errorBanner.classList.remove("hidden");
+  }
+
+  function clearError() {
+    el.errorBanner.classList.add("hidden");
+    el.errorBannerText.textContent = "";
+  }
 
   function loadChats() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
       return Array.isArray(raw) ? raw : [];
-    } catch { return []; }
+    } catch {
+      return [];
+    }
+  }
+
+  function serializeForStorage(list) {
+    return list.map((chat) => ({
+      id: chat.id,
+      title: chat.title,
+      messages: (chat.messages || []).map((m) => {
+        const imgCount = Array.isArray(m.images) ? m.images.length : Number(m.omittedImages || 0);
+        const copy = { role: m.role, text: m.text || "" };
+        if (m.thinking) copy.thinking = m.thinking;
+        if (m.meta && Object.keys(m.meta).length) copy.meta = m.meta;
+        if (imgCount > 0) copy.omittedImages = imgCount;
+        return copy;
+      }),
+    }));
   }
 
   function saveChats() {
-    localStorage.setItem(STORE_KEY, JSON.stringify(chats.slice(0, 40)));
+    const trimmed = serializeForStorage(chats.slice(0, 40));
+    for (let limit = trimmed.length; limit >= 1; limit = Math.floor(limit / 2)) {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify(trimmed.slice(0, limit)));
+        return;
+      } catch {
+        if (limit === 1) break;
+      }
+    }
+    if (!storageWarned) {
+      storageWarned = true;
+      showError("Tarayıcı depolama kotası dolu veya kapalı; sohbet geçmişi bu oturumda yalnızca bellekte tutuluyor.");
+    }
   }
 
   function createChat() {
@@ -49,25 +113,14 @@
   }
 
   function currentChat() {
-    return chats.find(c => c.id === activeId) || createChat();
+    return chats.find((c) => c.id === activeId) || createChat();
   }
 
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
-  }
-
-  function renderMarkdown(text) {
-    const blocks = String(text || "").split(/```(\w*)\n?([\s\S]*?)```/g);
-    let html = "";
-    for (let i = 0; i < blocks.length; i++) {
-      if (i % 3 === 0) {
-        const inline = esc(blocks[i]).replace(/`([^`]+)`/g, "<code>$1</code>");
-        html += inline;
-      } else if (i % 3 === 2) {
-        html += `<pre><code>${esc(blocks[i])}</code></pre>`;
-      }
+  function closeMobileSidebar() {
+    if (window.innerWidth <= 760) {
+      el.sidebar.classList.add("collapsed");
+      el.sidebarBackdrop.classList.add("hidden");
     }
-    return html;
   }
 
   function renderChatList() {
@@ -75,10 +128,10 @@
     for (const c of chats) {
       const row = document.createElement("div");
       row.className = "chat-item" + (c.id === activeId ? " active" : "");
-      row.innerHTML = `<span class="chat-item-title">${esc(c.title)}</span><button class="chat-del" title="Sil">×</button>`;
+      row.innerHTML = `<span class="chat-item-title">${MD.escapeHtml(c.title)}</span><button class="chat-del" type="button" title="Sil" aria-label="Sohbeti sil">×</button>`;
       row.addEventListener("click", (e) => {
         if (e.target.classList.contains("chat-del")) {
-          chats = chats.filter(x => x.id !== c.id);
+          chats = chats.filter((x) => x.id !== c.id);
           if (!chats.length) createChat();
           else if (activeId === c.id) activeId = chats[0].id;
           saveChats();
@@ -89,6 +142,7 @@
         activeId = c.id;
         renderChatList();
         renderMessages();
+        closeMobileSidebar();
       });
       el.chatList.appendChild(row);
     }
@@ -97,17 +151,17 @@
   function formatMeta(m) {
     if (!m) return "";
     const parts = [];
-    if (m.lora) parts.push(esc(m.lora));
-    if (m.moe_top_k_layers) parts.push(`<span class="k-tag">K=${esc(m.moe_top_k_layers)}</span>`);
-    else if (m.moe_top_k) parts.push(`<span class="k-tag">K=${m.moe_top_k}</span>`);
+    if (m.lora) parts.push(MD.escapeHtml(m.lora));
+    if (m.moe_top_k_layers) parts.push(`<span class="k-tag">K=${MD.escapeHtml(m.moe_top_k_layers)}</span>`);
+    else if (m.moe_top_k) parts.push(`<span class="k-tag">K=${Number(m.moe_top_k)}</span>`);
     if (typeof m.voc === "number") parts.push(`VoC ${m.voc.toFixed(2)}`);
     if (m.kv_preserved) parts.push("KV-reuse");
-    if (m.tok_s) parts.push(`${m.tok_s} tok/s`);
-    if (m.cached_n) parts.push(`cache ${m.cached_n}`);
+    if (m.tok_s) parts.push(`${Number(m.tok_s).toFixed(1)} tok/s`);
+    if (m.cached_n) parts.push(`cache ${Number(m.cached_n)}`);
     return parts.join(" · ");
   }
 
-  function buildTurnNode(msg) {
+  function buildTurnNode(msg, isLastAssistant) {
     const wrap = document.createElement("div");
     wrap.className = "turn " + (msg.role === "user" ? "turn-user" : "turn-assistant");
     if (msg.role === "user") {
@@ -115,9 +169,15 @@
         for (const src of msg.images) {
           const im = document.createElement("img");
           im.src = src;
+          im.alt = "Eklenen görsel";
           im.className = "thumb";
           wrap.appendChild(im);
         }
+      } else if (msg.omittedImages) {
+        const note = document.createElement("div");
+        note.className = "img-omitted-note";
+        note.textContent = `[${msg.omittedImages} görsel yalnızca önceki oturumda tutuldu]`;
+        wrap.appendChild(note);
       }
       const b = document.createElement("div");
       b.className = "bubble";
@@ -127,17 +187,30 @@
       if (msg.thinking) {
         const det = document.createElement("details");
         det.className = "think-box";
-        det.innerHTML = `<summary>Düşünme</summary><div class="think-body">${esc(msg.thinking)}</div>`;
+        det.innerHTML = `<summary>Düşünme</summary><div class="think-body">${MD.escapeHtml(msg.thinking)}</div>`;
         wrap.appendChild(det);
       }
       const body = document.createElement("div");
       body.className = "body";
-      body.innerHTML = renderMarkdown(msg.text || "");
+      body.innerHTML = MD.renderMarkdown(msg.text || "");
       wrap.appendChild(body);
+
+      const footer = document.createElement("div");
+      footer.className = "turn-footer";
       const meta = document.createElement("div");
       meta.className = "turn-meta";
       meta.innerHTML = formatMeta(msg.meta);
-      wrap.appendChild(meta);
+      footer.appendChild(meta);
+
+      if (isLastAssistant && !streaming) {
+        const regen = document.createElement("button");
+        regen.type = "button";
+        regen.className = "regen-btn";
+        regen.textContent = "↻ Yeniden Üret";
+        regen.onclick = () => regenerateLast();
+        footer.appendChild(regen);
+      }
+      wrap.appendChild(footer);
     }
     return wrap;
   }
@@ -150,14 +223,18 @@
       el.emptyState.classList.remove("hidden");
       return;
     }
-    for (const m of chat.messages) el.messages.appendChild(buildTurnNode(m));
+    const lastIdx = chat.messages.length - 1;
+    chat.messages.forEach((m, idx) => {
+      const isLastAssistant = idx === lastIdx && m.role === "assistant";
+      el.messages.appendChild(buildTurnNode(m, isLastAssistant));
+    });
     el.messages.scrollTop = el.messages.scrollHeight;
   }
 
   function buildApiMessages(chat) {
-    return chat.messages.map(m => {
+    return chat.messages.map((m) => {
       if (m.role === "user" && m.images?.length) {
-        const parts = m.images.map(url => ({ type: "image_url", image_url: { url } }));
+        const parts = m.images.map((url) => ({ type: "image_url", image_url: { url } }));
         if (m.text) parts.push({ type: "text", text: m.text });
         return { role: "user", content: parts };
       }
@@ -167,15 +244,25 @@
 
   function renderPendingImages() {
     el.pendingImages.innerHTML = "";
-    el.pendingImages.classList.toggle("hidden", !pendingImgs.length);
+    const hasImgs = pendingImgs.length > 0;
+    el.pendingImages.classList.toggle("hidden", !hasImgs);
+    el.imageStorageNote.classList.toggle("hidden", !hasImgs);
     pendingImgs.forEach((src, idx) => {
       const chip = document.createElement("div");
       chip.className = "pending-chip";
-      chip.innerHTML = `<img src="${src}" alt="ek"><button type="button">×</button>`;
-      chip.querySelector("button").onclick = () => {
+      const img = document.createElement("img");
+      img.src = src;
+      img.alt = "ek";
+      const del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "×";
+      del.setAttribute("aria-label", "Görseli kaldır");
+      del.onclick = () => {
         pendingImgs.splice(idx, 1);
         renderPendingImages();
       };
+      chip.appendChild(img);
+      chip.appendChild(del);
       el.pendingImages.appendChild(chip);
     });
   }
@@ -185,31 +272,17 @@
     el.sendBtn.textContent = on ? "■" : "↑";
     el.sendBtn.classList.toggle("stop", on);
     el.sendBtn.title = on ? "Durdur" : "Gönder";
+    el.sendBtn.setAttribute("aria-label", on ? "Durdur" : "Gönder");
   }
 
   async function stopStreaming() {
     try { await fetch("/api/chat/stop", { method: "POST" }); } catch {}
   }
 
-  async function sendMessage() {
-    if (streaming) return;
-    const text = el.prompt.value.trim();
-    if (!text && !pendingImgs.length) return;
-
-    const chat = currentChat();
-    if (!chat.messages.length && text) {
-      chat.title = text.slice(0, 42);
-      renderChatList();
-    }
-    chat.messages.push({ role: "user", text, images: pendingImgs.slice() });
-    const apiMessages = buildApiMessages(chat);
-
+  async function streamAssistantTurn(chat, apiMessages) {
+    clearError();
     const assistantMsg = { role: "assistant", text: "", thinking: "", meta: {} };
     chat.messages.push(assistantMsg);
-    pendingImgs = [];
-    el.prompt.value = "";
-    el.prompt.style.height = "auto";
-    renderPendingImages();
     renderMessages();
 
     const turnEl = el.messages.lastElementChild;
@@ -217,25 +290,35 @@
     const metaEl = turnEl.querySelector(".turn-meta");
     let thinkEl = null;
 
+    const reqBody = {
+      messages: apiMessages,
+      routing: el.routingSelect.value,
+      think_k: 4,
+      temperature: 0.6,
+      max_tokens: 2048,
+    };
+    if (loadedLoras.length) {
+      reqBody.lora_id = Number(el.loraSelect.value);
+    }
+
     setStreaming(true);
     try {
       const resp = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: apiMessages,
-          routing: el.routingSelect.value,
-          think_k: 4,
-          temperature: 0.6,
-          max_tokens: 2048,
-        }),
+        body: JSON.stringify(reqBody),
       });
       if (!resp.ok || !resp.body) {
         const errText = await resp.text().catch(() => "");
-        assistantMsg.text = `[HTTP ${resp.status}: ${errText.slice(0, 300) || "İstek başarısız"}]`;
-        bodyEl.innerHTML = renderMarkdown(assistantMsg.text);
+        const friendly = resp.status === 429 || resp.status === 503
+          ? "Sunucu şu an yoğun (kuyruk dolu); lütfen birkaç saniye sonra tekrar deneyin."
+          : `İstek başarısız (HTTP ${resp.status}): ${errText.slice(0, 260) || "Bilinmeyen hata"}`;
+        assistantMsg.text = `[${friendly}]`;
+        bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+        showError(friendly);
         return;
       }
+
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
@@ -270,26 +353,136 @@
               thinkEl.textContent = assistantMsg.thinking;
             } else if (evName === "token") {
               assistantMsg.text += data.text || "";
-              bodyEl.innerHTML = renderMarkdown(assistantMsg.text);
+              bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
             } else if (evName === "done") {
               Object.assign(assistantMsg.meta, data);
               metaEl.innerHTML = formatMeta(assistantMsg.meta);
               if (thinkEl) thinkEl.parentElement.open = false;
             } else if (evName === "error") {
-              assistantMsg.text += `\n[Hata: ${data.message || "bilinmiyor"}]`;
-              bodyEl.innerHTML = renderMarkdown(assistantMsg.text);
+              const em = data.message || "bilinmiyor";
+              assistantMsg.text += `\n\n[Hata: ${em}]`;
+              bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+              showError(em);
             }
             if (nearBottom) el.messages.scrollTop = el.messages.scrollHeight;
           }
         }
       }
     } catch (err) {
-      assistantMsg.text += `\n[Bağlantı hatası: ${err.message}]`;
-      bodyEl.innerHTML = renderMarkdown(assistantMsg.text);
+      const msg = `Bağlantı hatası: ${err.message}`;
+      assistantMsg.text += `\n\n[${msg}]`;
+      bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+      showError(msg);
     } finally {
       setStreaming(false);
       saveChats();
+      renderMessages();
       refreshStatus();
+    }
+  }
+
+  async function sendMessage() {
+    if (streaming) return;
+    const text = el.prompt.value.trim();
+    if (!text && !pendingImgs.length) return;
+
+    const chat = currentChat();
+    if (!chat.messages.length && text) {
+      chat.title = text.slice(0, 42);
+      renderChatList();
+    }
+    chat.messages.push({ role: "user", text, images: pendingImgs.slice() });
+    const apiMessages = buildApiMessages(chat);
+
+    pendingImgs = [];
+    el.prompt.value = "";
+    el.prompt.style.height = "auto";
+    renderPendingImages();
+
+    await streamAssistantTurn(chat, apiMessages);
+  }
+
+  async function regenerateLast() {
+    if (streaming) return;
+    const chat = currentChat();
+    if (!chat.messages.length) return;
+    if (chat.messages[chat.messages.length - 1].role === "assistant") {
+      chat.messages.pop();
+    }
+    if (!chat.messages.length) return;
+    const apiMessages = buildApiMessages(chat);
+    await streamAssistantTurn(chat, apiMessages);
+  }
+
+  function exportActiveChatMarkdown() {
+    const chat = currentChat();
+    const lines = [`# ${chat.title || "ARGUS Sohbet"}`, ""];
+    for (const m of chat.messages) {
+      lines.push(m.role === "user" ? "## Kullanıcı" : "## ARGUS");
+      lines.push("");
+      if (m.thinking) {
+        lines.push("<details><summary>Düşünme</summary>");
+        lines.push("");
+        lines.push(m.thinking);
+        lines.push("");
+        lines.push("</details>");
+        lines.push("");
+      }
+      lines.push(m.text || "");
+      lines.push("");
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(chat.title || "argus-chat").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function renderTelemetryPopover(st) {
+    const rows = [
+      ["Model", st.model_name || "Yüklü değil"],
+      ["Bağlam", st.context_length ? `${st.context_length}` : "—"],
+      ["VRAM", st.vram?.total_mib ? `${st.vram.used_mib} / ${st.vram.total_mib} MiB` : "Uyku / CPU"],
+      ["RAM", st.ram?.total_gib ? `${st.ram.used_gib} / ${st.ram.total_gib} GiB` : "—"],
+    ];
+    if (st.argus) {
+      const a = st.argus;
+      rows.push(["P3 Tampon", `${a.p3_buffers_active ?? (a.p3_ready ? 1 : 0)} (ov=${a.p3_dma_overlapped_layers ?? 0})`]);
+      if (a.ram_pinned_layers != null) {
+        rows.push(["RAM MoE", `${a.ram_pinned_layers} pin · ${a.ram_reclaimed_mib ?? 0} MiB geri`]);
+      }
+      if (a.kv_mirror_layers != null) {
+        rows.push(["KV Mirror", `${a.kv_mirror_layers} katman`]);
+      }
+    }
+    el.telemetryDetails.innerHTML = rows
+      .map(([k, v]) => `<dt>${MD.escapeHtml(k)}</dt><dd>${MD.escapeHtml(v)}</dd>`)
+      .join("");
+
+    const prof = st.argus?.decode_profile;
+    if (prof && prof.enabled) {
+      el.profilerSection.classList.remove("hidden");
+      const pRows = [
+        ["Token", String(prof.tokens ?? 0)],
+        ["Wall / tok", `${Number(prof.decode_wall_ms ?? 0).toFixed(2)} ms`],
+        ["CPU Split", `${Number(prof.cpu_split_ms ?? 0).toFixed(2)} ms`],
+        ["GPU Pre HW", `${Number(prof.gpu_pre_hw_ms ?? 0).toFixed(2)} ms`],
+        ["Split / tok", Number(prof.splits_per_tok ?? 0).toFixed(1)],
+        ["Overlap / tok", Number(prof.overlap_launches_per_tok ?? 0).toFixed(1)],
+      ];
+      el.profilerDetails.innerHTML = pRows
+        .map(([k, v]) => `<dt>${MD.escapeHtml(k)}</dt><dd>${MD.escapeHtml(v)}</dd>`)
+        .join("");
+    } else {
+      el.profilerSection.classList.add("hidden");
+    }
+
+    if (st.vram_profile && document.activeElement !== el.vramProfileSelect) {
+      el.vramProfileSelect.value = st.vram_profile;
     }
   }
 
@@ -313,8 +506,10 @@
         opt.value = m.path;
         opt.textContent = `${m.name} (${m.size_gib}G)`;
         opt.selected = !!m.active;
+        if (m.active) activeModelPath = m.path;
         el.modelSelect.appendChild(opt);
       }
+      if (!activeModelPath && models[0]) activeModelPath = models[0].path;
     } catch {}
   }
 
@@ -324,21 +519,24 @@
       const st = await r.json();
       el.statusDot.className = "dot " + (st.backend_ok ? "online" : "offline");
       el.imgBtn.classList.toggle("hidden", !st.vision_enabled);
+      if (st.model_path) activeModelPath = st.model_path;
 
       const parts = [];
       if (st.vram?.total_mib) parts.push(`VRAM ${st.vram.used_mib}/${st.vram.total_mib}M`);
       if (st.ram?.total_gib) parts.push(`RAM ${st.ram.used_gib}/${st.ram.total_gib}G`);
       if (st.argus?.moe_top_k) parts.push(`K=${st.argus.moe_top_k}`);
-      else if (st.argus?.p3_ready) parts.push("P3");
+      else if (st.argus?.p3_ready) parts.push(`P3×${st.argus.p3_buffers_active || 1}`);
       el.metricsStrip.textContent = st.backend_ok ? (parts.join(" · ") || "Hazır") : "Motor kapalı";
       el.emptySub.textContent = st.backend_ok
-        ? `${st.model_name}${st.voc ? " · VoC aktif" : ""}`
-        : "llama-server kapalı — ./scripts/argus_ctl.sh start";
+        ? `${st.model_name}${st.vram_profile ? ` · ${st.vram_profile}` : ""}`
+        : "Backend kapalı — argus start";
+
+      renderTelemetryPopover(st);
 
       const loras = st.loras || [];
       loadedLoras = loras;
       if (loras.length) {
-        const activeEntry = loras.find(a => Number(a.scale) > 0);
+        const activeEntry = loras.find((a) => Number(a.scale) > 0);
         const curVal = activeEntry ? String(activeEntry.id) : "-1";
         if (document.activeElement !== el.loraSelect) {
           el.loraSelect.innerHTML = "";
@@ -365,8 +563,91 @@
     }
   }
 
-  el.toggleSidebar.onclick = () => el.sidebar.classList.toggle("collapsed");
-  el.newChat.onclick = () => createChat();
+  async function switchModelOrProfile(modelPath, vramProfile) {
+    const targetPath = modelPath || el.modelSelect.value || activeModelPath;
+    if (!targetPath) {
+      showError("Değiştirilecek geçerli bir GGUF modeli seçili değil.");
+      return;
+    }
+    clearError();
+    el.modelSelect.disabled = true;
+    el.applyProfileBtn.disabled = true;
+    el.metricsStrip.textContent = "Model yükleniyor…";
+    try {
+      const r = await fetch("/api/models/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model_path: targetPath,
+          enable_vision: true,
+          vram_profile: vramProfile || el.vramProfileSelect.value || "balanced",
+        }),
+      });
+      if (!r.ok) {
+        const detail = await r.text().catch(() => "");
+        showError(`Model/profil değiştirilemedi (HTTP ${r.status}): ${detail.slice(0, 220)}`);
+      }
+    } catch (err) {
+      showError(`Model değiştirme bağlantı hatası: ${err.message}`);
+    } finally {
+      el.modelSelect.disabled = false;
+      el.applyProfileBtn.disabled = false;
+      refreshModels();
+      refreshStatus();
+    }
+  }
+
+  function setPopoverOpen(open) {
+    el.popover.classList.toggle("hidden", !open);
+    el.metricsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  el.toggleSidebar.onclick = () => {
+    const willCollapse = !el.sidebar.classList.contains("collapsed");
+    el.sidebar.classList.toggle("collapsed", willCollapse);
+    if (window.innerWidth <= 760) {
+      el.sidebarBackdrop.classList.toggle("hidden", willCollapse);
+    }
+  };
+  el.sidebarBackdrop.onclick = closeMobileSidebar;
+  el.newChat.onclick = () => { createChat(); closeMobileSidebar(); };
+  el.exportChat.onclick = exportActiveChatMarkdown;
+  el.errorBannerClose.onclick = clearError;
+
+  el.metricsBtn.onclick = () => setPopoverOpen(el.popover.classList.contains("hidden"));
+  el.popoverClose.onclick = () => setPopoverOpen(false);
+  document.addEventListener("click", (e) => {
+    if (!el.popover.classList.contains("hidden") && !el.popover.contains(e.target) && !el.metricsBtn.contains(e.target)) {
+      setPopoverOpen(false);
+    }
+  });
+
+  el.applyProfileBtn.onclick = () => switchModelOrProfile(el.modelSelect.value, el.vramProfileSelect.value);
+  el.resetProfileBtn.onclick = async () => {
+    el.resetProfileBtn.disabled = true;
+    try {
+      const r = await fetch("/api/profile/reset", { method: "POST" });
+      if (!r.ok) showError(`Profiler sıfırlanamadı (HTTP ${r.status}).`);
+    } catch (err) {
+      showError(`Profiler sıfırlama hatası: ${err.message}`);
+    } finally {
+      el.resetProfileBtn.disabled = false;
+      refreshStatus();
+    }
+  };
+
+  el.messages.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".code-copy-btn");
+    if (!btn) return;
+    const code = btn.closest(".code-block")?.querySelector("pre code")?.textContent || "";
+    try {
+      await navigator.clipboard.writeText(code);
+      btn.textContent = "Kopyalandı";
+      setTimeout(() => { btn.textContent = "Kopyala"; }, 1400);
+    } catch {
+      btn.textContent = "Hata";
+    }
+  });
 
   el.loraSelect.onchange = async () => {
     if (!loadedLoras.length) return;
@@ -374,35 +655,20 @@
     const adapters = chosen < 0 ? [] : [{ id: chosen, scale: 1.0 }];
     el.loraSelect.disabled = true;
     try {
-      await fetch("/api/loras", {
+      const r = await fetch("/api/loras", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ adapters }),
       });
-    } catch {}
+      if (!r.ok) showError(`LoRA güncellenemedi (HTTP ${r.status}).`);
+    } catch (err) {
+      showError(`LoRA güncelleme hatası: ${err.message}`);
+    }
     el.loraSelect.disabled = false;
     refreshStatus();
   };
 
-  el.modelSelect.onchange = async () => {
-    const path = el.modelSelect.value;
-    if (!path) return;
-    el.modelSelect.disabled = true;
-    el.metricsStrip.textContent = "Model yükleniyor…";
-    try {
-      const r = await fetch("/api/models/switch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model_path: path, enable_vision: true }),
-      });
-      if (!r.ok) el.metricsStrip.textContent = "Model değiştirilemedi";
-    } catch {
-      el.metricsStrip.textContent = "Bağlantı hatası";
-    } finally {
-      el.modelSelect.disabled = false;
-      refreshStatus();
-    }
-  };
+  el.modelSelect.onchange = () => switchModelOrProfile(el.modelSelect.value, el.vramProfileSelect.value);
 
   el.imgInput.onchange = () => {
     const f = el.imgInput.files?.[0];
@@ -434,6 +700,9 @@
     else sendMessage();
   });
 
+  if (window.innerWidth <= 760) {
+    el.sidebar.classList.add("collapsed");
+  }
   renderChatList();
   renderMessages();
   refreshModels();

@@ -8,21 +8,26 @@
 </head>
 <body>
   <div class="shell">
-    <aside id="sidebar" class="sidebar">
+    <aside id="sidebar" class="sidebar" aria-label="Sohbet geçmişi">
       <div class="sidebar-head">
         <span class="brand">ARGUS</span>
-        <button id="new-chat-btn" class="btn-ghost" title="Yeni sohbet">+ Yeni</button>
+        <div class="sidebar-actions">
+          <button id="export-chat-btn" class="btn-ghost" type="button" title="Sohbeti Markdown olarak indir" aria-label="Sohbeti Markdown olarak indir">↓ .md</button>
+          <button id="new-chat-btn" class="btn-ghost" type="button" title="Yeni sohbet">+ Yeni</button>
+        </div>
       </div>
       <nav id="chat-list" class="chat-list" aria-label="Sohbetler"></nav>
     </aside>
 
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
     <div class="main">
       <header class="topbar">
         <div class="topbar-left">
-          <button id="toggle-sidebar" class="icon-btn" title="Kenar çubuğu" aria-label="Kenar çubuğu">☰</button>
+          <button id="toggle-sidebar" class="icon-btn" type="button" title="Kenar çubuğu" aria-label="Kenar çubuğu">☰</button>
           <select id="model-select" class="select-clean" aria-label="Model"></select>
           <select id="routing-select" class="select-clean" aria-label="Hesaplama yönlendirme">
-            <option value="auto">Auto VoC (K=2/4/8)</option>
+            <option value="auto">Auto K (VoC)</option>
             <option value="fast">Hızlı (K=2)</option>
             <option value="balanced">Dengeli (K=4 + Think)</option>
             <option value="deep">Derin (K=8 + Think)</option>
@@ -31,10 +36,50 @@
           <select id="lora-select" class="select-clean hidden" aria-label="LoRA kaseti"></select>
         </div>
         <div class="topbar-right">
-          <span id="status-dot" class="dot offline"></span>
-          <span id="metrics-strip" class="metrics-strip">Bağlanıyor…</span>
+          <button
+            id="metrics-btn"
+            class="metrics-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="telemetry-popover"
+            title="Donanım ve profiler ayrıntıları"
+          >
+            <span id="status-dot" class="dot offline"></span>
+            <span id="metrics-strip" class="metrics-strip">Bağlanıyor…</span>
+          </button>
+          <section id="telemetry-popover" class="popover hidden" aria-label="Donanım ve profiler ayrıntıları">
+            <div class="popover-head">
+              <span class="popover-title">Donanım &amp; Profil</span>
+              <button id="popover-close" class="icon-btn-sm" type="button" aria-label="Paneli kapat">×</button>
+            </div>
+            <div class="popover-row">
+              <label for="vram-profile-select">VRAM Profili</label>
+              <div class="popover-inline">
+                <select id="vram-profile-select" class="select-clean" aria-label="VRAM Profili">
+                  <option value="balanced">balanced</option>
+                  <option value="decode">decode</option>
+                  <option value="prefill">prefill</option>
+                  <option value="coexist">coexist</option>
+                </select>
+                <button id="apply-profile-btn" class="btn-ghost" type="button">Uygula</button>
+              </div>
+            </div>
+            <dl id="telemetry-details" class="telemetry-dl"></dl>
+            <div id="profiler-section" class="profiler-section hidden">
+              <div class="popover-subhead">
+                <span>Decode Profiler</span>
+                <button id="reset-profile-btn" class="btn-ghost btn-sm" type="button">Sıfırla</button>
+              </div>
+              <dl id="profiler-details" class="telemetry-dl"></dl>
+            </div>
+          </section>
         </div>
       </header>
+
+      <div id="error-banner" class="error-banner hidden" role="alert">
+        <span id="error-banner-text"></span>
+        <button id="error-banner-close" class="icon-btn-sm" type="button" aria-label="Uyarıyı kapat">×</button>
+      </div>
 
       <main id="messages" class="messages" aria-live="polite">
         <div id="empty-state" class="empty-state">
@@ -45,17 +90,21 @@
 
       <footer class="composer-wrap">
         <div id="pending-images" class="pending-images hidden"></div>
+        <p id="image-storage-note" class="storage-note hidden">
+          Görseller yalnızca bu oturumda tutulur; tarayıcı sohbet geçmişine (localStorage) kaydedilmez.
+        </p>
         <form id="composer" class="composer">
-          <label id="img-btn" class="icon-btn hidden" title="Görsel ekle">
+          <label id="img-btn" class="icon-btn hidden" title="Görsel ekle" aria-label="Görsel ekle">
             +
             <input id="img-input" type="file" accept="image/*" hidden>
           </label>
-          <textarea id="prompt" rows="1" placeholder="Bir mesaj yazın…" autocomplete="off"></textarea>
-          <button id="send-btn" type="submit" class="send-btn" title="Gönder">↑</button>
+          <textarea id="prompt" rows="1" placeholder="Bir mesaj yazın…" autocomplete="off" aria-label="Mesaj"></textarea>
+          <button id="send-btn" type="submit" class="send-btn" title="Gönder" aria-label="Gönder">↑</button>
         </form>
       </footer>
     </div>
   </div>
+  <script src="/static/markdown.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

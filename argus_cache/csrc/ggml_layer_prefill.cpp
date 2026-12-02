@@ -33,6 +33,7 @@ struct Cache {
     std::unordered_map<const ggml_tensor *, ggml_tensor *> slot_copies[2];
     int active_slot = 0;                                       // slot currently bound to argus_expert_tensor()
     int active_buffers = 1;                                    // 1 = single-buffer sync, 2 = double-buffer async DMA
+    bool p3_session_active = false;                            // guards against unsupported concurrent P3 prefill
     ArgusP3Dma * dma = nullptr;                                // persistent CUDA copy stream + 32 MiB pinned bounce ring
     std::vector<uint8_t> sync_unrepack_buf;                    // reusable 16 MiB staging buffer for 1-slot CPU_REPACK fallback
     // Lives until the process exits: freeing device memory from a static destructor would run
@@ -147,8 +148,20 @@ size_t argus_expert_cache_bytes(const ArgusNamedTensors & model_tensors, int n_l
 
 bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_layer, ggml_backend_dev_t dev) {
     std::lock_guard<std::mutex> guard(cache_lock);
-    if (cache.bytes) { return true; }
     const size_t bytes = argus_expert_cache_bytes(model_tensors, n_layer, dev);
+    if (cache.bytes) {
+        if (cache.p3_session_active || cache.dev != dev || (bytes > 0 && bytes != cache.bytes)) {
+            std::fprintf(stderr,
+                         "ARGUS P3 ERROR: global expert cache already reserved (%.1f MiB, dev=%p, active=%d); "
+                         "refusing mismatched or concurrent multi-context reservation (%.1f MiB, dev=%p). "
+                         "Use single-context (-np 1).\n",
+                         cache.bytes / 1048576.0, static_cast<void *>(cache.dev), cache.p3_session_active ? 1 : 0,
+                         bytes / 1048576.0, static_cast<void *>(dev));
+            throw std::runtime_error(
+                "ARGUS P3 expert cache does not support multiple concurrent contexts or mismatched device/size; run with -np 1");
+        }
+        return true;
+    }
     if (!bytes) { return false; }
     cache.dev = dev;
     auto & tel = argus_telemetry_state();
@@ -217,7 +230,14 @@ void argus_expert_cache_prefetch(const std::vector<ggml_tensor *> & experts) {
 
 int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
     std::lock_guard<std::mutex> guard(cache_lock);
+    if (cache.p3_session_active) {
+        std::fprintf(stderr,
+                     "ARGUS P3 ERROR: concurrent P3 prefill session detected on global cache; "
+                     "multi-context/multi-slot P3 is unsupported (use -np 1).\n");
+        throw std::runtime_error("ARGUS P3 does not support concurrent prefill sessions; run with -np 1");
+    }
     auto & tel = argus_telemetry_state();
+    cache.p3_session_active = true;
     cache.active_slot = 0;
     cache.active_buffers = 1;
     tel.p3_buffers_active.store(1, std::memory_order_relaxed);
@@ -475,6 +495,7 @@ void argus_expert_cache_unload() {
     }
     cache.active_slot = 0;
     cache.active_buffers = 1;
+    cache.p3_session_active = false;
     if (cache.buffer_slot1) {
         ggml_backend_buffer_free(cache.buffer_slot1);
         cache.buffer_slot1 = nullptr;

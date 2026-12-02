@@ -20,7 +20,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from argus_cache import __version__
 from argus_cache.adapters.llama_server import (
+    VRAM_PROFILES,
     inspect_gguf_layout,
     match_mmproj_for_model,
     plan_multi_lora_scales,
@@ -34,7 +36,7 @@ CONFIG_FILE = RUNTIME_DIR / "config.json"
 BACKEND_PID_FILE = RUNTIME_DIR / "backend.pid"
 STATIC_DIR = Path(__file__).parent / "static"
 MODELS_DIR = PROJECT_ROOT / "scratch" / "models"
-_DGPU_RUNTIME_STATUS = Path("/sys/bus/pci/devices/0000:01:00.0/power/runtime_status")
+_PCI_DEVICES_DIR = Path("/sys/bus/pci/devices")
 _EXCLUDED_PREFIXES = ("mmproj-", "mtp-", "dspark-", "dflash-")
 _MIN_MODEL_BYTES = 100 * 1024 * 1024
 
@@ -63,13 +65,45 @@ def _read_ram_summary() -> Dict[str, float]:
         return {}
 
 
+def _nvidia_runtime_status_paths(pci_dir: Optional[Path] = None) -> List[Path]:
+    root = _PCI_DEVICES_DIR if pci_dir is None else pci_dir
+    paths: List[Path] = []
+    if not root.is_dir():
+        return paths
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return paths
+    for dev in entries:
+        try:
+            vendor = (dev / "vendor").read_text(encoding="utf-8").strip().lower()
+            if vendor != "0x10de":
+                continue
+            pci_class = (dev / "class").read_text(encoding="utf-8").strip().lower()
+            if not (pci_class.startswith("0x0300") or pci_class.startswith("0x0302")):
+                continue
+            status_path = dev / "power" / "runtime_status"
+            if status_path.is_file():
+                paths.append(status_path)
+        except OSError:
+            continue
+    return paths
+
+
 def _read_vram_summary(*, allow_wake: bool = True) -> Dict[str, int]:
     if not allow_wake:
-        try:
-            if _DGPU_RUNTIME_STATUS.is_file() and _DGPU_RUNTIME_STATUS.read_text(encoding="utf-8").strip() != "active":
+        status_paths = _nvidia_runtime_status_paths()
+        if status_paths:
+            any_active = False
+            for sp in status_paths:
+                try:
+                    if sp.read_text(encoding="utf-8").strip() == "active":
+                        any_active = True
+                        break
+                except OSError:
+                    continue
+            if not any_active:
                 return {}
-        except OSError:
-            pass
     try:
         r = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
@@ -194,6 +228,7 @@ class ModelSwitchReq(BaseModel):
     model_path: str
     enable_vision: bool = True
     num_ctx: Optional[int] = None
+    vram_profile: Optional[str] = None
 
 
 class LoraScaleReq(BaseModel):
@@ -205,7 +240,7 @@ def create_app(
     upstream_url: str = "http://127.0.0.1:8080/v1",
     voc_dir: Optional[str | Path] = None,
 ) -> FastAPI:
-    app = FastAPI(title="ARGUS Chat", version="2.0.0")
+    app = FastAPI(title="ARGUS Chat", version=__version__)
     up_v1 = upstream_url.rstrip("/")
     up_base = up_v1[:-3] if up_v1.endswith("/v1") else up_v1
     app.state.upstream_v1 = up_v1
@@ -275,6 +310,7 @@ def create_app(
 
         vram = await asyncio.to_thread(_read_vram_summary, allow_wake=backend_ok) if backend_ok else {}
         ram = _read_ram_summary()
+        cfg = _read_config()
         return {
             "backend_ok": backend_ok,
             "model_name": model_name,
@@ -282,6 +318,7 @@ def create_app(
             "context_length": n_ctx,
             "n_layers": n_layers,
             "vision_enabled": vision_enabled,
+            "vram_profile": str(cfg.get("vram_profile") or "balanced"),
             "argus": argus_tel,
             "loras": loras,
             "voc": voc_gate.info() if voc_gate else None,
@@ -289,6 +326,18 @@ def create_app(
             "ram": ram,
             "busy": bool(active_task["current"] and not active_task["current"].done()),
         }
+
+    @app.post("/api/profile/reset")
+    async def api_profile_reset() -> Dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                r = await client.get(f"{up_base}/props", params={"reset_profile": "1"})
+                if r.status_code == 200:
+                    data = r.json()
+                    return {"ok": True, "argus": data.get("argus") if isinstance(data, dict) else None}
+                raise HTTPException(status_code=502, detail=f"Backend HTTP {r.status_code}")
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Profiler sıfırlanamadı: {exc}") from exc
 
     @app.get("/api/models")
     async def api_models() -> Dict[str, Any]:
@@ -309,6 +358,13 @@ def create_app(
             cfg.pop("mmproj", None)
         if req.num_ctx and int(req.num_ctx) >= 4096:
             cfg["num_ctx"] = int(req.num_ctx)
+        if req.vram_profile is not None:
+            if req.vram_profile not in VRAM_PROFILES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Geçersiz vram_profile: {req.vram_profile!r} (izin verilen: {', '.join(VRAM_PROFILES)})",
+                )
+            cfg["vram_profile"] = req.vram_profile
         vram_now = await asyncio.to_thread(_read_vram_summary, allow_wake=True)
         free_mib = (
             float(vram_now["total_mib"] - vram_now["used_mib"])
@@ -336,12 +392,15 @@ def create_app(
         cfg.setdefault("llama_server_port", 8080)
         cfg.setdefault("kv_cache_type", "q4_0")
         cfg.setdefault("flash_attn", "on")
-        cfg.setdefault("load_mode", "mmap")
+        cfg.setdefault("load_mode", "auto")
         cfg["spec_type"] = None
 
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as fp:
+            fp.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+            fp.flush()
+            os.fsync(fp.fileno())
         tmp.replace(CONFIG_FILE)
 
         await asyncio.to_thread(_restart_llm_backend, int(cfg.get("llama_server_port") or 8080))

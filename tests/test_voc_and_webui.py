@@ -531,3 +531,81 @@ def test_webui_multi_lora_cassette_switch_and_per_request_isolation(tmp_path, mo
     sw_base = client.post("/api/loras", json={"adapters": []})
     assert sw_base.status_code == 200
     assert all(a["scale"] == 0.0 for a in sw_base.json()["adapters"])
+
+
+def test_webui_model_switch_preserves_auto_load_mode_and_vram_profile(tmp_path, monkeypatch):
+    import argus_cache.webui.server as srv_mod
+
+    cfg_file = tmp_path / "config.json"
+    model_file = tmp_path / "gemma4.gguf"
+    _write_shaped_gguf(
+        model_file,
+        [("general.architecture", 8, "gemma4"), ("general.type", 8, "model"), ("gemma4.block_count", 4, 2)],
+        [("blk.0.attn_q.weight", (64, 64), 0)],
+    )
+    monkeypatch.setattr(srv_mod, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(srv_mod, "_read_vram_summary", lambda allow_wake=True: {"used_mib": 400, "total_mib": 4096})
+    monkeypatch.setattr(srv_mod, "_restart_llm_backend", lambda port: None)
+
+    class _OkResp:
+        status_code = 200
+
+        def json(self):
+            return {"argus": {"p3_ready": True}}
+
+    class _OkClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, **kwargs):
+            return _OkResp()
+
+    monkeypatch.setattr(srv_mod.httpx, "AsyncClient", _OkClient)
+
+    app = create_app(upstream_url="http://127.0.0.1:18999/v1", voc_dir=tmp_path)
+    client = TestClient(app)
+
+    bad = client.post(
+        "/api/models/switch",
+        json={"model_path": str(model_file), "vram_profile": "invalid_mode"},
+    )
+    assert bad.status_code == 400
+
+    ok = client.post(
+        "/api/models/switch",
+        json={"model_path": str(model_file), "vram_profile": "decode"},
+    )
+    assert ok.status_code == 200
+    saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert saved["load_mode"] == "auto"
+    assert saved["vram_profile"] == "decode"
+
+    rst = client.post("/api/profile/reset")
+    assert rst.status_code == 200
+    assert rst.json()["ok"] is True
+    assert client.get("/static/markdown.js").status_code == 200
+
+
+def test_dynamic_nvidia_pci_d3cold_skips_nvidia_smi_on_non_default_slot(tmp_path, monkeypatch):
+    import argus_cache.webui.server as srv_mod
+
+    pci_dev = tmp_path / "0000:65:00.0"
+    (pci_dev / "power").mkdir(parents=True)
+    (pci_dev / "vendor").write_text("0x10de\n", encoding="utf-8")
+    (pci_dev / "class").write_text("0x030200\n", encoding="utf-8")
+    (pci_dev / "power" / "runtime_status").write_text("suspended\n", encoding="utf-8")
+
+    monkeypatch.setattr(srv_mod, "_PCI_DEVICES_DIR", tmp_path)
+
+    def _forbid_run(*args, **kwargs):
+        raise AssertionError("nvidia-smi must not run when discovered NVIDIA GPU is suspended")
+
+    monkeypatch.setattr(srv_mod.subprocess, "run", _forbid_run)
+    assert srv_mod._read_vram_summary(allow_wake=False) == {}
+
