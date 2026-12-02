@@ -1,0 +1,443 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{ArgusError, Result};
+
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const DEFAULT_GATEWAY_PORT: u16 = 8090;
+pub const DEFAULT_BACKEND_PORT: u16 = 8080;
+pub const DEFAULT_NUM_CTX: u32 = 131_072;
+pub const DEFAULT_KV_CACHE_TYPE: &str = "q4_0";
+pub const DEFAULT_VRAM_PROFILE: &str = "balanced";
+
+pub const LLAMA_KV_CACHE_TYPES: &[&str] = &[
+    "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
+];
+
+pub const VRAM_PROFILES: &[&str] = &["balanced", "decode", "prefill", "coexist"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum AutoOrBool {
+    Bool(bool),
+    Text(String),
+    Int(i64),
+}
+
+impl AutoOrBool {
+    pub fn resolve_explicit(&self) -> Option<bool> {
+        match self {
+            AutoOrBool::Bool(b) => Some(*b),
+            AutoOrBool::Int(i) => Some(*i != 0),
+            AutoOrBool::Text(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "on" | "gpu" | "1" => Some(true),
+                "false" | "off" | "host" | "0" => Some(false),
+                _ => None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum P3BuffersSetting {
+    Num(u8),
+    Text(String),
+}
+
+impl P3BuffersSetting {
+    pub fn explicit(&self) -> Option<u8> {
+        match self {
+            P3BuffersSetting::Num(1) => Some(1),
+            P3BuffersSetting::Num(2) => Some(2),
+            P3BuffersSetting::Text(s) => match s.trim() {
+                "1" => Some(1),
+                "2" => Some(2),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum LoraScaleEntry {
+    Pair(String, f64),
+    Obj { path: String, scale: f64 },
+}
+
+impl LoraScaleEntry {
+    pub fn as_pair(&self) -> (&str, f64) {
+        match self {
+            LoraScaleEntry::Pair(p, s) => (p.as_str(), *s),
+            LoraScaleEntry::Obj { path, scale } => (path.as_str(), *scale),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArgusConfig {
+    pub schema_version: u32,
+    pub host: String,
+    pub port: u16,
+    pub allow_remote: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_token: Option<String>,
+    pub llama_server_bin: Option<String>,
+    pub llama_server_model: Option<String>,
+    pub llama_server_port: u16,
+    pub num_ctx: u32,
+    pub kv_cache_type: String,
+    pub kv_offload: AutoOrBool,
+    pub spec_type: Option<String>,
+    pub spec_draft_n_max: u32,
+    pub draft_model: Option<String>,
+    pub flash_attn: String,
+    pub load_mode: Option<String>,
+    pub spec_draft_p_min: Option<f64>,
+    pub n_cpu_moe: Option<usize>,
+    pub tensor_overrides: Option<Vec<String>>,
+    pub threads: Option<usize>,
+    pub threads_batch: Option<usize>,
+    pub batch_size: Option<u32>,
+    pub cache_ram: Option<i64>,
+    pub mmproj: Option<String>,
+    pub no_mmproj_offload: AutoOrBool,
+    pub lora_paths: Option<Vec<String>>,
+    pub lora_scales: Option<Vec<LoraScaleEntry>>,
+    pub lora_dirs: Option<Vec<String>>,
+    pub lora_max_adapters: usize,
+    pub lora_auto_discover: bool,
+    pub lora_init_without_apply: bool,
+    pub model_dirs: Option<Vec<String>>,
+    pub embeddings: bool,
+    pub pooling: String,
+    pub no_warmup: bool,
+    pub p3_min_tokens: Option<u32>,
+    pub p3_buffers: P3BuffersSetting,
+    pub vram_profile: String,
+    pub vram_reserve_mib: Option<f64>,
+    pub ram_reserve: Option<u32>,
+    pub no_host: Option<bool>,
+    pub mmap_policy: Option<String>,
+    pub slot_cache_enabled: bool,
+    pub slot_save_path: Option<String>,
+    pub sleep_idle_seconds: u32,
+    pub metrics: bool,
+    pub webui: bool,
+    pub nice_level: i32,
+    pub telemetry_poll_secs: u64,
+    pub max_queue_depth: usize,
+    pub request_timeout_secs: u64,
+    pub max_restarts: u32,
+    pub backoff_initial_ms: u64,
+    pub backoff_max_ms: u64,
+}
+
+impl Default for ArgusConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            host: "127.0.0.1".into(),
+            port: DEFAULT_GATEWAY_PORT,
+            allow_remote: false,
+            api_token: None,
+            llama_server_bin: None,
+            llama_server_model: None,
+            llama_server_port: DEFAULT_BACKEND_PORT,
+            num_ctx: DEFAULT_NUM_CTX,
+            kv_cache_type: DEFAULT_KV_CACHE_TYPE.into(),
+            kv_offload: AutoOrBool::Text("auto".into()),
+            spec_type: None,
+            spec_draft_n_max: 4,
+            draft_model: None,
+            flash_attn: "on".into(),
+            load_mode: Some("auto".into()),
+            spec_draft_p_min: None,
+            n_cpu_moe: None,
+            tensor_overrides: None,
+            threads: None,
+            threads_batch: None,
+            batch_size: None,
+            cache_ram: None,
+            mmproj: None,
+            no_mmproj_offload: AutoOrBool::Text("auto".into()),
+            lora_paths: None,
+            lora_scales: None,
+            lora_dirs: None,
+            lora_max_adapters: 4,
+            lora_auto_discover: true,
+            lora_init_without_apply: false,
+            model_dirs: None,
+            embeddings: false,
+            pooling: "last".into(),
+            no_warmup: true,
+            p3_min_tokens: None,
+            p3_buffers: P3BuffersSetting::Text("auto".into()),
+            vram_profile: DEFAULT_VRAM_PROFILE.into(),
+            vram_reserve_mib: None,
+            ram_reserve: None,
+            no_host: None,
+            mmap_policy: None,
+            slot_cache_enabled: true,
+            slot_save_path: None,
+            sleep_idle_seconds: 0,
+            metrics: true,
+            webui: false,
+            nice_level: 5,
+            telemetry_poll_secs: 5,
+            max_queue_depth: 4,
+            request_timeout_secs: 600,
+            max_restarts: 5,
+            backoff_initial_ms: 1000,
+            backoff_max_ms: 30_000,
+        }
+    }
+}
+
+pub fn runtime_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("ARGUS_RUNTIME_DIR") {
+        if !explicit.trim().is_empty() {
+            return PathBuf::from(explicit);
+        }
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join(".argus_runtime")
+}
+
+pub fn default_config_path() -> PathBuf {
+    runtime_dir().join("config.json")
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    matches!(host.trim(), "127.0.0.1" | "::1" | "localhost")
+}
+
+/// Validate a filesystem path string against NUL/control characters and flag injection.
+pub fn validate_safe_path_str(raw: &str, label: &str, forbid_parent_dir: bool) -> Result<()> {
+    if raw.is_empty() {
+        return Err(ArgusError::Validation(format!("{label} must not be empty")));
+    }
+    if raw.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
+        return Err(ArgusError::Validation(format!(
+            "{label} contains control characters"
+        )));
+    }
+    if raw.starts_with('-') {
+        return Err(ArgusError::Validation(format!(
+            "{label} must not start with '-'"
+        )));
+    }
+    if forbid_parent_dir {
+        for comp in Path::new(raw).components() {
+            if matches!(comp, Component::ParentDir) {
+                return Err(ArgusError::Validation(format!(
+                    "{label} must not contain '..' path traversal"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl ArgusConfig {
+    pub fn load_or_default(path: &Path) -> Result<Self> {
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)?;
+        let mut cfg: Self = serde_json::from_str(&raw)?;
+        if cfg.schema_version == 0 {
+            cfg.schema_version = 1;
+        }
+        if cfg.schema_version > CONFIG_SCHEMA_VERSION {
+            return Err(ArgusError::InvalidConfig(format!(
+                "config schema_version {} is newer than supported {}",
+                cfg.schema_version, CONFIG_SCHEMA_VERSION
+            )));
+        }
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !LLAMA_KV_CACHE_TYPES.contains(&self.kv_cache_type.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "kv_cache_type must be one of {}; got {:?}",
+                LLAMA_KV_CACHE_TYPES.join(", "),
+                self.kv_cache_type
+            )));
+        }
+        if !VRAM_PROFILES.contains(&self.vram_profile.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "vram_profile must be one of {}; got {:?}",
+                VRAM_PROFILES.join(", "),
+                self.vram_profile
+            )));
+        }
+        if self.port == 0 || self.llama_server_port == 0 {
+            return Err(ArgusError::InvalidConfig("ports must be 1..=65535".into()));
+        }
+        if self.port == self.llama_server_port {
+            return Err(ArgusError::InvalidConfig(
+                "gateway port and llama_server_port must differ".into(),
+            ));
+        }
+        if !is_loopback_host(&self.host) {
+            if !self.allow_remote {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "binding non-loopback host {:?} requires allow_remote=true",
+                    self.host
+                )));
+            }
+            if self
+                .api_token
+                .as_deref()
+                .map(|t| t.trim().len() < 16)
+                .unwrap_or(true)
+            {
+                return Err(ArgusError::InvalidConfig(
+                    "remote access requires api_token with at least 16 characters".into(),
+                ));
+            }
+        }
+        if let Some(m) = &self.llama_server_model {
+            validate_safe_path_str(m, "llama_server_model", false)?;
+        }
+        if let Some(b) = &self.llama_server_bin {
+            validate_safe_path_str(b, "llama_server_bin", false)?;
+        }
+        if let Some(mm) = &self.mmproj {
+            validate_safe_path_str(mm, "mmproj", false)?;
+        }
+        if let Some(sp) = &self.slot_save_path {
+            validate_safe_path_str(sp, "slot_save_path", false)?;
+        }
+        if let Some(paths) = &self.lora_paths {
+            for p in paths {
+                validate_safe_path_str(p, "lora_paths[]", false)?;
+            }
+        }
+        if let Some(scales) = &self.lora_scales {
+            for entry in scales {
+                let (p, s) = entry.as_pair();
+                validate_safe_path_str(p, "lora_scales[].path", false)?;
+                if !s.is_finite() || !(0.0..=10.0).contains(&s) {
+                    return Err(ArgusError::InvalidConfig(format!(
+                        "invalid LoRA scale {s} for {p:?}"
+                    )));
+                }
+            }
+        }
+        if self.telemetry_poll_secs == 0 || self.telemetry_poll_secs > 300 {
+            return Err(ArgusError::InvalidConfig(
+                "telemetry_poll_secs must be in 1..=300".into(),
+            ));
+        }
+        if self.max_queue_depth == 0 || self.max_queue_depth > 64 {
+            return Err(ArgusError::InvalidConfig(
+                "max_queue_depth must be in 1..=64".into(),
+            ));
+        }
+        if self.request_timeout_secs < 5 || self.request_timeout_secs > 7200 {
+            return Err(ArgusError::InvalidConfig(
+                "request_timeout_secs must be in 5..=7200".into(),
+            ));
+        }
+        if let Some(res) = self.vram_reserve_mib {
+            if !res.is_finite() || res < 0.0 {
+                return Err(ArgusError::InvalidConfig(
+                    "vram_reserve_mib must be a non-negative finite number".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Persist config atomically using a PID-scoped temporary file + `sync_all()` + rename.
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        let mut to_save = self.clone();
+        to_save.schema_version = CONFIG_SCHEMA_VERSION;
+        to_save.validate()?;
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("config.json"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        let json = serde_json::to_string_pretty(&to_save)? + "\n";
+        {
+            let mut file = File::create(&tmp_path)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+        }
+        fs::rename(&tmp_path, path)?;
+        if let Some(parent) = path.parent() {
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn upgrades_v1_config_and_saves_atomically() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"llama_server_model":"/tmp/m.gguf","num_ctx":32768,"kv_cache_type":"q4_0"}"#,
+        )
+        .unwrap();
+
+        let cfg = ArgusConfig::load_or_default(&path).unwrap();
+        assert_eq!(cfg.num_ctx, 32768);
+        assert_eq!(cfg.vram_profile, "balanced");
+
+        cfg.save_atomic(&path).unwrap();
+        let reloaded = ArgusConfig::load_or_default(&path).unwrap();
+        assert_eq!(reloaded.schema_version, CONFIG_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn rejects_unsafe_remote_bind_and_bad_inputs() {
+        let mut cfg = ArgusConfig {
+            host: "0.0.0.0".into(),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        cfg.allow_remote = true;
+        cfg.api_token = Some("short".into());
+        assert!(cfg.validate().is_err());
+
+        cfg.api_token = Some("a_strong_secret_token_123456".into());
+        assert!(cfg.validate().is_ok());
+
+        cfg.kv_cache_type = "q3_k".into();
+        assert!(cfg.validate().is_err());
+
+        assert!(validate_safe_path_str("-evil-flag", "model", true).is_err());
+        assert!(validate_safe_path_str("/tmp/../etc/passwd", "model", true).is_err());
+        assert!(validate_safe_path_str("/tmp/bad\0path", "model", true).is_err());
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "argusd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ARGUS Rust control-plane daemon: process supervisor, hardware telemetry, HTTP/SSE proxy, and embedded WebUI"
+
+[dependencies]
+argus-core.workspace = true
+axum.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

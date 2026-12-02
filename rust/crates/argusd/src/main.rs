@@ -1,0 +1,193 @@
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, DEFAULT_GATEWAY_PORT};
+use argus_core::telemetry::collect_host_telemetry;
+use argusd::supervisor::detect_repo_root;
+use argusd::{build_router, AppState, DaemonOptions};
+use clap::Parser;
+use tokio::sync::watch;
+use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "argusd", version = argus_core::VERSION, about = "ARGUS Rust control-plane daemon & embedded WebUI")]
+struct Cli {
+    #[arg(long)]
+    host: Option<String>,
+    #[arg(long)]
+    port: Option<u16>,
+    #[arg(long)]
+    upstream: Option<String>,
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[arg(long)]
+    runtime_dir: Option<PathBuf>,
+    #[arg(long)]
+    static_dir: Option<PathBuf>,
+    /// Spawn and supervise `llama-server` directly from config.json.
+    #[arg(long, default_value_t = false)]
+    manage_backend: bool,
+    /// Explicitly permit binding to a non-loopback address (requires --api-token or ARGUS_API_TOKEN).
+    #[arg(long, default_value_t = false)]
+    allow_remote: bool,
+    /// Bearer token required for /api/* when exposing remotely.
+    #[arg(long, env = "ARGUS_API_TOKEN")]
+    api_token: Option<String>,
+    /// Telemetry polling interval in seconds (off HTTP hot path).
+    #[arg(long)]
+    poll_secs: Option<u64>,
+    /// Emit structured JSON logs.
+    #[arg(long, default_value_t = false)]
+    json_logs: bool,
+}
+
+fn init_tracing(json_logs: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    if json_logs {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .json()
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .compact()
+            .init();
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    init_tracing(cli.json_logs);
+
+    let rt_dir = cli.runtime_dir.unwrap_or_else(runtime_dir);
+    let cfg_path = cli.config.unwrap_or_else(|| {
+        if rt_dir != runtime_dir() {
+            rt_dir.join("config.json")
+        } else {
+            default_config_path()
+        }
+    });
+    fs::create_dir_all(&rt_dir)?;
+
+    let mut cfg = ArgusConfig::load_or_default(&cfg_path)?;
+    if let Some(h) = cli.host {
+        cfg.host = h;
+    }
+    if let Some(p) = cli.port {
+        cfg.port = p;
+    } else if cfg.port == 0 {
+        cfg.port = DEFAULT_GATEWAY_PORT;
+    }
+    if cli.allow_remote {
+        cfg.allow_remote = true;
+    }
+    if let Some(tok) = cli.api_token {
+        cfg.api_token = Some(tok);
+    }
+    if let Some(ps) = cli.poll_secs {
+        cfg.telemetry_poll_secs = ps;
+    }
+    cfg.validate()?;
+
+    let upstream_v1 = cli
+        .upstream
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/v1", cfg.llama_server_port));
+
+    let pid_path = rt_dir.join("gateway.pid");
+    fs::write(&pid_path, format!("{}\n", std::process::id()))?;
+
+    let state = AppState::new(DaemonOptions {
+        config: cfg.clone(),
+        config_path: cfg_path,
+        runtime_dir: rt_dir.clone(),
+        repo_root: detect_repo_root(),
+        upstream_v1,
+        manage_backend: cli.manage_backend,
+        static_dir: cli.static_dir,
+        disable_live_telemetry: false,
+        switch_ready_timeout: Duration::from_secs(120),
+    });
+
+    if cli.manage_backend {
+        state.supervisor.cleanup_orphan_pid();
+    }
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    state.spawn_telemetry_poller(shutdown_rx.clone());
+
+    if cli.manage_backend && cfg.llama_server_model.is_some() {
+        let initial_tel = tokio::task::spawn_blocking(|| collect_host_telemetry(true))
+            .await
+            .unwrap_or_else(|_| argus_core::telemetry::HostTelemetry {
+                gpu: argus_core::telemetry::GpuTelemetry::cpu_only(),
+                ram: argus_core::telemetry::read_ram_metrics(),
+                cpu: argus_core::telemetry::detect_cpu_features(),
+            });
+        *state.telemetry.write().await = initial_tel.clone();
+        match state
+            .supervisor
+            .launch_from_config(
+                &cfg,
+                &initial_tel.gpu,
+                initial_tel.ram.as_ref().map(|r| r.available_mib),
+                &state.client,
+                &state.upstream_base,
+                Duration::from_secs(120),
+            )
+            .await
+        {
+            Ok(plan) => info!(summary = %plan.summary, "managed llama-server ready"),
+            Err(err) => error!(error = %err, "initial managed llama-server launch failed"),
+        }
+        state.supervisor.spawn_watchdog(
+            state.config.clone(),
+            state.telemetry.clone(),
+            state.client.clone(),
+            state.upstream_base.clone(),
+            state.switch_lock.clone(),
+        );
+    }
+
+    let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    info!(%addr, version = argus_core::VERSION, managed = cli.manage_backend, "argusd listening");
+
+    let app = build_router(state.clone());
+    let shutdown_state = state.clone();
+    let shutdown_sig = async move {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+
+        tokio::select! {
+            _ = ctrl_c => {}
+            _ = terminate => {}
+        }
+        warn!("received shutdown signal; draining active work and stopping backend");
+        shutdown_state.trigger_cancel();
+        let _ = shutdown_tx.send(true);
+        shutdown_state.supervisor.shutdown().await;
+    };
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_sig)
+        .await?;
+
+    let _ = fs::remove_file(&pid_path);
+    Ok(())
+}

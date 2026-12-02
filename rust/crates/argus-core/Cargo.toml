@@ -1,0 +1,18 @@
+[package]
+name = "argus-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Core GGUF layout parser, adaptive VRAM/RAM planner, Multi-LoRA verifier, config, and hardware telemetry for ARGUS"
+
+[dependencies]
+libloading.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

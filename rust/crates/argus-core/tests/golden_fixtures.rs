@@ -1,0 +1,324 @@
+//! Permanent, Python-independent golden fixtures for GGUF layout, P1 VRAM/RAM planning,
+//! Multi-LoRA compatibility, and llama-server command generation.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+use argus_core::command::{build_llama_server_command, ServerCommandParams};
+use argus_core::gguf::inspect_gguf_layout;
+use argus_core::lora::{plan_multi_lora_scales, verify_lora_compatibility, MultiLoraPlanRequest};
+use argus_core::vram_planner::{plan_vram_budget, VramPlanRequest};
+use tempfile::TempDir;
+
+enum KvVal<'a> {
+    Str(&'a str),
+    U32(u32),
+    U32Arr(&'a [u32]),
+    BoolArr(&'a [bool]),
+}
+
+fn push_gguf_str(buf: &mut Vec<u8>, s: &str) {
+    buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+    buf.extend_from_slice(s.as_bytes());
+}
+
+fn write_gguf(
+    path: &Path,
+    kvs: &[(&str, KvVal<'_>)],
+    tensors: &[(&str, &[u64], u32, u64)],
+    total_bytes: u64,
+) {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"GGUF");
+    buf.extend_from_slice(&3u32.to_le_bytes());
+    buf.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+    buf.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+
+    for (k, v) in kvs {
+        push_gguf_str(&mut buf, k);
+        match v {
+            KvVal::Str(s) => {
+                buf.extend_from_slice(&8u32.to_le_bytes());
+                push_gguf_str(&mut buf, s);
+            }
+            KvVal::U32(n) => {
+                buf.extend_from_slice(&4u32.to_le_bytes());
+                buf.extend_from_slice(&n.to_le_bytes());
+            }
+            KvVal::U32Arr(items) => {
+                buf.extend_from_slice(&9u32.to_le_bytes());
+                buf.extend_from_slice(&4u32.to_le_bytes());
+                buf.extend_from_slice(&(items.len() as u64).to_le_bytes());
+                for it in *items {
+                    buf.extend_from_slice(&it.to_le_bytes());
+                }
+            }
+            KvVal::BoolArr(items) => {
+                buf.extend_from_slice(&9u32.to_le_bytes());
+                buf.extend_from_slice(&7u32.to_le_bytes());
+                buf.extend_from_slice(&(items.len() as u64).to_le_bytes());
+                for &it in *items {
+                    buf.push(u8::from(it));
+                }
+            }
+        }
+    }
+
+    for (name, dims, ttype, off) in tensors {
+        push_gguf_str(&mut buf, name);
+        buf.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+        for d in *dims {
+            buf.extend_from_slice(&d.to_le_bytes());
+        }
+        buf.extend_from_slice(&ttype.to_le_bytes());
+        buf.extend_from_slice(&off.to_le_bytes());
+    }
+
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .unwrap();
+    f.write_all(&buf).unwrap();
+    if total_bytes > buf.len() as u64 {
+        f.set_len(total_bytes).unwrap();
+    }
+}
+
+fn build_gemma4_fixture(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("gemma-4-26B_q4_0-it.gguf");
+    let swa: Vec<bool> = (0..30).map(|i| (i + 1) % 6 != 0).collect();
+    let kvh: Vec<u32> = (0..30)
+        .map(|i| if (i + 1) % 6 != 0 { 8 } else { 2 })
+        .collect();
+    let kvs = vec![
+        ("general.architecture", KvVal::Str("gemma4")),
+        ("general.type", KvVal::Str("model")),
+        ("general.basename", KvVal::Str("gemma-4-26B-A4B")),
+        ("gemma4.block_count", KvVal::U32(30)),
+        ("gemma4.attention.head_count_kv", KvVal::U32Arr(&kvh)),
+        (
+            "gemma4.attention.sliding_window_pattern",
+            KvVal::BoolArr(&swa),
+        ),
+        ("gemma4.attention.sliding_window", KvVal::U32(1024)),
+        ("gemma4.attention.key_length", KvVal::U32(512)),
+        ("gemma4.attention.value_length", KvVal::U32(512)),
+        ("gemma4.attention.key_length_swa", KvVal::U32(256)),
+        ("gemma4.attention.value_length_swa", KvVal::U32(256)),
+        ("gemma4.expert_count", KvVal::U32(128)),
+        ("gemma4.expert_used_count", KvVal::U32(8)),
+    ];
+    let mut names = Vec::new();
+    for il in 0..30 {
+        names.push(format!("blk.{il}.ffn_gate_exps.weight"));
+    }
+    let mut tensors: Vec<(&str, &[u64], u32, u64)> = vec![
+        ("token_embd.weight", &[2816, 262144], 2, 0),
+        ("blk.0.attn_q.weight", &[2816, 4096], 2, 577 * 1_048_576),
+    ];
+    let mut off = 1504 * 1_048_576u64;
+    for name in &names {
+        tensors.push((name.as_str(), &[2816, 704, 128], 2, off));
+        off += 408 * 1_048_576;
+    }
+    write_gguf(&path, &kvs, &tensors, off + 1_048_576);
+    path
+}
+
+#[test]
+fn golden_gemma4_vram_profiles_and_simd_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let model = build_gemma4_fixture(tmp.path());
+
+    let layout = inspect_gguf_layout(&model, false).unwrap();
+    assert_eq!(layout.architecture, "gemma4");
+    assert_eq!(layout.block_count, 30);
+    assert!(!layout.has_output_weight);
+    assert!(layout.moe_q4_0);
+    assert!((layout.gpu_non_moe_mib - 1504.0).abs() < 0.01);
+    assert!((408.0..=409.1).contains(&layout.p3_arena_mib));
+
+    // RTX 3050 Ti balanced (3754 MiB free VRAM, 25 GiB RAM): p3buf=2, -nkvo, CPU_REPACK, ncmoe=30
+    let bal = plan_vram_budget(
+        &model,
+        &VramPlanRequest {
+            free_vram_mib: 3754.0,
+            free_ram_mib: Some(25_000.0),
+            profile: "balanced",
+            cpu_supports_repack: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(bal.n_cpu_moe, Some(30));
+    assert_eq!(bal.p3_buffers, 2);
+    assert!(!bal.kv_offload);
+    assert_eq!(bal.load_mode.as_deref(), Some("none"));
+    assert!(bal.no_host);
+
+    // Decode profile prioritizes 1 permanent GPU MoE layer (-ncmoe 29) + CPU_REPACK
+    let dec = plan_vram_budget(
+        &model,
+        &VramPlanRequest {
+            free_vram_mib: 3754.0,
+            free_ram_mib: Some(25_000.0),
+            profile: "decode",
+            cpu_supports_repack: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(dec.n_cpu_moe, Some(29));
+    assert_eq!(dec.gpu_moe_layers, 1);
+    assert_eq!(dec.p3_buffers, 1);
+    assert_eq!(dec.load_mode.as_deref(), Some("none"));
+    assert!(dec.no_host);
+
+    // Coexist profile preserves 1024 MiB reserve, keeps all MoE on CPU with mmap + p3buf=1
+    let coex = plan_vram_budget(
+        &model,
+        &VramPlanRequest {
+            free_vram_mib: 3754.0,
+            free_ram_mib: Some(25_000.0),
+            profile: "coexist",
+            cpu_supports_repack: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(coex.n_cpu_moe, Some(30));
+    assert_eq!(coex.p3_buffers, 1);
+    assert_eq!(coex.load_mode.as_deref(), Some("mmap"));
+    assert!(!coex.no_host);
+
+    // Missing AVX2/AVX-512 SIMD MUST safely fall back to mmap even with ample RAM
+    let no_simd = plan_vram_budget(
+        &model,
+        &VramPlanRequest {
+            free_vram_mib: 3754.0,
+            free_ram_mib: Some(25_000.0),
+            profile: "balanced",
+            cpu_supports_repack: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(no_simd.load_mode.as_deref(), Some("mmap"));
+    assert!(!no_simd.no_host);
+}
+
+#[test]
+fn golden_lora_verification_checks_shapes_and_base_fingerprint() {
+    let tmp = TempDir::new().unwrap();
+    let base = build_gemma4_fixture(tmp.path());
+
+    let good = tmp.path().join("gemma4_kat_v1.gguf");
+    write_gguf(
+        &good,
+        &[
+            ("general.architecture", KvVal::Str("gemma4")),
+            ("general.type", KvVal::Str("adapter")),
+            ("adapter.type", KvVal::Str("lora")),
+            (
+                "general.base_model.0.name",
+                KvVal::Str("google/gemma-4-26B-A4B-it"),
+            ),
+        ],
+        &[
+            ("blk.0.attn_q.weight.lora_a", &[2816, 16], 0, 0),
+            ("blk.0.attn_q.weight.lora_b", &[16, 4096], 0, 4096),
+        ],
+        256 * 1024,
+    );
+    assert!(verify_lora_compatibility(&good, &base).compatible);
+
+    // Wrong base model fingerprint MUST be rejected even if dims happen to match
+    let wrong_base = tmp.path().join("gemma4_wrong_base.gguf");
+    write_gguf(
+        &wrong_base,
+        &[
+            ("general.architecture", KvVal::Str("gemma4")),
+            ("general.type", KvVal::Str("adapter")),
+            ("adapter.type", KvVal::Str("lora")),
+            (
+                "general.base_model.0.name",
+                KvVal::Str("unrelated-model-99B"),
+            ),
+        ],
+        &[
+            ("blk.0.attn_q.weight.lora_a", &[2816, 16], 0, 0),
+            ("blk.0.attn_q.weight.lora_b", &[16, 4096], 0, 4096),
+        ],
+        256 * 1024,
+    );
+    let ver = verify_lora_compatibility(&wrong_base, &base);
+    assert!(!ver.compatible);
+    assert!(ver.reason.contains("base model mismatch"));
+
+    let planned = plan_multi_lora_scales(
+        &base,
+        &MultiLoraPlanRequest {
+            free_vram_mib: Some(3800.0),
+            extra_dirs: &[tmp.path().to_path_buf()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].1, 1.0);
+}
+
+#[test]
+fn golden_llama_server_argv_builder() {
+    let cmd = build_llama_server_command(&ServerCommandParams {
+        model_path: "/models/gemma4.gguf",
+        port: 8080,
+        num_ctx: 32_768,
+        kv_cache_type: "q4_0",
+        binary: "/bin/llama-server",
+        host: "127.0.0.1",
+        spec_type: None,
+        spec_draft_n_max: 2,
+        draft_model: None,
+        flash_attn: "on",
+        load_mode: Some("none"),
+        spec_draft_p_min: None,
+        n_cpu_moe: Some(29),
+        threads: Some(4),
+        threads_batch: Some(6),
+        webui: false,
+        cache_ram: Some(1536),
+        mmproj: Some("/models/mmproj.gguf"),
+        no_mmproj_offload: true,
+        lora_paths: &[],
+        lora_scales: &[
+            ("/loras/kat.gguf".into(), 1.0),
+            ("/loras/a:b/standby.gguf".into(), 0.0),
+        ],
+        lora_init_without_apply: false,
+        embeddings: true,
+        pooling: Some("last"),
+        no_warmup: true,
+        batch_size: Some(512),
+        tensor_overrides: &[],
+        ubatch_size: None,
+        no_op_offload: false,
+        no_host: true,
+        kv_offload: false,
+        slot_save_path: Some("/tmp/slots"),
+        sleep_idle_seconds: None,
+        metrics: true,
+    })
+    .unwrap();
+
+    assert!(cmd.contains(&"--no-host".to_string()));
+    assert!(cmd.contains(&"-nkvo".to_string()));
+    assert!(cmd.contains(&"--no-mmproj-offload".to_string()));
+    assert!(cmd.contains(&"--lora-init-without-apply".to_string()));
+    assert!(cmd.contains(&"/loras/kat.gguf:1".to_string()));
+}

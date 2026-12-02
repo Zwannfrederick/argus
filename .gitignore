@@ -35,3 +35,6 @@ screenshots/
 
 # PyPI upload token (local only)
 pypi.txt
+
+# Rust build artifacts (Cargo.lock is intentionally tracked)
+rust/target/

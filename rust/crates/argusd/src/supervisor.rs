@@ -1,0 +1,489 @@
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use argus_core::command::{plan_llama_server_launch, BackendCapabilities, LaunchPlan};
+use argus_core::config::ArgusConfig;
+use argus_core::telemetry::GpuTelemetry;
+use serde::{Deserialize, Serialize};
+use tokio::process::{Child, Command};
+use tokio::sync::{watch, Mutex, RwLock};
+use tracing::{error, info, warn};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BackendState {
+    Off,
+    Starting,
+    Ready,
+    Restarting,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SupervisorStatus {
+    pub managed: bool,
+    pub state: BackendState,
+    pub pid: Option<u32>,
+    pub restart_count: u32,
+    pub last_error: Option<String>,
+    pub launch_summary: Option<String>,
+    pub capabilities: Option<BackendCapabilities>,
+}
+
+pub struct ProcessSupervisor {
+    managed: bool,
+    runtime_dir: PathBuf,
+    repo_root: Option<PathBuf>,
+    child: Mutex<Option<Child>>,
+    status: RwLock<SupervisorStatus>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl ProcessSupervisor {
+    pub fn new(managed: bool, runtime_dir: PathBuf, repo_root: Option<PathBuf>) -> Arc<Self> {
+        let (shutdown_tx, _) = watch::channel(false);
+        Arc::new(Self {
+            managed,
+            runtime_dir,
+            repo_root,
+            child: Mutex::new(None),
+            status: RwLock::new(SupervisorStatus {
+                managed,
+                state: BackendState::Off,
+                pid: None,
+                restart_count: 0,
+                last_error: None,
+                launch_summary: None,
+                capabilities: None,
+            }),
+            shutdown_tx,
+        })
+    }
+
+    pub fn is_managed(&self) -> bool {
+        self.managed
+    }
+
+    pub async fn status(&self) -> SupervisorStatus {
+        self.status.read().await.clone()
+    }
+
+    pub async fn set_capabilities(&self, caps: BackendCapabilities) {
+        self.status.write().await.capabilities = Some(caps);
+    }
+
+    pub fn backend_pid_path(&self) -> PathBuf {
+        self.runtime_dir.join("backend.pid")
+    }
+
+    pub fn backend_log_path(&self) -> PathBuf {
+        self.runtime_dir.join("llama-server.log")
+    }
+
+    /// Terminate any stale backend PID recorded from a previous unclean exit.
+    pub fn cleanup_orphan_pid(&self) {
+        let pid_file = self.backend_pid_path();
+        let Ok(raw) = fs::read_to_string(&pid_file) else {
+            return;
+        };
+        let Ok(pid) = raw.trim().parse::<i32>() else {
+            let _ = fs::remove_file(&pid_file);
+            return;
+        };
+        if pid <= 1 || pid == std::process::id() as i32 {
+            let _ = fs::remove_file(&pid_file);
+            return;
+        }
+        // Only terminate if the process actually looks like llama-server (avoid killing recycled PIDs).
+        let is_llama = fs::read_to_string(format!("/proc/{pid}/cmdline"))
+            .map(|c| c.contains("llama-server"))
+            .unwrap_or(false);
+        if is_llama {
+            warn!(
+                pid,
+                "cleaning up orphan llama-server process from previous session"
+            );
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+                libc::kill(pid, libc::SIGTERM);
+            }
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                let alive = unsafe { libc::kill(pid, 0) == 0 };
+                if !alive {
+                    break;
+                }
+            }
+            if unsafe { libc::kill(pid, 0) == 0 } {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+        let _ = fs::remove_file(&pid_file);
+    }
+
+    /// Spawn `llama-server` directly (no shell) with `PR_SET_PDEATHSIG(SIGTERM)` and own process group.
+    pub async fn spawn_from_plan(&self, plan: &LaunchPlan, nice_level: i32) -> Result<u32, String> {
+        if !self.managed {
+            return Err("supervisor is running in unmanaged (external upstream) mode".into());
+        }
+        self.stop_child().await;
+        fs::create_dir_all(&self.runtime_dir)
+            .map_err(|e| format!("failed creating runtime dir: {e}"))?;
+        if let Some(idx) = plan.argv.iter().position(|a| a == "--slot-save-path") {
+            if let Some(dir) = plan.argv.get(idx + 1) {
+                let _ = fs::create_dir_all(dir);
+            }
+        }
+
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.backend_log_path())
+            .map_err(|e| format!("failed opening llama-server.log: {e}"))?;
+        let stderr_file = log_file
+            .try_clone()
+            .map_err(|e| format!("failed cloning log fd: {e}"))?;
+
+        let mut cmd = Command::new(&plan.binary);
+        if plan.argv.len() > 1 {
+            cmd.args(&plan.argv[1..]);
+        }
+        for (k, v) in &plan.env {
+            cmd.env(k, v);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(stderr_file));
+
+        let nice_val = nice_level.clamp(0, 19);
+        unsafe {
+            cmd.pre_exec(move || {
+                // New process group for clean teardown + automatic SIGTERM if argusd dies.
+                libc::setpgid(0, 0);
+                #[cfg(target_os = "linux")]
+                {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                }
+                if nice_val > 0 {
+                    libc::nice(nice_val);
+                }
+                Ok(())
+            });
+        }
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("failed spawning {:?}: {e}", plan.binary))?;
+        let pid = child.id().unwrap_or(0);
+        if pid > 0 {
+            let _ = fs::write(self.backend_pid_path(), format!("{pid}\n"));
+        }
+
+        *self.child.lock().await = Some(child);
+        {
+            let mut st = self.status.write().await;
+            st.state = BackendState::Starting;
+            st.pid = (pid > 0).then_some(pid);
+            st.last_error = None;
+            st.launch_summary = Some(plan.summary.clone());
+        }
+        info!(pid, summary = %plan.summary, "spawned managed llama-server");
+        Ok(pid)
+    }
+
+    pub async fn stop_child(&self) {
+        let mut guard = self.child.lock().await;
+        if let Some(mut child) = guard.take() {
+            if let Some(pid) = child.id() {
+                info!(pid, "stopping managed llama-server");
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+            }
+            let waited = tokio::time::timeout(Duration::from_secs(12), child.wait()).await;
+            if waited.is_err() {
+                warn!("managed llama-server did not exit after SIGTERM; sending SIGKILL");
+                if let Some(pid) = child.id() {
+                    unsafe {
+                        libc::kill(-(pid as i32), libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+        }
+        let _ = fs::remove_file(self.backend_pid_path());
+        let mut st = self.status.write().await;
+        st.state = BackendState::Off;
+        st.pid = None;
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+        self.stop_child().await;
+    }
+
+    /// Wait until upstream `/health` returns 200 or the managed process exits early.
+    pub async fn wait_until_healthy(
+        &self,
+        client: &reqwest::Client,
+        upstream_base: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.managed {
+                let mut guard = self.child.lock().await;
+                if let Some(child) = guard.as_mut() {
+                    if let Ok(Some(exit)) = child.try_wait() {
+                        *guard = None;
+                        let _ = fs::remove_file(self.backend_pid_path());
+                        let msg = format!("llama-server exited early with {exit}");
+                        let mut st = self.status.write().await;
+                        st.state = BackendState::Error;
+                        st.pid = None;
+                        st.last_error = Some(msg.clone());
+                        return Err(msg);
+                    }
+                }
+            }
+            if let Ok(resp) = client
+                .get(format!("{upstream_base}/health"))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    let mut st = self.status.write().await;
+                    st.state = BackendState::Ready;
+                    st.last_error = None;
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Err(format!(
+            "backend did not become healthy within {}s",
+            timeout.as_secs()
+        ))
+    }
+
+    /// Launch (or restart) from a config; used both on startup and during crash recovery.
+    pub async fn launch_from_config(
+        &self,
+        cfg: &ArgusConfig,
+        gpu: &GpuTelemetry,
+        free_ram_mib: Option<f64>,
+        client: &reqwest::Client,
+        upstream_base: &str,
+        ready_timeout: Duration,
+    ) -> Result<LaunchPlan, String> {
+        let plan = plan_llama_server_launch(cfg, gpu, free_ram_mib, self.repo_root.as_deref())
+            .map_err(|e| e.to_string())?;
+        self.spawn_from_plan(&plan, cfg.nice_level).await?;
+        self.wait_until_healthy(client, upstream_base, ready_timeout)
+            .await?;
+        Ok(plan)
+    }
+
+    /// Background watchdog detecting unexpected child exits with exponential backoff & restart cap.
+    pub fn spawn_watchdog(
+        self: &Arc<Self>,
+        cfg: Arc<RwLock<ArgusConfig>>,
+        telemetry: Arc<RwLock<argus_core::telemetry::HostTelemetry>>,
+        client: reqwest::Client,
+        upstream_base: String,
+        switch_lock: Arc<Mutex<()>>,
+    ) {
+        if !self.managed {
+            return;
+        }
+        let sup = Arc::clone(self);
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+        tokio::spawn(async move {
+            let mut healthy_since: Option<Instant> = None;
+            let mut pending_recovery = false;
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                }
+
+                // Do not interfere while an explicit model switch is in progress.
+                let Ok(_switch_guard) = switch_lock.try_lock() else {
+                    continue;
+                };
+
+                let exited = {
+                    let mut guard = sup.child.lock().await;
+                    match guard.as_mut() {
+                        Some(child) => match child.try_wait() {
+                            Ok(Some(code)) => {
+                                *guard = None;
+                                Some(format!("backend exited unexpectedly ({code})"))
+                            }
+                            _ => None,
+                        },
+                        None => None,
+                    }
+                };
+
+                let crash_reason = match exited {
+                    Some(msg) => Some(msg),
+                    None if pending_recovery => Some("previous recovery attempt failed".into()),
+                    None => None,
+                };
+
+                let Some(reason) = crash_reason else {
+                    if sup.status.read().await.state == BackendState::Ready {
+                        let start = *healthy_since.get_or_insert_with(Instant::now);
+                        if start.elapsed() >= Duration::from_secs(60) {
+                            sup.status.write().await.restart_count = 0;
+                        }
+                    }
+                    continue;
+                };
+
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                healthy_since = None;
+                let _ = fs::remove_file(sup.backend_pid_path());
+
+                let cur_cfg = cfg.read().await.clone();
+                let attempt = {
+                    let mut st = sup.status.write().await;
+                    st.pid = None;
+                    st.restart_count += 1;
+                    st.last_error = Some(reason);
+                    if st.restart_count > cur_cfg.max_restarts {
+                        st.state = BackendState::Error;
+                        pending_recovery = false;
+                        error!(
+                            restarts = st.restart_count,
+                            max = cur_cfg.max_restarts,
+                            "backend crash restart limit exceeded; entering ERROR state"
+                        );
+                        continue;
+                    }
+                    st.state = BackendState::Restarting;
+                    st.restart_count
+                };
+
+                let shift = (attempt - 1).min(10);
+                let backoff_ms = cur_cfg
+                    .backoff_initial_ms
+                    .saturating_mul(1u64 << shift)
+                    .min(cur_cfg.backoff_max_ms);
+                warn!(
+                    attempt,
+                    max = cur_cfg.max_restarts,
+                    backoff_ms,
+                    "backend crashed; scheduling exponential-backoff restart"
+                );
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+
+                let tel = telemetry.read().await.clone();
+                let res = sup
+                    .launch_from_config(
+                        &cur_cfg,
+                        &tel.gpu,
+                        tel.ram.as_ref().map(|r| r.available_mib),
+                        &client,
+                        &upstream_base,
+                        Duration::from_secs(60),
+                    )
+                    .await;
+                match res {
+                    Ok(_) => {
+                        pending_recovery = false;
+                    }
+                    Err(err) => {
+                        error!(attempt, error = %err, "backend recovery attempt failed");
+                        sup.status.write().await.last_error = Some(err);
+                        pending_recovery = true;
+                    }
+                }
+            }
+        });
+    }
+}
+
+pub fn probe_capabilities_from_props(
+    binary_path: String,
+    props: &serde_json::Value,
+    has_loras_endpoint: bool,
+) -> BackendCapabilities {
+    let argus = props.get("argus").and_then(|v| v.as_object());
+    let libargus = argus.is_some();
+    let supports_native_voc = argus
+        .and_then(|a| a.get("native_voc"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let vision = props
+        .get("modalities")
+        .and_then(|m| m.get("vision"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    BackendCapabilities {
+        protocol_version: 1,
+        binary_path,
+        libargus,
+        supports_lora_adapters: has_loras_endpoint,
+        supports_dynamic_k: libargus,
+        supports_native_voc,
+        supports_profile_reset: libargus,
+        vision,
+    }
+}
+
+pub fn detect_repo_root() -> Option<PathBuf> {
+    if let Ok(env_root) = std::env::var("ARGUS_REPO_ROOT") {
+        let p = PathBuf::from(env_root);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    let cwd = std::env::current_dir().ok()?;
+    for anc in cwd.ancestors() {
+        if anc.join("argus_cache/csrc").is_dir() || anc.join("rust/Cargo.toml").is_dir() {
+            return Some(anc.to_path_buf());
+        }
+    }
+    None
+}
+
+pub fn format_sse_event(event: &str, payload: &serde_json::Value) -> String {
+    format!("event: {event}\ndata: {payload}\n\n")
+}
+
+pub fn ensure_valid_gguf_switch_path(raw: &str) -> Result<PathBuf, String> {
+    argus_core::config::validate_safe_path_str(raw, "model_path", true)
+        .map_err(|e| e.to_string())?;
+    let p = Path::new(raw);
+    let canon = fs::canonicalize(p).map_err(|_| format!("Geçersiz GGUF dosyası: {raw}"))?;
+    if !canon.is_file()
+        || !canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("gguf"))
+            .unwrap_or(false)
+    {
+        return Err(format!("Geçersiz GGUF dosyası: {raw}"));
+    }
+    Ok(canon)
+}
