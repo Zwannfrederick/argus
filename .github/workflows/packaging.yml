@@ -47,7 +47,7 @@ jobs:
   llama-cpp-patch-build:
     runs-on: ubuntu-latest
     env:
-      LLAMA_CPP_REV: 54315813269112dd0baed7112ec87ad93a8218ca
+      LLAMA_CPP_REV: 5bacb7c868a2bc98682de15f447fc1ce17c9c49c
     steps:
       - uses: actions/checkout@v4
 

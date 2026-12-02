@@ -69,3 +69,14 @@ def test_package_import_needs_no_torch():
     )
     result = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_ci_llama_cpp_rev_matches_readme():
+    """Keep packaging.yml LLAMA_CPP_REV synced with integrations/llama.cpp/README.md so argus.patch always applies."""
+    import re
+    wf = (REPO / ".github" / "workflows" / "packaging.yml").read_text(encoding="utf-8")
+    readme = (REPO / "integrations" / "llama.cpp" / "README.md").read_text(encoding="utf-8")
+    m_wf = re.search(r"LLAMA_CPP_REV:\s*([0-9a-f]{40})", wf)
+    m_rd = re.search(r"Pinned upstream revision:\s*`([0-9a-f]{40})`", readme)
+    assert m_wf and m_rd, "Both packaging.yml and integrations/llama.cpp/README.md must pin a 40-char SHA"
+    assert m_wf.group(1) == m_rd.group(1), f"CI rev {m_wf.group(1)} != README rev {m_rd.group(1)}"
