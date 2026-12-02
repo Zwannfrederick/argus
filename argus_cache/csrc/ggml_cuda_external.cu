@@ -32,9 +32,32 @@ void compute(ggml_tensor * dst, int device, void * stream) {
     }
 }
 
+bool can_capture_external_op(const ggml_tensor * dst) {
+    static const bool opt_in = [] {
+        const char * env = std::getenv("ARGUS_CUDA_GRAPH_EXT");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    static const bool prof_kernels = [] {
+        const char * env = std::getenv("ARGUS_PROFILE_KERNELS");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    if (!opt_in || prof_kernels || !dst) {
+        return false;
+    }
+    switch (argus_cuda_external_kind(dst)) {
+        case argus_kind_decode_partials:
+        case argus_kind_partials_reduce:
+        case argus_kind_tier_append:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void register_external_op() {
     static const bool registered = [] {
         ggml_backend_cuda_register_custom_op(cpu_refused, compute);
+        ggml_backend_cuda_register_custom_op_capture_safe(can_capture_external_op);
         return true;
     }();
     (void) registered;

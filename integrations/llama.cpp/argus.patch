@@ -56,16 +56,18 @@ index dc6453c..116c042 100644
  }
  #endif
 diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
-index 1cd81ee..210d8eb 100644
+index 1cd81ee..087cf89 100644
 --- a/ggml/include/ggml-cuda.h
 +++ b/ggml/include/ggml-cuda.h
-@@ -24,6 +24,13 @@ GGML_BACKEND_API ggml_backend_t ggml_backend_cuda_init(int device);
+@@ -24,6 +24,15 @@ GGML_BACKEND_API ggml_backend_t ggml_backend_cuda_init(int device);
  
  GGML_BACKEND_API bool ggml_backend_is_cuda(ggml_backend_t backend);
  
 +// One external custom operation, registered before graph scheduling.
 +typedef void (*ggml_cuda_custom_compute_t)(struct ggml_tensor *, int device, void * stream);
++typedef bool (*ggml_cuda_custom_capture_safe_t)(const struct ggml_tensor *);
 +GGML_BACKEND_API void ggml_backend_cuda_register_custom_op(ggml_custom_op_t cpu_marker, ggml_cuda_custom_compute_t compute);
++GGML_BACKEND_API void ggml_backend_cuda_register_custom_op_capture_safe(ggml_cuda_custom_capture_safe_t check);
 +
 +// Return the active CUDA stream handle (cudaStream_t as void *) for a CUDA backend, or NULL.
 +GGML_BACKEND_API void * ggml_backend_cuda_get_stream(ggml_backend_t backend);
@@ -520,10 +522,10 @@ index 9282ca2..dfdde97 100644
 +            (ggml_cpu_has_sve() && ggml_cpu_has_matmul_int8() && ggml_cpu_get_sve_cnt() == QK8_0));
 +}
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 3e1f167..13ed10d 100644
+index 3e1f167..7d79443 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2809,7 +2809,30 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -2809,7 +2809,34 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
          nb1, nb2, nb3, stream);
  }
  
@@ -532,10 +534,14 @@ index 3e1f167..13ed10d 100644
 +    ggml_cuda_custom_compute_t compute;
 +};
 +static std::atomic<const external_custom_op *> external_op{nullptr};
++static std::atomic<ggml_cuda_custom_capture_safe_t> external_op_capture_safe{nullptr};
 +void ggml_backend_cuda_register_custom_op(ggml_custom_op_t marker, ggml_cuda_custom_compute_t compute) {
 +    static const external_custom_op registered{marker, compute};
 +    GGML_ASSERT(registered.marker == marker && registered.compute == compute);
 +    external_op.store(&registered);
++}
++void ggml_backend_cuda_register_custom_op_capture_safe(ggml_cuda_custom_capture_safe_t check) {
++    external_op_capture_safe.store(check, std::memory_order_release);
 +}
 +static bool is_external_op(const ggml_tensor * op) {
 +    const auto * registered = external_op.load();
@@ -554,7 +560,7 @@ index 3e1f167..13ed10d 100644
      switch (dst->op) {
          case GGML_OP_ARGMAX:
              ggml_cuda_argmax(ctx, dst);
-@@ -3299,6 +3322,14 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
+@@ -3299,6 +3326,14 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
      GGML_UNUSED(backend);
  }
  
@@ -569,15 +575,20 @@ index 3e1f167..13ed10d 100644
  static bool ggml_cuda_is_view_or_noop(const ggml_tensor * t) {
      return ggml_is_empty(t) || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_TRANSPOSE ||
             t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_NONE;
-@@ -3317,6 +3348,7 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
+@@ -3317,6 +3352,12 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
  
      for (int i = 0; i < cgraph->n_nodes; i++) {
          ggml_tensor * node = cgraph->nodes[i];
-+        if (is_external_op(node)) { return false; } // External I/O cannot be captured.
++        if (is_external_op(node)) {
++            auto check_fn = external_op_capture_safe.load(std::memory_order_acquire);
++            if (!check_fn || !check_fn(node)) {
++                return false; // External op not certified capture-safe.
++            }
++        }
  
          if (ggml_cuda_is_view_or_noop(node)) {
              continue;
-@@ -6334,6 +6366,11 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
+@@ -6334,6 +6375,11 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
  
  // TODO: move these functions here
  static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
