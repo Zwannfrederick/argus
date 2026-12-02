@@ -7,10 +7,10 @@ use axum::response::{IntoResponse, Response};
 
 use crate::api::AppState;
 
-const INDEX_HTML: &str = include_str!("../../../../argus_cache/webui/static/index.html");
-const STYLES_CSS: &str = include_str!("../../../../argus_cache/webui/static/styles.css");
-const MARKDOWN_JS: &str = include_str!("../../../../argus_cache/webui/static/markdown.js");
-const APP_JS: &str = include_str!("../../../../argus_cache/webui/static/app.js");
+const INDEX_HTML: &str = include_str!("../assets/index.html");
+const STYLES_CSS: &str = include_str!("../assets/styles.css");
+const MARKDOWN_JS: &str = include_str!("../assets/markdown.js");
+const APP_JS: &str = include_str!("../assets/app.js");
 
 fn static_response(body: String, content_type: &'static str, no_store: bool) -> Response {
     let mut resp = (StatusCode::OK, body).into_response();

@@ -1,0 +1,88 @@
+name: rust-control-plane
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Format check
+        run: cargo fmt --manifest-path rust/Cargo.toml --check
+
+      - name: Strict Clippy check
+        run: cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+
+      - name: Unit, golden fixture, parser robustness, and mock daemon integration tests
+        run: cargo test --manifest-path rust/Cargo.toml
+
+      - name: Build native binaries
+        run: cargo build --manifest-path rust/Cargo.toml --release --bins
+
+      - name: WebUI Markdown XSS tests (Node)
+        run: |
+          node --check rust/crates/argusd/assets/markdown.js
+          node --check rust/crates/argusd/assets/app.js
+          node tests/webui_markdown_xss.test.mjs
+
+      - name: Clean zero-Python environment smoke test
+        run: |
+          set -euo pipefail
+          TMPD="$(mktemp -d)"
+          trap 'kill "${DPID:-}" 2>/dev/null || true; rm -rf "$TMPD"' EXIT
+          CLEAN_BIN="$TMPD/bin"
+          mkdir -p "$CLEAN_BIN" "$TMPD/rt"
+          ln -s "$PWD/rust/target/release/argus" "$CLEAN_BIN/argus"
+          ln -s "$PWD/rust/target/release/argusd" "$CLEAN_BIN/argusd"
+          for tool in curl sleep kill grep cat awk; do
+            ln -s "$(command -v "$tool")" "$CLEAN_BIN/$tool"
+          done
+          env -i HOME="$TMPD" PATH="$CLEAN_BIN" ARGUS_RUNTIME_DIR="$TMPD/rt" /bin/sh -eu -c '
+            if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+              echo "python leaked into PATH" >&2; exit 1
+            fi
+            argus version --json
+            argus --runtime-dir "$ARGUS_RUNTIME_DIR" doctor --json || true
+            argusd --host 127.0.0.1 --port 18891 --upstream http://127.0.0.1:18899/v1 --runtime-dir "$ARGUS_RUNTIME_DIR" --poll-secs 60 >"$ARGUS_RUNTIME_DIR/d.log" 2>&1 &
+            DPID=$!
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              curl -fsS http://127.0.0.1:18891/health >/dev/null 2>&1 && break
+              sleep 0.2
+            done
+            curl -fsS http://127.0.0.1:18891/health | grep -q "\"service\":\"argusd\""
+            curl -fsS http://127.0.0.1:18891/ | grep -q "vram-profile-select"
+            curl -fsS http://127.0.0.1:18891/static/markdown.js >/dev/null
+            kill -TERM "$DPID"
+            wait "$DPID"
+          '
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: RustSec vulnerability audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          cargo-lock-path: rust/Cargo.lock
+      - name: Cargo Deny license & advisory check
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: rust/Cargo.toml
+          command: check licenses advisories

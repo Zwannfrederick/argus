@@ -1,4 +1,0 @@
-"""Minimal Ollama-style bare chat WebUI for ARGUS."""
-
-DEFAULT_WEBUI_PORT = 8090
-DEFAULT_STUDIO_PORT = DEFAULT_WEBUI_PORT

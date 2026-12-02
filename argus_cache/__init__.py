@@ -1,12 +1,16 @@
 """ARGUS: hardware-aware adaptive compute and memory runtime for llama.cpp.
 
-Core components:
-- ``argus_cache/csrc`` (``libargus``): C++/CUDA P3 layer-major prefill, S1/K1 tiered KV,
-  elastic host RAM watchdog, heterogeneous CPU/GPU overlap, and runtime dynamic ``moe_top_k``.
-- :mod:`argus_cache.adapters.llama_server`: GGUF layout planner and ``llama-server`` launcher.
-- :mod:`argus_cache.voc`: Pure-NumPy self-supervised VoC gate & single-pass KV-preserving router.
-- :mod:`argus_cache.cli`: Service controller and terminal chat CLI.
-- :mod:`argus_cache.webui`: Minimal Ollama-style bare chat WebUI.
+Architecture (v2.2.0):
+- ``rust/`` (``argusd`` + ``argus``): Native Rust control plane, process supervisor,
+  hardware telemetry (sysfs D3cold + dynamic NVML), P1 adaptive VRAM planner, HTTP/SSE
+  API, and embedded bare WebUI (zero Python required at runtime).
+- ``argus_cache/csrc`` (``libargus``): C++/CUDA P3 double-buffered layer-major prefill,
+  S1/K1 tiered KV, elastic host RAM watchdog, heterogeneous CPU/GPU overlap, and runtime
+  dynamic ``moe_top_k``.
+- :mod:`argus_cache.client`: Thin, zero-dependency Python HTTP/SSE client SDK for ``argusd``.
 """
 
-__version__ = "2.1.1"
+from argus_cache.client import ArgusClient, ArgusClientError, SseEvent
+
+__all__ = ["ArgusClient", "ArgusClientError", "SseEvent", "__version__"]
+__version__ = "2.2.0"

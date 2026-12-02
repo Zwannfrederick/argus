@@ -1,19 +1,15 @@
 mod chat;
 mod doctor;
+mod inspect_plan;
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use argus_core::command::plan_llama_server_launch;
 use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, P3BuffersSetting};
-use argus_core::gguf::inspect_gguf_layout;
-use argus_core::lora::verify_lora_compatibility;
 use argus_core::model_registry::{default_model_scan_dirs, list_local_models};
-use argus_core::npz::inspect_npz_metadata;
-use argus_core::telemetry::{collect_host_telemetry, read_ram_metrics, GpuTelemetry};
-use argus_core::vram_planner::{plan_vram_budget, VramPlanRequest};
+use argus_core::telemetry::collect_host_telemetry;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 
@@ -308,78 +304,7 @@ async fn main() {
             shapes,
             base_model,
             json: as_json,
-        } => {
-            let is_npz = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("npz"))
-                .unwrap_or(false);
-            if is_npz {
-                match inspect_npz_metadata(&path) {
-                    Ok(entries) => {
-                        if as_json {
-                            println!("{}", serde_json::to_string_pretty(&entries).unwrap());
-                        } else {
-                            for e in entries {
-                                println!(
-                                    "{} (method={}, bytes={}, descr={:?}, shape={:?})",
-                                    e.name,
-                                    e.compression_method,
-                                    e.uncompressed_size,
-                                    e.descr,
-                                    e.shape
-                                );
-                            }
-                        }
-                        0
-                    }
-                    Err(e) => {
-                        eprintln!("NPZ inceleme hatası: {e}");
-                        1
-                    }
-                }
-            } else {
-                match inspect_gguf_layout(&path, shapes) {
-                    Ok(layout) => {
-                        let lora_compat = base_model
-                            .as_deref()
-                            .map(|bp| verify_lora_compatibility(&path, bp));
-                        if as_json {
-                            let mut val = serde_json::to_value(&layout).unwrap();
-                            if let Some(lc) = lora_compat {
-                                val.as_object_mut().unwrap().insert(
-                                    "lora_compatibility".into(),
-                                    json!({ "compatible": lc.compatible, "reason": lc.reason }),
-                                );
-                            }
-                            println!("{}", serde_json::to_string_pretty(&val).unwrap());
-                        } else {
-                            println!("Model: {}", path.display());
-                            println!(
-                                "Arch: {} | Layers: {} | MoE: {} (Q4_0={}) | TiedEmbd: {}",
-                                layout.architecture,
-                                layout.block_count,
-                                layout.moe_layers_mib.len(),
-                                layout.moe_q4_0,
-                                !layout.has_output_weight
-                            );
-                            println!(
-                                "GPU non-MoE: {:.1} MiB | MoE total: {:.1} MiB | P3 arena: {:.1} MiB",
-                                layout.gpu_non_moe_mib, layout.moe_total_mib, layout.p3_arena_mib
-                            );
-                            if let Some(lc) = lora_compat {
-                                println!("LoRA uyumluluk: {} ({})", lc.compatible, lc.reason);
-                            }
-                        }
-                        0
-                    }
-                    Err(e) => {
-                        eprintln!("GGUF inceleme hatası: {e}");
-                        1
-                    }
-                }
-            }
-        }
+        } => inspect_plan::run_inspect(&path, shapes, base_model.as_deref(), as_json),
 
         Commands::Plan {
             model,
@@ -393,118 +318,23 @@ async fn main() {
             load_mode,
             no_host,
             json: as_json,
-        } => {
-            let mut cfg = match ArgusConfig::load_or_default(&cfg_path) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("Config hatası: {e}");
-                    std::process::exit(1);
-                }
-            };
-            if let Some(m) = model {
-                cfg.llama_server_model = Some(m.to_string_lossy().into_owned());
-            }
-            if let Some(p) = vram_profile {
-                cfg.vram_profile = p;
-            }
-            if let Some(r) = vram_reserve_mib {
-                cfg.vram_reserve_mib = Some(r);
-            }
-            if let Some(b) = p3_buffers {
-                cfg.p3_buffers = P3BuffersSetting::Num(b);
-            }
-            if let Some(c) = num_ctx {
-                cfg.num_ctx = c;
-            }
-            if let Some(kv) = kv_cache_type {
-                cfg.kv_cache_type = kv;
-            }
-            if let Some(lm) = load_mode {
-                cfg.load_mode = Some(lm);
-            }
-            if let Some(nh) = no_host {
-                cfg.no_host = Some(nh);
-            }
-            let Some(model_str) = cfg.llama_server_model.clone() else {
-                eprintln!("Plan için --model veya config.json içinde llama_server_model gerekli.");
-                std::process::exit(1);
-            };
-
-            let gpu = if let Some(fv) = free_vram_mib {
-                GpuTelemetry {
-                    available: fv > 0.0,
-                    all_suspended: false,
-                    source: "simulated".into(),
-                    gpus: Vec::new(),
-                    used_mib: 0.0,
-                    free_mib: fv,
-                    total_mib: fv,
-                    utilization_pct: 0.0,
-                    gpu_name: "Simulated GPU".into(),
-                }
-            } else {
-                collect_host_telemetry(false).gpu
-            };
-            let ram_mib = free_ram_mib.or_else(|| read_ram_metrics().map(|r| r.available_mib));
-
-            let budget = plan_vram_budget(
-                Path::new(&model_str),
-                &VramPlanRequest {
-                    free_vram_mib: gpu.free_mib,
-                    free_ram_mib: ram_mib,
-                    num_ctx: cfg.num_ctx,
-                    kv_cache_type: &cfg.kv_cache_type,
-                    profile: &cfg.vram_profile,
-                    vram_reserve_mib: cfg.vram_reserve_mib,
-                    kv_offload: cfg.kv_offload.resolve_explicit(),
-                    prefer_p3_prefill: true,
-                    extra_vram_mib: 0.0,
-                    explicit_p3_buffers: cfg.p3_buffers.explicit(),
-                    explicit_load_mode: cfg.load_mode.as_deref(),
-                    explicit_no_host: cfg.no_host,
-                    cpu_supports_repack: None,
-                },
-            );
-            let launch = plan_llama_server_launch(&cfg, &gpu, ram_mib, repo_root.as_deref());
-            match (budget, launch) {
-                (Ok(bp), Ok(lp)) => {
-                    if as_json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&json!({
-                                "budget": bp,
-                                "launch": lp,
-                            }))
-                            .unwrap()
-                        );
-                    } else {
-                        println!("Profil: {} | Özet: {}", bp.profile, lp.summary);
-                        println!(
-                            "VRAM: base={:.1} MiB, idle={:.1} MiB, peak_prefill={:.1} MiB, kalan_idle={:.1} MiB",
-                            bp.base_vram_mib,
-                            bp.estimated_idle_vram_mib,
-                            bp.estimated_peak_prefill_vram_mib,
-                            bp.remaining_idle_vram_mib
-                        );
-                        println!(
-                            "Yerleşim: ncmoe={:?}, gpu_moe={}/{}, kv_offload={}, p3_buffers={}, load_mode={:?}, no_host={}",
-                            bp.n_cpu_moe,
-                            bp.gpu_moe_layers,
-                            bp.total_moe_layers,
-                            bp.kv_offload,
-                            bp.p3_buffers,
-                            bp.load_mode,
-                            bp.no_host
-                        );
-                    }
-                    0
-                }
-                (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("Plan hatası: {e}");
-                    1
-                }
-            }
-        }
+        } => inspect_plan::run_plan(
+            &cfg_path,
+            repo_root.as_deref(),
+            inspect_plan::PlanArgs {
+                model,
+                vram_profile,
+                vram_reserve_mib,
+                p3_buffers,
+                free_vram_mib,
+                free_ram_mib,
+                num_ctx,
+                kv_cache_type,
+                load_mode,
+                no_host,
+                as_json,
+            },
+        ),
 
         Commands::Doctor {
             model,

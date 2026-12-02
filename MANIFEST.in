@@ -2,13 +2,11 @@
 include LICENSE
 include README.md
 include CHANGELOG.md
-recursive-include argus_cache/csrc *.h *.cuh *.cpp *.cu
+recursive-include argus_cache/csrc *.h *.cpp *.cu
 # The llama.cpp integration: the patches and their contract travel with the sources
 # they compile, so a PyPI install has everything the README's build steps need.
 include README_TR.md
 recursive-include integrations/llama.cpp *.patch *.md
-# Studio's page, scripts and styles are package data, not code.
-recursive-include argus_cache/webui/static *
 
 # Never ship build artifacts or local measurement scratch.
 prune build

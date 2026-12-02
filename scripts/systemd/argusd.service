@@ -1,0 +1,14 @@
+[Unit]
+Description=ARGUS Rust Control-Plane Daemon & Embedded WebUI (:8090)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/argusd --manage-backend
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target

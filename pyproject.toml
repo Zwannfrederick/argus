@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argus_cache"
-version = "2.1.1"
-description = "Hardware-aware adaptive compute and memory runtime for llama.cpp: P3 prefill, S1/K1 KV tiers, elastic RAM watchdog, single-pass VoC dynamic moe_top_k, and bare chat UI"
+version = "2.2.0"
+description = "Thin zero-dependency Python SDK and libargus C++/CUDA sources for the ARGUS Rust+CUDA adaptive inference runtime"
 readme = "README.md"
 authors = [
     { name = "Muhammed Emin Çelik" }
@@ -22,6 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: C++",
+    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: System :: Hardware :: Symmetric Multi-processing",
     "Operating System :: POSIX :: Linux",
@@ -29,29 +30,20 @@ classifiers = [
 ]
 keywords = [
     "llm-inference", "inference-optimization", "llama-cpp", "kv-cache",
-    "gpu-optimization", "memory-management", "cuda", "local-llm",
+    "gpu-optimization", "memory-management", "cuda", "local-llm", "rust",
 ]
 
 requires-python = ">=3.10"
-# The package is the llama-server launcher and ARGUS Studio; libargus itself is C++/CUDA
-# compiled into llama.cpp. Nothing here imports torch.
+# Zero runtime dependencies: core control plane & WebUI live in native Rust (`argus`/`argusd`),
+# compute lives in C++/CUDA (`libargus`), and `argus_cache.ArgusClient` uses Python stdlib only.
 dependencies = []
 
 [project.optional-dependencies]
-# Bare Ollama-style local chat UI (:8090) + pure-NumPy VoC dynamic-K router.
-webui = ["fastapi", "uvicorn", "httpx", "pydantic", "numpy"]
-studio = ["fastapi", "uvicorn", "httpx", "pydantic", "numpy"]
-dev = ["pytest", "httpx", "fastapi", "uvicorn", "pydantic", "numpy", "ruff"]
-
-[project.scripts]
-argus-chat = "argus_cache.webui.server:main"
-argus-studio = "argus_cache.webui.server:main"
+bench = ["httpx", "numpy"]
+dev = ["pytest", "ruff", "httpx", "numpy"]
 
 [tool.setuptools.packages.find]
 include = ["argus_cache*"]
-
-[tool.setuptools.package-data]
-"argus_cache.webui" = ["static/*"]
 
 [project.urls]
 Homepage = "https://github.com/Zwannfrederick/argus"
@@ -63,5 +55,5 @@ Issues = "https://github.com/Zwannfrederick/argus/issues"
 # scratch/ holds throwaway experiment scripts, several named test_*.py. They
 # are manual scripts, not tests; collecting them would inflate the suite's pass
 # count with code nobody maintains.
-norecursedirs = ["scratch", "experiments", "build", "dist", ".venv", "*.egg-info"]
+norecursedirs = ["scratch", "experiments", "build", "dist", ".venv", "*.egg-info", "rust"]
 testpaths = ["tests"]
