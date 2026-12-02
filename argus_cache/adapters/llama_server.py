@@ -131,7 +131,7 @@ _GGUF_INT_TYPES = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 7: "<?"
 _LLM_FFN_EXPS_REGEX = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"
 
 
-def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
+def inspect_gguf_layout(model_path: str, *, include_tensor_shapes: bool = False) -> Dict[str, Any]:
     """Read GGUF header metadata and per-layer MoE vs non-MoE byte sizes in <2 ms.
 
     Parses scalar and per-layer array metadata (including SWA patterns for Gemma 4 /
@@ -190,7 +190,7 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
             for _ in range(n_kv):
                 key = read_str()
                 vt = struct.unpack("<I", f.read(4))[0]
-                if vt == 8 and key == "general.architecture":
+                if vt == 8 and key in ("general.architecture", "general.type", "adapter.type"):
                     meta[key] = read_str()
                 elif vt in _GGUF_INT_TYPES and key.endswith(_SCALAR_SUFFIXES):
                     meta[key] = read_int_scalar(vt)
@@ -207,10 +207,15 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
                     skip_val(vt)
 
             tensors = []
+            tensor_shapes: Dict[str, Tuple[int, ...]] = {}
             for _ in range(n_tensors):
                 tname = read_str()
                 nd = struct.unpack("<I", f.read(4))[0]
-                f.read(8 * nd)
+                if include_tensor_shapes:
+                    dims = struct.unpack(f"<{nd}Q", f.read(8 * nd))
+                    tensor_shapes[tname] = tuple(int(d) for d in dims)
+                else:
+                    f.read(8 * nd)
                 _, off = struct.unpack("<IQ", f.read(12))
                 tensors.append((off, tname))
             data_start = (f.tell() + 31) & ~31
@@ -299,8 +304,13 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
     else:
         kv_elems_per_token = _head_kv(0) * (k_len + v_len)
 
-    return {
+    is_lora = (
+        (meta.get("general.type") == "adapter" and meta.get("adapter.type") == "lora")
+        or any(name.endswith((".lora_a", ".lora_b")) for _, name in tensors)
+    )
+    out: Dict[str, Any] = {
         "architecture": arch,
+        "is_lora": is_lora,
         "block_count": n_moe_layers,
         "has_mtp": has_mtp,
         "non_moe_mib": non_moe_bytes / 1048576.0,
@@ -317,6 +327,9 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
         "expert_count": int(meta.get(f"{arch}.expert_count", 0)),
         "expert_used_count": int(meta.get(f"{arch}.expert_used_count", 0)),
     }
+    if include_tensor_shapes:
+        out["tensor_shapes"] = tensor_shapes
+    return out
 
 
 def sanitize_spec_type(spec_type: Optional[str], model_path: Optional[str]) -> Optional[str]:
@@ -556,42 +569,6 @@ def match_mmproj_for_model(model_path: str | Path) -> Optional[str]:
     return str(matched[0])
 
 
-def discover_local_loras(extra_dirs: Optional[List[str | Path]] = None) -> List[Dict[str, Any]]:
-    """Find local GGUF LoRA adapters (e.g. ``gemma4_kat_v1.gguf``)."""
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    dirs: List[Path] = [Path(d).expanduser() for d in (extra_dirs or []) if d]
-    dirs.extend([
-        repo_root / "scratch" / "models" / "gemma4-kat-v1",
-        repo_root / "scratch" / "models" / "loras",
-        repo_root / "scratch" / "models",
-        Path.home() / ".argus_runtime" / "loras",
-        repo_root.parent / "yeniaidenemesi" / "crte" / "release" / "gemma-4-26b-a4b-qat-kat-v1",
-    ])
-    seen: set[Path] = set()
-    found: List[Dict[str, Any]] = []
-    for d in dirs:
-        if not d.is_dir():
-            continue
-        for p in sorted(d.glob("*.gguf")):
-            low = p.name.lower()
-            if "kat" not in low and "lora" not in low:
-                continue
-            try:
-                rp = p.resolve()
-                sz = p.stat().st_size
-            except OSError:
-                continue
-            if rp in seen or sz < 1024 * 1024 or sz > 512 * 1024 * 1024:
-                continue
-            seen.add(rp)
-            found.append({
-                "name": p.stem,
-                "path": str(rp),
-                "size_mib": round(sz / 1048576.0, 1),
-            })
-    return found
-
-
 def llama_server_command(
     *,
     model_path: str,
@@ -614,6 +591,8 @@ def llama_server_command(
     mmproj: Optional[str] = None,
     no_mmproj_offload: bool = False,
     lora_paths: Optional[List[str]] = None,
+    lora_scales: Optional[List[Tuple[str, float]]] = None,
+    lora_init_without_apply: bool = False,
     embeddings: bool = False,
     pooling: Optional[str] = None,
     no_warmup: bool = False,
@@ -633,9 +612,9 @@ def llama_server_command(
       stay on GPU.
     * ``-ctk``/``-ctv`` ``q4_0`` with ``-fa on`` keeps long context inside 4 GB VRAM; ``-nkvo``
       engages ``libargus`` S1/K1 tiered KV when full KV exceeds VRAM.
-    * ``--lora`` + ``--embeddings --pooling last`` + runtime ``moe_top_k`` power adaptive
-      compute (e.g. Gemma 4 26B QAT + KAT-LoRA + VoC) instead of MTP speculation, which slows
-      128-expert DDR4 MoE by 10-19% due to multi-token expert read amplification.
+    * ``--lora`` / ``--lora-scaled`` + ``--embeddings --pooling last`` + runtime ``moe_top_k``
+      power adaptive MoE compute and specialist cassette hot-swap; speculative decoding is left
+      off by default (``spec_type=None``) because DDR4 MoE gains are workload-dependent.
     * ``--no-mmproj-offload`` keeps large vision projectors in host RAM so 4 GB GPUs do not OOM.
     """
     if kv_cache_type not in LLAMA_KV_CACHE_TYPES:
@@ -694,9 +673,24 @@ def llama_server_command(
         cmd.extend(["--load-mode", load_mode])
     if cache_ram is not None:
         cmd.extend(["--cache-ram", str(cache_ram)])
-    for lora in lora_paths or ():
-        if lora:
-            cmd.extend(["--lora", str(lora)])
+    need_init_without_apply = bool(lora_init_without_apply)
+    if lora_scales:
+        for lora_path, scale in lora_scales:
+            if not lora_path:
+                continue
+            p_str = str(lora_path)
+            if ":" in p_str or "," in p_str:
+                cmd.extend(["--lora", p_str])
+                if float(scale) == 0.0:
+                    need_init_without_apply = True
+            else:
+                cmd.extend(["--lora-scaled", f"{p_str}:{float(scale):g}"])
+    else:
+        for lora in lora_paths or ():
+            if lora:
+                cmd.extend(["--lora", str(lora)])
+    if need_init_without_apply and (lora_scales or lora_paths):
+        cmd.append("--lora-init-without-apply")
     if mmproj:
         cmd.extend(["--mmproj", mmproj])
         if no_mmproj_offload:
@@ -718,3 +712,12 @@ def llama_server_command(
     if metrics:
         cmd.append("--metrics")
     return cmd
+
+
+from argus_cache.adapters.lora import (  # noqa: E402, F401
+    DEFAULT_MAX_LORAS,
+    discover_local_loras,
+    estimate_lora_vram_mib,
+    plan_multi_lora_scales,
+    verify_lora_compatibility,
+)

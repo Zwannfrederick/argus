@@ -25,8 +25,23 @@ import httpx
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from argus_cache.adapters.llama_server import ARGUS_LLAMA_SERVER, llama_server_command  # noqa: E402
+from argus_cache.adapters.llama_server import ARGUS_LLAMA_SERVER, discover_local_loras, llama_server_command  # noqa: E402
 from argus_cache.voc import VoCGate, build_layer_k_profile, find_voc_dir, probe_voc_sync  # noqa: E402
+
+
+def _check_vram_guard(min_free_mib: int = 3200) -> None:
+    r = subprocess.run(
+        ["nvidia-smi", "--query-gpu=memory.used,memory.free", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+        timeout=3.0,
+    )
+    if r.returncode == 0 and r.stdout.strip():
+        used, free = [int(x.strip()) for x in r.stdout.strip().splitlines()[0].split(",")[:2]]
+        if free < min_free_mib:
+            raise SystemExit(
+                f"GPU VRAM guard: only {free} MiB free (need >= {min_free_mib} MiB; {used} MiB used)."
+            )
 
 
 def _wait_health(base_url: str, proc: subprocess.Popen[Any], timeout_s: float = 120.0) -> None:
@@ -340,19 +355,23 @@ def run_benchmark(model: str, lora: Optional[str], voc_dir: Path, port: int, out
 def main() -> None:
     ap = argparse.ArgumentParser(description="ARGUS v2.0 hardware A/B benchmark")
     ap.add_argument("--model", default=str(REPO_ROOT / "scratch" / "models" / "gemma-4-26B_q4_0-it.gguf"))
-    ap.add_argument(
-        "--lora",
-        default=str(REPO_ROOT.parent / "yeniaidenemesi" / "crte" / "release" / "gemma-4-26b-a4b-qat-kat-v1" / "gemma4_kat_v1.gguf"),
-    )
-    ap.add_argument("--voc-dir", default=None)
+    ap.add_argument("--lora", default=None, help="Explicit LoRA GGUF path (auto-discovered via --lora-dir / ARGUS_LORA_DIRS if omitted)")
+    ap.add_argument("--lora-dir", action="append", default=[], help="Extra LoRA search directories")
+    ap.add_argument("--voc-dir", default=None, help="VoC gate directory (or set ARGUS_VOC_DIR)")
     ap.add_argument("--port", type=int, default=18290)
+    ap.add_argument("--min-free-vram-mib", type=int, default=3200)
     ap.add_argument("--out", default=str(REPO_ROOT / "docs" / "measurements" / "v200-2026-12-02" / "gemma4_kat_v200_ab.json"))
     args = ap.parse_args()
 
+    _check_vram_guard(args.min_free_vram_mib)
     voc_dir = Path(args.voc_dir) if args.voc_dir else find_voc_dir()
     if voc_dir is None:
-        raise SystemExit("VoC gate directory not found; pass --voc-dir")
+        raise SystemExit("VoC gate directory not found; pass --voc-dir or set ARGUS_VOC_DIR")
     lora = args.lora if args.lora and Path(args.lora).is_file() else None
+    if lora is None:
+        found = discover_local_loras(extra_dirs=args.lora_dir or None, base_model_path=args.model)
+        if found:
+            lora = found[0]["path"]
     res = run_benchmark(args.model, lora, voc_dir, args.port, Path(args.out))
     print(json.dumps({
         "vram_mib_auto": res["vram_mib_auto"],

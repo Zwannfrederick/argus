@@ -10,8 +10,11 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from argus_cache.adapters.llama_server import (
+    discover_local_loras,
     llama_server_command,
     plan_mmproj_cpu_fallback,
+    plan_multi_lora_scales,
+    verify_lora_compatibility,
 )
 from argus_cache.voc import VoCGate, build_layer_k_profile
 from argus_cache.webui.server import create_app
@@ -156,6 +159,11 @@ def test_bare_webui_serves_page_health_and_auto_voc_stream(tmp_path, monkeypatch
         async def __aexit__(self, *args):
             return False
 
+        async def get(self, url: str, **kwargs):
+            if url.endswith("/lora-adapters"):
+                return _FakeResp(200, [{"id": 0, "path": "/loras/gemma4_kat_v1.gguf", "scale": 1.0}])
+            return _FakeResp(404, {})
+
         async def post(self, url: str, json: Any = None, **kwargs):
             sent_requests.append({"url": url, "json": json})
             if url.endswith("/apply-template"):
@@ -184,6 +192,7 @@ def test_bare_webui_serves_page_health_and_auto_voc_stream(tmp_path, monkeypatch
     assert r_chat.status_code == 200
     body = r_chat.text
     assert "event: meta" in body
+    assert '"lora": "gemma4_kat_v1"' in body
     assert '"moe_top_k": 2' in body
     assert '"kv_preserved": true' in body
     assert "Merhaba!" in body
@@ -252,6 +261,9 @@ def test_voc_gate_dim_mismatch_raises_and_webui_falls_back(tmp_path, monkeypatch
         async def __aexit__(self, *args):
             return False
 
+        async def get(self, url: str, **kwargs):
+            return _DimMismatchResp(200, [])
+
         async def post(self, url: str, json: Any = None, **kwargs):
             if url.endswith("/apply-template"):
                 return _DimMismatchResp(200, {"prompt": "hi"})
@@ -273,3 +285,249 @@ def test_voc_gate_dim_mismatch_raises_and_webui_falls_back(tmp_path, monkeypatch
     assert '"voc_fallback": true' in r.text
     assert '"moe_top_k": 0' in r.text
     assert "ok" in r.text
+
+
+def _write_shaped_gguf(
+    path: Path,
+    kv_entries: List[tuple[str, int, Any]],
+    tensors: List[tuple[str, tuple[int, ...], int]],
+    total_bytes: int = 128 * 1024,
+) -> None:
+    import struct
+
+    def _s(val: str) -> bytes:
+        b = val.encode("utf-8")
+        return struct.pack("<Q", len(b)) + b
+
+    buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(kv_entries)))
+    for k, vt, val in kv_entries:
+        buf.extend(_s(k))
+        buf.extend(struct.pack("<I", vt))
+        if vt == 8:
+            buf.extend(_s(str(val)))
+        elif vt == 4:
+            buf.extend(struct.pack("<I", int(val)))
+        else:
+            raise ValueError(f"unsupported vt={vt}")
+    for name, dims, off in tensors:
+        buf.extend(_s(name))
+        buf.extend(struct.pack("<I", len(dims)))
+        for d in dims:
+            buf.extend(struct.pack("<Q", int(d)))
+        buf.extend(struct.pack("<IQ", 0, int(off)))
+    if len(buf) < total_bytes:
+        buf.extend(b"\x00" * (total_bytes - len(buf)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(buf))
+
+
+def test_verify_lora_compatibility_checks_arch_tensors_and_dims(tmp_path):
+    base = tmp_path / "gemma4_26b.gguf"
+    _write_shaped_gguf(
+        base,
+        [("general.architecture", 8, "gemma4"), ("general.type", 8, "model"), ("gemma4.block_count", 4, 30)],
+        [("blk.0.attn_q.weight", (2816, 4096), 0), ("blk.0.ffn_gate.weight", (2816, 2112), 4096)],
+    )
+
+    good = tmp_path / "gemma4_kat_v1.gguf"
+    _write_shaped_gguf(
+        good,
+        [("general.architecture", 8, "gemma4"), ("general.type", 8, "adapter"), ("adapter.type", 8, "lora")],
+        [("blk.0.attn_q.weight.lora_a", (2816, 16), 0), ("blk.0.attn_q.weight.lora_b", (16, 4096), 4096)],
+    )
+    ok, reason = verify_lora_compatibility(good, base)
+    assert ok is True and reason == "ok"
+
+    # Same architecture ("gemma4") but wrong hidden dim (e.g. E4B 2560 vs 26B 2816) MUST fail!
+    wrong_dim = tmp_path / "gemma4_e4b_lora.gguf"
+    _write_shaped_gguf(
+        wrong_dim,
+        [("general.architecture", 8, "gemma4"), ("general.type", 8, "adapter"), ("adapter.type", 8, "lora")],
+        [("blk.0.attn_q.weight.lora_a", (2560, 16), 0), ("blk.0.attn_q.weight.lora_b", (16, 4096), 4096)],
+    )
+    ok_d, reason_d = verify_lora_compatibility(wrong_dim, base)
+    assert ok_d is False and "input dim mismatch" in reason_d
+
+    # Missing base tensor MUST fail!
+    missing_t = tmp_path / "gemma4_missing_layer.gguf"
+    _write_shaped_gguf(
+        missing_t,
+        [("general.architecture", 8, "gemma4"), ("general.type", 8, "adapter"), ("adapter.type", 8, "lora")],
+        [("blk.99.attn_q.weight.lora_a", (2816, 16), 0), ("blk.99.attn_q.weight.lora_b", (16, 4096), 4096)],
+    )
+    ok_m, reason_m = verify_lora_compatibility(missing_t, base)
+    assert ok_m is False and "missing base tensor" in reason_m
+
+    # Different architecture MUST fail!
+    wrong_arch = tmp_path / "qwen_lora.gguf"
+    _write_shaped_gguf(
+        wrong_arch,
+        [("general.architecture", 8, "qwen35moe"), ("general.type", 8, "adapter"), ("adapter.type", 8, "lora")],
+        [("blk.0.attn_q.weight.lora_a", (2816, 16), 0), ("blk.0.attn_q.weight.lora_b", (16, 4096), 4096)],
+    )
+    ok_a, reason_a = verify_lora_compatibility(wrong_arch, base)
+    assert ok_a is False and "architecture mismatch" in reason_a
+
+    # Base model itself is not a LoRA!
+    ok_b, _ = verify_lora_compatibility(base, base)
+    assert ok_b is False
+
+
+def test_discover_and_plan_multi_lora_precedence_and_vram_cap(tmp_path, monkeypatch):
+    monkeypatch.delenv("ARGUS_LORA_DIRS", raising=False)
+    base = tmp_path / "base" / "gemma4_26b.gguf"
+    _write_shaped_gguf(
+        base,
+        [("general.architecture", 8, "gemma4"), ("general.type", 8, "model"), ("gemma4.block_count", 4, 30)],
+        [("blk.0.attn_q.weight", (2816, 4096), 0)],
+        total_bytes=2 * 1024 * 1024,
+    )
+
+    def _mk_lora(rel: str, size_bytes: int = 256 * 1024) -> Path:
+        p = tmp_path / rel
+        _write_shaped_gguf(
+            p,
+            [("general.architecture", 8, "gemma4"), ("general.type", 8, "adapter"), ("adapter.type", 8, "lora")],
+            [("blk.0.attn_q.weight.lora_a", (2816, 16), 0), ("blk.0.attn_q.weight.lora_b", (16, 4096), 4096)],
+            total_bytes=size_bytes,
+        )
+        return p
+
+    rel_kat = _mk_lora("release/gemma4_kat_v1.gguf")
+    _mk_lora("results/gemma4_kat_v1.gguf")  # duplicate stem; release/ must win
+    res_hermes = _mk_lora("results/gemma4_hermes_v1.gguf")
+    _mk_lora("results/gemma4_pc_vision_v1.gguf")
+    _mk_lora("results/gemma4_coder_v1.gguf")
+    _mk_lora("results/gemma4_fifth_v1.gguf")  # 5th adapter must be capped by max_adapters=4
+
+    found = discover_local_loras(
+        extra_dirs=[tmp_path / "release", tmp_path / "results"],
+        base_model_path=base,
+        max_adapters=4,
+    )
+    assert len(found) == 4
+    assert found[0]["name"] == "gemma4_kat_v1"
+    assert Path(found[0]["path"]) == rel_kat.resolve()
+    assert len({item["name"] for item in found}) == 4
+
+    # Auto-plan: KAT active (1.0), others standby (0.0), max 4
+    planned = plan_multi_lora_scales(
+        base,
+        free_vram_mib=3800.0,
+        extra_dirs=[tmp_path / "release", tmp_path / "results"],
+        max_adapters=4,
+    )
+    assert len(planned) == 4
+    assert planned[0] == (str(rel_kat.resolve()), 1.0)
+    assert all(scale == 0.0 for _, scale in planned[1:])
+
+    # Explicit config precedence MUST beat auto-discovery
+    cfg_plan = plan_multi_lora_scales(
+        base,
+        free_vram_mib=3800.0,
+        configured_lora_scales=[[str(res_hermes), 1.0], [str(rel_kat), 0.0]],
+        extra_dirs=[tmp_path / "release", tmp_path / "results"],
+    )
+    assert cfg_plan == [(str(res_hermes.resolve()), 1.0), (str(rel_kat.resolve()), 0.0)]
+
+    # Command builder emits --lora-scaled cleanly and falls back on colon paths
+    cmd = llama_server_command(model_path=str(base), port=8080, lora_scales=cfg_plan)
+    scaled_args = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--lora-scaled"]
+    assert len(scaled_args) == 2
+    assert scaled_args[0].endswith(":1") and scaled_args[1].endswith(":0")
+    cmd_colon = llama_server_command(
+        model_path=str(base), port=8080, lora_scales=[("/tmp/a:b/lora.gguf", 0.0)]
+    )
+    assert "--lora-init-without-apply" in cmd_colon
+
+
+def test_webui_multi_lora_cassette_switch_and_per_request_isolation(tmp_path, monkeypatch):
+    vdir = _make_linear_voc(tmp_path)
+    app = create_app(upstream_url="http://127.0.0.1:18999/v1", voc_dir=vdir)
+    client = TestClient(app)
+
+    state = {
+        "loras": [
+            {"id": 0, "path": "/loras/gemma4_kat_v1.gguf", "scale": 1.0},
+            {"id": 1, "path": "/loras/gemma4_hermes_v1.gguf", "scale": 0.0},
+        ],
+        "posted_chat": [],
+    }
+
+    class _Resp:
+        def __init__(self, code: int, payload: Any = None, lines: List[str] | None = None):
+            self.status_code = code
+            self._payload = payload
+            self._lines = lines or []
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, **kwargs):
+            if url.endswith("/lora-adapters"):
+                return _Resp(200, list(state["loras"]))
+            return _Resp(404, {})
+
+        async def post(self, url: str, json: Any = None, **kwargs):
+            if url.endswith("/lora-adapters"):
+                scale_map = {int(x["id"]): float(x["scale"]) for x in (json or [])}
+                for item in state["loras"]:
+                    item["scale"] = scale_map.get(int(item["id"]), 0.0)
+                return _Resp(200, {"success": True})
+            return _Resp(404, {})
+
+        def stream(self, method: str, url: str, json: Any = None, **kwargs):
+            state["posted_chat"].append(json)
+            return _Resp(200, lines=['data: {"choices":[{"delta":{"content":"ok"}}]}', "data: [DONE]"])
+
+    import argus_cache.webui.server as srv_mod
+
+    monkeypatch.setattr(srv_mod.httpx, "AsyncClient", _Client)
+
+    # 1. Switch global cassette to Hermes (id=1)
+    sw = client.post("/api/loras", json={"adapters": [{"id": 1, "scale": 1.0}]})
+    assert sw.status_code == 200
+    body_sw = sw.json()
+    assert body_sw["ok"] is True
+    assert body_sw["adapters"][1]["name"] == "gemma4_hermes_v1"
+    assert body_sw["adapters"][1]["scale"] == 1.0
+    assert body_sw["adapters"][0]["scale"] == 0.0
+
+    # 2. Per-request lora_id=0 isolates request to KAT without mutating global Hermes
+    r_iso = client.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "routing": "fast", "lora_id": 0},
+    )
+    assert r_iso.status_code == 200
+    assert '"lora": "gemma4_kat_v1"' in r_iso.text
+    assert state["posted_chat"][-1]["lora"] == [{"id": 0, "scale": 1.0}, {"id": 1, "scale": 0.0}]
+    assert state["loras"][1]["scale"] == 1.0  # global cassette untouched!
+
+    # 3. Switch to Base ([])
+    sw_base = client.post("/api/loras", json={"adapters": []})
+    assert sw_base.status_code == 200
+    assert all(a["scale"] == 0.0 for a in sw_base.json()["adapters"])

@@ -1,8 +1,63 @@
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index afb8633..4362617 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -393,6 +393,29 @@ extern "C" {
+     // Set a callback to be called when the compute buffers of a graph are being reallocated
+     GGML_API void                 ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_backend_sched_realloc_callback callback, void * user_data);
+ 
++    // Optional ARGUS per-decode-step scheduler profiler (zero overhead when NULL or active == false)
++    struct ggml_argus_sched_profile {
++        bool     active;
++        uint64_t event_sync_us;
++        uint64_t h2d_copy_us;
++        uint64_t h2d_bytes;
++        uint64_t d2h_copy_us;
++        uint64_t d2h_bytes;
++        uint64_t d2h_sync_us;
++        uint64_t gpu_pre_submit_us;
++        uint64_t cpu_split_us;
++        uint64_t gpu_split_submit_us;
++        uint64_t n_splits;
++        uint64_t n_cpu_splits;
++        uint64_t n_gpu_splits;
++        uint64_t n_overlap_launches;
++        void *   gpu_timer_ctx;
++        int    (*gpu_timer_begin)(void * ctx, ggml_backend_t backend, bool is_overlap_pre);
++        void   (*gpu_timer_end)(void * ctx, ggml_backend_t backend, int slot);
++        void   (*gpu_timer_pair_cpu)(void * ctx, int slot, uint64_t cpu_us);
++    };
++    GGML_API void                 ggml_backend_sched_set_argus_profile(ggml_backend_sched_t sched, struct ggml_argus_sched_profile * prof);
++
+     //
+     // Meta backend
+     //
+diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
+index dc6453c..93c423c 100644
+--- a/ggml/include/ggml-cpu.h
++++ b/ggml/include/ggml-cpu.h
+@@ -147,6 +147,16 @@ extern "C" {
+     GGML_BACKEND_API void ggml_cpu_fp32_to_bf16(const float *, ggml_bf16_t *, int64_t);
+     GGML_BACKEND_API void ggml_cpu_bf16_to_fp32(const ggml_bf16_t *, float *, int64_t);
+ 
++    // Optional ARGUS Level-2 CPU inner decode profiler (no-op unless ARGUS_DECODE_PROFILE >= 2)
++    GGML_BACKEND_API void ggml_cpu_argus_profile_set_active(bool active);
++    GGML_BACKEND_API void ggml_cpu_argus_profile_take(
++        uint64_t * mmid_prep_us,
++        uint64_t * mmid_compute_us,
++        uint64_t * mmid_calls,
++        uint64_t * barrier_us,
++        uint64_t * barrier_calls,
++        uint64_t * other_ops_us);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
-index 1cd81ee..8f7edfe 100644
+index 1cd81ee..210d8eb 100644
 --- a/ggml/include/ggml-cuda.h
 +++ b/ggml/include/ggml-cuda.h
-@@ -24,6 +24,10 @@ GGML_BACKEND_API ggml_backend_t ggml_backend_cuda_init(int device);
+@@ -24,6 +24,13 @@ GGML_BACKEND_API ggml_backend_t ggml_backend_cuda_init(int device);
  
  GGML_BACKEND_API bool ggml_backend_is_cuda(ggml_backend_t backend);
  
@@ -10,14 +65,25 @@ index 1cd81ee..8f7edfe 100644
 +typedef void (*ggml_cuda_custom_compute_t)(struct ggml_tensor *, int device, void * stream);
 +GGML_BACKEND_API void ggml_backend_cuda_register_custom_op(ggml_custom_op_t cpu_marker, ggml_cuda_custom_compute_t compute);
 +
++// Return the active CUDA stream handle (cudaStream_t as void *) for a CUDA backend, or NULL.
++GGML_BACKEND_API void * ggml_backend_cuda_get_stream(ggml_backend_t backend);
++
  // device buffer
  GGML_BACKEND_API ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device);
  
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index d598ca3..52ab1e4 100644
+index d598ca3..ae8f68a 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -2097,11 +2097,13 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
+@@ -1255,6 +1255,7 @@ struct ggml_backend_sched {
+     int n_prefetched;
+     int prefetch_split;     // the split that reads the prefetched inputs
+     int prefetch_backend_id; // the backend that copies them
++    struct ggml_argus_sched_profile * argus_profile;
+ };
+ 
+ #define hash_id(tensor) ggml_hash_find_or_insert(&sched->hash_set, tensor)
+@@ -2097,11 +2098,13 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
          ggml_backend_buffer_is_host(t->buffer);
  }
  
@@ -32,7 +98,7 @@ index d598ca3..52ab1e4 100644
  
      // read before the previous split, wait for the copy only
      if (split == &sched->splits[sched->prefetch_split]) {
-@@ -2127,7 +2129,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2127,7 +2130,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      // wait for the split backend to finish using the input before overwriting it
      if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
          ggml_backend_event_wait(split_backend, sched->events[split_backend_id][sched->cur_copy]);
@@ -41,7 +107,7 @@ index d598ca3..52ab1e4 100644
          ggml_backend_synchronize(split_backend);
      }
  
-@@ -2136,6 +2138,22 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2136,6 +2139,22 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
          return;
      }
  
@@ -64,7 +130,7 @@ index d598ca3..52ab1e4 100644
      // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
      // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
      if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
-@@ -2216,10 +2234,22 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2216,19 +2235,37 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
      int prev_backend_id = -1;
  
@@ -75,6 +141,7 @@ index d598ca3..52ab1e4 100644
 +        hetero_overlap = strcmp(a, "1") == 0 || strcmp(a, "true") == 0 || strcmp(a, "on") == 0;
 +    }
 +    int next_split_pre_launched_j = 0;
++    struct ggml_argus_sched_profile * prof = (sched->argus_profile && sched->argus_profile->active) ? sched->argus_profile : nullptr;
 +
      for (int split_id = 0; split_id < sched->n_splits; split_id++) {
          struct ggml_backend_sched_split * split = &splits[split_id];
@@ -84,35 +151,86 @@ index d598ca3..52ab1e4 100644
 +        next_split_pre_launched_j = 0;
 +        const bool split_is_host = ggml_backend_buft_is_host(sched->bufts[split_backend_id]);
 +        ggml_backend_t d2h_sync_backend = nullptr;
++        int pre_gpu_timer_slot = -1;
  
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
-@@ -2236,7 +2266,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
++            const int64_t t0 = prof ? ggml_time_us() : 0;
+             if (sched->events[prev_backend_id][sched->cur_copy] != NULL) {
+                 ggml_backend_event_synchronize(sched->events[prev_backend_id][sched->cur_copy]);
+             } else {
+                 ggml_backend_synchronize(sched->backends[prev_backend_id]);
+             }
++            if (prof) {
++                prof->event_sync_us += (uint64_t) std::max<int64_t>(0, ggml_time_us() - t0);
++            }
+         }
+ 
+         // copy the input tensors to the split backend
+@@ -2236,21 +2273,159 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          for (int input_id = 0; input_id < split->n_inputs; input_id++) {
              struct ggml_tensor * input = split->inputs[input_id];
              if (!ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
 -                ggml_backend_sched_copy_input(sched, split, input);
++                const int64_t t0 = prof ? ggml_time_us() : 0;
 +                ggml_backend_sched_copy_input(sched, split, input, hetero_overlap, &d2h_sync_backend);
++                if (prof) {
++                    const uint64_t dt = (uint64_t) std::max<int64_t>(0, ggml_time_us() - t0);
++                    const uint64_t nb = (uint64_t) ggml_nbytes(input);
++                    if (split_is_host) {
++                        prof->d2h_copy_us += dt;
++                        prof->d2h_bytes   += nb;
++                    } else {
++                        prof->h2d_copy_us += dt;
++                        prof->h2d_bytes   += nb;
++                    }
++                }
              }
          }
          // after the copies above, which may read host memory reused by the copies of the next split
-@@ -2245,14 +2275,84 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+         // before the weights, whose copy callback may queue large uploads
+-        ggml_backend_sched_prefetch_inputs(sched, split_id);
++        {
++            const int64_t t0 = prof ? ggml_time_us() : 0;
++            ggml_backend_sched_prefetch_inputs(sched, split_id);
++            if (prof && sched->n_prefetched > 0) {
++                prof->d2h_copy_us += (uint64_t) std::max<int64_t>(0, ggml_time_us() - t0);
++                for (int pi = 0; pi < sched->n_prefetched; ++pi) {
++                    prof->d2h_bytes += (uint64_t) ggml_nbytes(sched->prefetched[pi]);
++                }
++            }
++        }
          for (int input_id = 0; input_id < split->n_inputs; input_id++) {
              struct ggml_tensor * input = split->inputs[input_id];
              if (ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
 -                ggml_backend_sched_copy_input(sched, split, input);
++                const int64_t t0 = prof ? ggml_time_us() : 0;
 +                ggml_backend_sched_copy_input(sched, split, input, hetero_overlap, &d2h_sync_backend);
++                if (prof) {
++                    const uint64_t dt = (uint64_t) std::max<int64_t>(0, ggml_time_us() - t0);
++                    const uint64_t nb = (uint64_t) ggml_nbytes(input);
++                    if (split_is_host) {
++                        prof->d2h_copy_us += dt;
++                        prof->d2h_bytes   += nb;
++                    } else {
++                        prof->h2d_copy_us += dt;
++                        prof->h2d_bytes   += nb;
++                    }
++                }
++            }
++        }
++
++        if (d2h_sync_backend != nullptr) {
++            const int64_t t0 = prof ? ggml_time_us() : 0;
++            ggml_backend_synchronize(d2h_sync_backend);
++            if (prof) {
++                prof->d2h_sync_us += (uint64_t) std::max<int64_t>(0, ggml_time_us() - t0);
              }
          }
  
-+        if (d2h_sync_backend != nullptr) {
-+            ggml_backend_synchronize(d2h_sync_backend);
-+        }
-+
          if (!sched->callback_eval) {
 -            enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
--            if (ec != GGML_STATUS_SUCCESS) {
--                return ec;
 +            // Heterogeneous CPU/GPU Overlap: while this CPU split runs (e.g. routed MoE experts),
 +            // asynchronously launch any leading prefix [0, j_indep) of the next GPU split (e.g.
 +            // shared expert) that does not depend on this CPU split's outputs.
@@ -154,11 +272,22 @@ index d598ca3..52ab1e4 100644
 +                            if (dep) { break; }
 +                        }
 +                        if (j_indep > 0 && j_indep < next_split->graph.n_nodes) {
++                            const int64_t t_pre0 = prof ? ggml_time_us() : 0;
++                            if (prof && prof->gpu_timer_begin) {
++                                pre_gpu_timer_slot = prof->gpu_timer_begin(prof->gpu_timer_ctx, next_backend, true);
++                            }
 +                            struct ggml_cgraph gv_pre = ggml_graph_view(&next_split->graph, 0, j_indep);
 +                            if (next_split->graph.uid != 0) {
 +                                gv_pre.uid = next_split->graph.uid ^ (size_t(j_indep) << 32) ^ size_t(0x9e3779b97f4a7c15ULL);
 +                            }
 +                            enum ggml_status ec_pre = ggml_backend_graph_compute_async(next_backend, &gv_pre);
++                            if (prof && pre_gpu_timer_slot >= 0 && prof->gpu_timer_end) {
++                                prof->gpu_timer_end(prof->gpu_timer_ctx, next_backend, pre_gpu_timer_slot);
++                            }
++                            if (prof) {
++                                prof->gpu_pre_submit_us  += (uint64_t) std::max<int64_t>(0, ggml_time_us() - t_pre0);
++                                prof->n_overlap_launches += 1;
++                            }
 +                            if (ec_pre != GGML_STATUS_SUCCESS) {
 +                                return ec_pre;
 +                            }
@@ -168,25 +297,206 @@ index d598ca3..52ab1e4 100644
 +                }
 +            }
 +
++            const int64_t t_split0 = prof ? ggml_time_us() : 0;
++            int gpu_timer_slot = -1;
++            if (prof && !split_is_host && prof->gpu_timer_begin) {
++                gpu_timer_slot = prof->gpu_timer_begin(prof->gpu_timer_ctx, split_backend, false);
++            }
++            enum ggml_status ec = GGML_STATUS_SUCCESS;
 +            if (cur_pre_j > 0 && cur_pre_j < split->graph.n_nodes) {
 +                struct ggml_cgraph gv_post = ggml_graph_view(&split->graph, cur_pre_j, split->graph.n_nodes);
 +                if (split->graph.uid != 0) {
 +                    gv_post.uid = split->graph.uid ^ (size_t(cur_pre_j) << 40) ^ size_t(0xbf58476d1ce4e5b9ULL);
 +                }
-+                enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &gv_post);
-+                if (ec != GGML_STATUS_SUCCESS) {
-+                    return ec;
-+                }
++                ec = ggml_backend_graph_compute_async(split_backend, &gv_post);
 +            } else {
-+                enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
-+                if (ec != GGML_STATUS_SUCCESS) {
-+                    return ec;
++                ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
++            }
++            if (prof && gpu_timer_slot >= 0 && prof->gpu_timer_end) {
++                prof->gpu_timer_end(prof->gpu_timer_ctx, split_backend, gpu_timer_slot);
++            }
++            if (prof) {
++                const uint64_t dt_split = (uint64_t) std::max<int64_t>(0, ggml_time_us() - t_split0);
++                prof->n_splits += 1;
++                if (split_is_host) {
++                    prof->cpu_split_us += dt_split;
++                    prof->n_cpu_splits += 1;
++                    if (pre_gpu_timer_slot >= 0 && prof->gpu_timer_pair_cpu) {
++                        prof->gpu_timer_pair_cpu(prof->gpu_timer_ctx, pre_gpu_timer_slot, dt_split);
++                    }
++                } else {
++                    prof->gpu_split_submit_us += dt_split;
++                    prof->n_gpu_splits        += 1;
 +                }
++            }
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
              }
-         } else {
-             // similar to ggml_backend_compare_graph_backend
+@@ -2506,6 +2681,11 @@ void ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backe
+     sched->callback_eval_user_data = user_data;
+ }
+ 
++void ggml_backend_sched_set_argus_profile(ggml_backend_sched_t sched, struct ggml_argus_sched_profile * prof) {
++    GGML_ASSERT(sched);
++    sched->argus_profile = prof;
++}
++
+ void ggml_backend_sched_set_copy_callback(ggml_backend_sched_t sched, ggml_backend_sched_copy_callback callback, void * user_data) {
+     GGML_ASSERT(sched);
+     sched->callback_copy = callback;
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index ba075ff..ad6fa78 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -582,6 +582,39 @@ struct ggml_state {
+ 
+ static struct ggml_state g_state = {0};
+ 
++static atomic_int      g_argus_cpu_prof_active       = 0;
++static atomic_uint_fast64_t g_argus_cpu_mmid_prep_us    = 0;
++static atomic_uint_fast64_t g_argus_cpu_mmid_compute_us = 0;
++static atomic_uint_fast64_t g_argus_cpu_mmid_calls      = 0;
++static atomic_uint_fast64_t g_argus_cpu_barrier_us      = 0;
++static atomic_uint_fast64_t g_argus_cpu_barrier_calls   = 0;
++static atomic_uint_fast64_t g_argus_cpu_other_ops_us    = 0;
++
++void ggml_cpu_argus_profile_set_active(bool active) {
++    atomic_store_explicit(&g_argus_cpu_prof_active, active ? 1 : 0, memory_order_relaxed);
++}
++
++void ggml_cpu_argus_profile_take(
++        uint64_t * mmid_prep_us,
++        uint64_t * mmid_compute_us,
++        uint64_t * mmid_calls,
++        uint64_t * barrier_us,
++        uint64_t * barrier_calls,
++        uint64_t * other_ops_us) {
++    const uint64_t mp = atomic_exchange_explicit(&g_argus_cpu_mmid_prep_us, 0, memory_order_relaxed);
++    const uint64_t mc = atomic_exchange_explicit(&g_argus_cpu_mmid_compute_us, 0, memory_order_relaxed);
++    const uint64_t mn = atomic_exchange_explicit(&g_argus_cpu_mmid_calls, 0, memory_order_relaxed);
++    const uint64_t bu = atomic_exchange_explicit(&g_argus_cpu_barrier_us, 0, memory_order_relaxed);
++    const uint64_t bn = atomic_exchange_explicit(&g_argus_cpu_barrier_calls, 0, memory_order_relaxed);
++    const uint64_t ou = atomic_exchange_explicit(&g_argus_cpu_other_ops_us, 0, memory_order_relaxed);
++    if (mmid_prep_us)    { *mmid_prep_us    = mp; }
++    if (mmid_compute_us) { *mmid_compute_us = mc; }
++    if (mmid_calls)      { *mmid_calls      = mn; }
++    if (barrier_us)      { *barrier_us      = bu; }
++    if (barrier_calls)   { *barrier_calls   = bn; }
++    if (other_ops_us)    { *other_ops_us    = ou; }
++}
++
+ void ggml_barrier(struct ggml_threadpool * tp) {
+     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
+     if (n_threads == 1) {
+@@ -1601,6 +1634,8 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+     const int ith = params->ith;
+     const int nth = params->nth;
++    const bool argus_cpu_prof = (ith == 0) && atomic_load_explicit(&g_argus_cpu_prof_active, memory_order_relaxed) != 0;
++    const int64_t argus_mmid_t0 = argus_cpu_prof ? ggml_time_us() : 0;
+ 
+     const enum ggml_type type = src0->type;
+ 
+@@ -1712,7 +1747,22 @@ static void ggml_compute_forward_mul_mat_id(
+         *current_chunk_ctr = nth;
+     }
+ 
++    const int64_t argus_mmid_tb0 = argus_cpu_prof ? ggml_time_us() : 0;
++    if (argus_cpu_prof) {
++        const int64_t prep_dt = argus_mmid_tb0 - argus_mmid_t0;
++        if (prep_dt > 0) {
++            atomic_fetch_add_explicit(&g_argus_cpu_mmid_prep_us, (uint64_t) prep_dt, memory_order_relaxed);
++        }
++    }
+     ggml_barrier(params->threadpool);
++    const int64_t argus_mmid_tc0 = argus_cpu_prof ? ggml_time_us() : 0;
++    if (argus_cpu_prof) {
++        const int64_t bar_dt = argus_mmid_tc0 - argus_mmid_tb0;
++        if (bar_dt > 0) {
++            atomic_fetch_add_explicit(&g_argus_cpu_barrier_us, (uint64_t) bar_dt, memory_order_relaxed);
++        }
++        atomic_fetch_add_explicit(&g_argus_cpu_barrier_calls, 1, memory_order_relaxed);
++    }
+ 
+     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+         const int64_t cne1 = matrix_row_counts[cur_a];
+@@ -1779,6 +1829,13 @@ static void ggml_compute_forward_mul_mat_id(
+             current_chunk = atomic_fetch_add_explicit(current_chunk_ctr, 1, memory_order_relaxed);
+         }
+     }
++    if (argus_cpu_prof) {
++        const int64_t comp_dt = ggml_time_us() - argus_mmid_tc0;
++        if (comp_dt > 0) {
++            atomic_fetch_add_explicit(&g_argus_cpu_mmid_compute_us, (uint64_t) comp_dt, memory_order_relaxed);
++        }
++        atomic_fetch_add_explicit(&g_argus_cpu_mmid_calls, 1, memory_order_relaxed);
++    }
+ }
+ 
+ /////////////////////////////////
+@@ -3182,6 +3239,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             continue;
+         }
+ 
++        const bool argus_cpu_prof = (state->ith == 0) && atomic_load_explicit(&g_argus_cpu_prof_active, memory_order_relaxed) != 0;
++        const bool track_other_op = argus_cpu_prof && node->op != GGML_OP_MUL_MAT_ID;
++        const int64_t argus_op_t0 = track_other_op ? ggml_time_us() : 0;
++
+         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
+         // Try fused ops, fall back to normal compute
+         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+@@ -3191,6 +3252,13 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+             ggml_compute_forward(&params, node);
+         }
+ 
++        if (track_other_op) {
++            const int64_t op_dt = ggml_time_us() - argus_op_t0;
++            if (op_dt > 0) {
++                atomic_fetch_add_explicit(&g_argus_cpu_other_ops_us, (uint64_t) op_dt, memory_order_relaxed);
++            }
++        }
++
+         if (state->ith == 0 && cplan->abort_callback &&
+                 cplan->abort_callback(cplan->abort_callback_data)) {
+             atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
+@@ -3198,7 +3266,15 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+         }
+ 
+         if (node_n + 1 < cgraph->n_nodes) {
++            const int64_t tb0 = argus_cpu_prof ? ggml_time_us() : 0;
+             ggml_barrier(state->threadpool);
++            if (argus_cpu_prof) {
++                const int64_t bdt = ggml_time_us() - tb0;
++                if (bdt > 0) {
++                    atomic_fetch_add_explicit(&g_argus_cpu_barrier_us, (uint64_t) bdt, memory_order_relaxed);
++                }
++                atomic_fetch_add_explicit(&g_argus_cpu_barrier_calls, 1, memory_order_relaxed);
++            }
+         }
+     }
+ 
+@@ -3208,7 +3284,18 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
+-    ggml_barrier(state->threadpool);
++    {
++        const bool argus_cpu_prof_end = (state->ith == 0) && atomic_load_explicit(&g_argus_cpu_prof_active, memory_order_relaxed) != 0;
++        const int64_t tb0 = argus_cpu_prof_end ? ggml_time_us() : 0;
++        ggml_barrier(state->threadpool);
++        if (argus_cpu_prof_end) {
++            const int64_t bdt = ggml_time_us() - tb0;
++            if (bdt > 0) {
++                atomic_fetch_add_explicit(&g_argus_cpu_barrier_us, (uint64_t) bdt, memory_order_relaxed);
++            }
++            atomic_fetch_add_explicit(&g_argus_cpu_barrier_calls, 1, memory_order_relaxed);
++        }
++    }
+ 
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 3e1f167..099327e 100644
+index 3e1f167..13ed10d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -2809,7 +2809,30 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
@@ -220,7 +530,22 @@ index 3e1f167..099327e 100644
      switch (dst->op) {
          case GGML_OP_ARGMAX:
              ggml_cuda_argmax(ctx, dst);
-@@ -3317,6 +3340,7 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
+@@ -3299,6 +3322,14 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
+     GGML_UNUSED(backend);
+ }
+ 
++void * ggml_backend_cuda_get_stream(ggml_backend_t backend) {
++    if (!backend || !ggml_backend_is_cuda(backend)) {
++        return nullptr;
++    }
++    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
++    return (void *) cuda_ctx->stream();
++}
++
+ static bool ggml_cuda_is_view_or_noop(const ggml_tensor * t) {
+     return ggml_is_empty(t) || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_TRANSPOSE ||
+            t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_NONE;
+@@ -3317,6 +3348,7 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
  
      for (int i = 0; i < cgraph->n_nodes; i++) {
          ggml_tensor * node = cgraph->nodes[i];
@@ -228,7 +553,7 @@ index 3e1f167..099327e 100644
  
          if (ggml_cuda_is_view_or_noop(node)) {
              continue;
-@@ -6334,6 +6358,11 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
+@@ -6334,6 +6366,11 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
  
  // TODO: move these functions here
  static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
@@ -241,15 +566,18 @@ index 3e1f167..099327e 100644
  
      // check if all the sources are allocated on this device
 diff --git a/include/llama.h b/include/llama.h
-index 7122143..09e4d29 100644
+index 7122143..4533b91 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1759,6 +1759,16 @@ extern "C" {
+@@ -1759,6 +1759,19 @@ extern "C" {
              ggml_opt_epoch_callback   callback_train,
              ggml_opt_epoch_callback   callback_eval);
  
 +    // ARGUS runtime telemetry JSON snapshot (returns 0 when built without libargus).
 +    LLAMA_API size_t llama_argus_telemetry_json(char * buf, size_t buf_size);
++
++    // ARGUS decode profiler accumulator reset (no-op when built without libargus).
++    LLAMA_API void   llama_argus_profile_reset(void);
 +
 +    // ARGUS runtime dynamic MoE active experts override (0 = model default hparams.n_expert_used).
 +    LLAMA_API void     llama_set_argus_moe_top_k(struct llama_context * ctx, uint32_t k);
@@ -297,14 +625,16 @@ index 426c487..236b0bc 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 07a0dba..8c84353 100644
+index 07a0dba..ca7d696 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -1,4 +1,13 @@
+@@ -1,4 +1,15 @@
  #include "llama-context.h"
 +#ifdef LLAMA_ARGUS_HOST
 +#include "argus_config.h"
++#include "argus_decode_profile.h"
 +#include "argus_telemetry.h"
++#include "ggml-cpu.h"
 +#include "ggml_decode_attention.h"
 +#include "ggml_kv_tiers.h"
 +#include "ggml_layer_prefill.h"
@@ -314,7 +644,7 @@ index 07a0dba..8c84353 100644
  
  #include "ggml.h"
  #include "llama-arch.h"
-@@ -345,6 +354,26 @@ llama_context::llama_context(
+@@ -345,6 +356,26 @@ llama_context::llama_context(
      cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
      cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
              cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
@@ -341,7 +671,7 @@ index 07a0dba..8c84353 100644
  
      // Initialize backend samplers here so they are part of the sampling graph
      // before the reserve passes run later in this function. This avoids a later
-@@ -375,6 +404,12 @@ llama_context::llama_context(
+@@ -375,6 +406,12 @@ llama_context::llama_context(
          cparams.fused_kv_rows = false;
  
          const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
@@ -354,7 +684,7 @@ index 07a0dba..8c84353 100644
          if (!LLAMA_KV_ROWS_DISABLE) {
              cparams.auto_fkvr = cparams.kv_unified;
          } else {
-@@ -611,6 +646,27 @@ llama_context::llama_context(
+@@ -611,6 +648,38 @@ llama_context::llama_context(
          }
  
          sched_reserve();
@@ -377,12 +707,39 @@ index 07a0dba..8c84353 100644
 +            if (layers) {
 +                argus_expert_cache_reserve(model.tensors_by_name, n_layer, gpu);
 +            }
++            if (argus_decode_profile_level() > 0 && sched) {
++                argus_cuda_prof_ring = argus_cuda_prof_create();
++                argus_sched_prof = {};
++                if (argus_cuda_prof_ring) {
++                    argus_sched_prof.gpu_timer_ctx      = argus_cuda_prof_ring;
++                    argus_sched_prof.gpu_timer_begin    = argus_cuda_prof_begin;
++                    argus_sched_prof.gpu_timer_end      = argus_cuda_prof_end;
++                    argus_sched_prof.gpu_timer_pair_cpu = argus_cuda_prof_pair_cpu;
++                }
++                ggml_backend_sched_set_argus_profile(sched.get(), &argus_sched_prof);
++            }
 +        }
 +#endif
  
          if (!cparams.flash_attn) {
              if (ggml_is_quantized(params.type_v)) {
-@@ -843,8 +899,25 @@ void llama_context::sched_reserve() {
+@@ -633,6 +702,15 @@ llama_context::llama_context(
+ llama_context::~llama_context() {
+     // wait for any pending asynchronous copies into the output buffers before they are freed
+     synchronize();
++#ifdef LLAMA_ARGUS_HOST
++    if (sched) {
++        ggml_backend_sched_set_argus_profile(sched.get(), nullptr);
++    }
++    if (argus_cuda_prof_ring) {
++        argus_cuda_prof_destroy(argus_cuda_prof_ring);
++        argus_cuda_prof_ring = nullptr;
++    }
++#endif
+ 
+     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
+     if (!model.no_alloc() && !opt_ctx) {
+@@ -843,8 +921,25 @@ void llama_context::sched_reserve() {
  
      const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
  
@@ -408,7 +765,7 @@ index 07a0dba..8c84353 100644
          auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
                  model.no_alloc(), model.no_alloc() ? backend_buf_exp_size.data() : nullptr);
          if (!gf) {
-@@ -859,6 +932,13 @@ void llama_context::sched_reserve() {
+@@ -859,6 +954,13 @@ void llama_context::sched_reserve() {
                  gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get());
              }
              if (!gf) {
@@ -422,7 +779,7 @@ index 07a0dba..8c84353 100644
                  throw std::runtime_error("failed to allocate compute pp buffers");
              }
          }
-@@ -869,6 +949,13 @@ void llama_context::sched_reserve() {
+@@ -869,6 +971,13 @@ void llama_context::sched_reserve() {
          n_input_tensors_pp = this->n_input_tensors;
  
          graph_has_logits = get_gf_res_reserve()->get_logits() != nullptr;
@@ -436,7 +793,7 @@ index 07a0dba..8c84353 100644
      }
  
      // reserve with tg (token generation) graph to get the number of splits and nodes
-@@ -877,6 +964,13 @@ void llama_context::sched_reserve() {
+@@ -877,6 +986,13 @@ void llama_context::sched_reserve() {
          n_splits_tg = n_splits_pp;
          n_nodes_tg  = n_nodes_pp;
      } else {
@@ -450,7 +807,7 @@ index 07a0dba..8c84353 100644
          auto * gf = graph_reserve(n_seqs, n_seqs, n_seqs, mctx.get(), model.no_alloc());
          if (!gf) {
              throw std::runtime_error("failed to allocate compute tg buffers");
-@@ -890,6 +984,12 @@ void llama_context::sched_reserve() {
+@@ -890,6 +1006,12 @@ void llama_context::sched_reserve() {
  
      // reserve again with pp graph to avoid ggml-alloc reallocations during inference
      {
@@ -463,7 +820,7 @@ index 07a0dba..8c84353 100644
          // TODO: the worst case graph is not always reached for `n_seqs > 1`
          //       need to implement a more robust mechanism that tries a few different inputs and analyzes the results
          ggml_cgraph * gf = nullptr;
-@@ -905,6 +1005,13 @@ void llama_context::sched_reserve() {
+@@ -905,6 +1027,13 @@ void llama_context::sched_reserve() {
                  gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), model.no_alloc());
          };
  
@@ -477,7 +834,77 @@ index 07a0dba..8c84353 100644
          if (!gf) {
              throw std::runtime_error("failed to allocate compute pp buffers");
          }
-@@ -1809,7 +1916,12 @@ bool llama_context::set_adapter_cvec(
+@@ -951,7 +1080,69 @@ void llama_context::synchronize() {
+         return;
+     }
+ 
++#ifdef LLAMA_ARGUS_HOST
++    const bool argus_prof_fin = argus_prof_pending;
++    const int64_t argus_sync_t0 = argus_prof_fin ? ggml_time_us() : 0;
++#endif
+     ggml_backend_sched_synchronize(sched.get());
++#ifdef LLAMA_ARGUS_HOST
++    if (argus_prof_fin) {
++        const int64_t argus_sync_t1 = ggml_time_us();
++        argus_prof_pending = false;
++        argus_sched_prof.active = false;
++        const int32_t plevel = argus_decode_profile_level();
++        if (plevel >= 2) {
++            ggml_cpu_argus_profile_set_active(false);
++        }
++
++        const uint64_t final_sync_us  = (uint64_t) std::max<int64_t>(0, argus_sync_t1 - argus_sync_t0);
++        const uint64_t decode_wall_us = (uint64_t) std::max<int64_t>(0, argus_sync_t1 - argus_prof_step_start_us);
++        const auto & p = argus_sched_prof;
++        const uint64_t accounted =
++            argus_prof_graph_build_us +
++            p.event_sync_us + p.h2d_copy_us + p.d2h_copy_us + p.d2h_sync_us +
++            p.gpu_pre_submit_us + p.cpu_split_us + p.gpu_split_submit_us + final_sync_us;
++        const uint64_t other_host_us = decode_wall_us > accounted ? (decode_wall_us - accounted) : 0;
++
++        uint64_t gpu_pre_hw_us = 0, gpu_post_hw_us = 0, overlap_ub_us = 0, overflows = 0;
++        argus_cuda_prof_resolve(argus_cuda_prof_ring, &gpu_pre_hw_us, &gpu_post_hw_us, &overlap_ub_us, &overflows);
++
++        auto & st = argus_decode_profile_state();
++        st.decode_tokens.fetch_add(1, std::memory_order_relaxed);
++        st.decode_wall_us.fetch_add(decode_wall_us, std::memory_order_relaxed);
++        st.graph_build_us.fetch_add(argus_prof_graph_build_us, std::memory_order_relaxed);
++        st.event_sync_us.fetch_add(p.event_sync_us, std::memory_order_relaxed);
++        st.h2d_copy_us.fetch_add(p.h2d_copy_us, std::memory_order_relaxed);
++        st.h2d_bytes.fetch_add(p.h2d_bytes, std::memory_order_relaxed);
++        st.d2h_copy_us.fetch_add(p.d2h_copy_us, std::memory_order_relaxed);
++        st.d2h_bytes.fetch_add(p.d2h_bytes, std::memory_order_relaxed);
++        st.d2h_sync_us.fetch_add(p.d2h_sync_us, std::memory_order_relaxed);
++        st.gpu_pre_submit_us.fetch_add(p.gpu_pre_submit_us, std::memory_order_relaxed);
++        st.cpu_split_us.fetch_add(p.cpu_split_us, std::memory_order_relaxed);
++        st.gpu_split_submit_us.fetch_add(p.gpu_split_submit_us, std::memory_order_relaxed);
++        st.final_sync_us.fetch_add(final_sync_us, std::memory_order_relaxed);
++        st.other_host_us.fetch_add(other_host_us, std::memory_order_relaxed);
++        st.gpu_pre_hw_us.fetch_add(gpu_pre_hw_us, std::memory_order_relaxed);
++        st.gpu_post_hw_us.fetch_add(gpu_post_hw_us, std::memory_order_relaxed);
++        st.overlap_upper_bound_us.fetch_add(overlap_ub_us, std::memory_order_relaxed);
++        st.event_ring_overflows.fetch_add(overflows, std::memory_order_relaxed);
++        st.n_splits.fetch_add(p.n_splits, std::memory_order_relaxed);
++        st.n_cpu_splits.fetch_add(p.n_cpu_splits, std::memory_order_relaxed);
++        st.n_gpu_splits.fetch_add(p.n_gpu_splits, std::memory_order_relaxed);
++        st.n_overlap_launches.fetch_add(p.n_overlap_launches, std::memory_order_relaxed);
++
++        if (plevel >= 2) {
++            uint64_t mp = 0, mc = 0, mn = 0, bu = 0, bn = 0, ou = 0;
++            ggml_cpu_argus_profile_take(&mp, &mc, &mn, &bu, &bn, &ou);
++            st.cpu_mmid_prep_us.fetch_add(mp, std::memory_order_relaxed);
++            st.cpu_mmid_compute_us.fetch_add(mc, std::memory_order_relaxed);
++            st.cpu_mmid_calls.fetch_add(mn, std::memory_order_relaxed);
++            st.cpu_barrier_us.fetch_add(bu, std::memory_order_relaxed);
++            st.cpu_barrier_calls.fetch_add(bn, std::memory_order_relaxed);
++            st.cpu_other_ops_us.fetch_add(ou, std::memory_order_relaxed);
++        }
++    }
++#endif
+ 
+     // FIXME: if multiple single tokens are evaluated without a synchronization,
+     // the stats will be added to the prompt evaluation stats
+@@ -1809,12 +2000,20 @@ bool llama_context::set_adapter_cvec(
  }
  
  llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
@@ -491,7 +918,27 @@ index 07a0dba..8c84353 100644
          LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
          ret = GGML_STATUS_FAILED;
          return nullptr;
-@@ -2135,7 +2247,67 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
+     }
+ 
++#ifdef LLAMA_ARGUS_HOST
++    const int64_t argus_gb_t0 = argus_prof_pending ? ggml_time_us() : 0;
++#endif
+     auto * res = get_gf_res_prev();
+     auto * gf  = res->get_gf();
+ 
+@@ -1871,6 +2070,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+     }
+ 
++#ifdef LLAMA_ARGUS_HOST
++    if (argus_prof_pending) {
++        argus_prof_graph_build_us += (uint64_t) std::max<int64_t>(0, ggml_time_us() - argus_gb_t0);
++    }
++#endif
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+@@ -2135,7 +2339,67 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
      return false; // all sequences use backend sampling
  }
  
@@ -559,7 +1006,7 @@ index 07a0dba..8c84353 100644
      if (!memory) {
          LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
          return encode(batch_inp);
-@@ -2241,6 +2413,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2241,6 +2505,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -574,7 +1021,7 @@ index 07a0dba..8c84353 100644
      sched_reserve();
  
      bool did_optimize = false;
-@@ -2341,8 +2521,51 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2341,8 +2613,81 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
      }
  
@@ -607,6 +1054,36 @@ index 07a0dba..8c84353 100644
 +        return -3;
 +    }
 +    size_t argus_u = 0;
++    const int32_t argus_plevel = argus_decode_profile_level();
++    if (argus_plevel > 0 && n_tokens_all == 1 && !argus_layers) {
++        argus_sched_prof.event_sync_us       = 0;
++        argus_sched_prof.h2d_copy_us         = 0;
++        argus_sched_prof.h2d_bytes           = 0;
++        argus_sched_prof.d2h_copy_us         = 0;
++        argus_sched_prof.d2h_bytes           = 0;
++        argus_sched_prof.d2h_sync_us         = 0;
++        argus_sched_prof.gpu_pre_submit_us   = 0;
++        argus_sched_prof.cpu_split_us        = 0;
++        argus_sched_prof.gpu_split_submit_us = 0;
++        argus_sched_prof.n_splits            = 0;
++        argus_sched_prof.n_cpu_splits        = 0;
++        argus_sched_prof.n_gpu_splits        = 0;
++        argus_sched_prof.n_overlap_launches  = 0;
++        argus_sched_prof.active              = true;
++        argus_prof_pending                   = true;
++        argus_prof_step_start_us             = ggml_time_us();
++        argus_prof_graph_build_us            = 0;
++        if (argus_plevel >= 2) {
++            ggml_cpu_argus_profile_take(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
++            ggml_cpu_argus_profile_set_active(true);
++        }
++    } else {
++        argus_sched_prof.active = false;
++        argus_prof_pending      = false;
++        if (argus_plevel >= 2) {
++            ggml_cpu_argus_profile_set_active(false);
++        }
++    }
 +#endif
 +
      do {
@@ -626,11 +1103,18 @@ index 07a0dba..8c84353 100644
  
          // count the outputs in this ubatch
          {
-@@ -2387,6 +2610,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2387,6 +2732,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                  memory->seq_rm(s, pos_min[s], -1);
              }
  
 +#ifdef LLAMA_ARGUS_HOST
++            if (argus_prof_pending) {
++                argus_sched_prof.active = false;
++                argus_prof_pending      = false;
++                if (argus_decode_profile_level() >= 2) {
++                    ggml_cpu_argus_profile_set_active(false);
++                }
++            }
 +            if (argus_layers) {
 +                argus_reset_p3();
 +            }
@@ -638,7 +1122,7 @@ index 07a0dba..8c84353 100644
              switch (status) {
                  case GGML_STATUS_ABORTED:      return  2;
                  case GGML_STATUS_ALLOC_FAILED: return -2;
-@@ -2526,7 +2754,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2526,7 +2883,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  
          n_outputs_prev += n_outputs;
          n_tokens_prev  += ubatch.n_tokens;
@@ -653,7 +1137,7 @@ index 07a0dba..8c84353 100644
  
      if (layer_inp_dev && ev_layer_inp_written) {
          ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
-@@ -3071,6 +3306,13 @@ llm_graph_params llama_context::graph_params(
+@@ -3071,6 +3435,13 @@ llm_graph_params llama_context::graph_params(
          /*.n_outputs   =*/ n_outputs,
          /*.cb          =*/ graph_get_cb(),
          /*.res         =*/ res,
@@ -667,7 +1151,7 @@ index 07a0dba..8c84353 100644
      };
  }
  
-@@ -3369,6 +3611,15 @@ public:
+@@ -3369,6 +3740,15 @@ public:
          }
  
          ggml_backend_tensor_set_n(tensors.data(), base_ptr, offsets.data(), sizes.data(), data_offsets.data(), rinfos.size());
@@ -683,7 +1167,7 @@ index 07a0dba..8c84353 100644
      }
  
      void read(void * dst, size_t size) override {
-@@ -3446,6 +3697,14 @@ class llama_io_read_file : public llama_io_read_i {
+@@ -3446,6 +3826,14 @@ class llama_io_read_file : public llama_io_read_i {
  public:
      llama_io_read_file(llama_file * f) : file(f) {}
  
@@ -698,7 +1182,7 @@ index 07a0dba..8c84353 100644
      void read(void * dst, size_t size) override {
          file->read_raw(dst, size);
          size_read += size;
-@@ -3455,6 +3714,9 @@ public:
+@@ -3455,6 +3843,9 @@ public:
          temp_buffer.resize(size);
          read(temp_buffer.data(), size);
          ggml_backend_tensor_set(tensor, temp_buffer.data(), offset, size);
@@ -708,7 +1192,7 @@ index 07a0dba..8c84353 100644
      }
  
      size_t n_bytes() override {
-@@ -3465,6 +3727,9 @@ private:
+@@ -3465,6 +3856,9 @@ private:
      llama_file * file;
      size_t size_read = 0;
      std::vector<uint8_t> temp_buffer;
@@ -718,7 +1202,7 @@ index 07a0dba..8c84353 100644
  };
  
  class llama_io_write_device : public llama_io_write_i {
-@@ -3741,6 +4006,16 @@ public:
+@@ -3741,6 +4135,16 @@ public:
              ggml_free(ctx_scratch);
          }
  
@@ -735,7 +1219,7 @@ index 07a0dba..8c84353 100644
          GGML_ASSERT(buf_size == 0);
      }
  
-@@ -5159,3 +5434,88 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
+@@ -5159,3 +5563,156 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
  llama_context * llama_get_ctx_other(struct llama_context * ctx) {
      return ctx->get_cparams().ctx_other;
  }
@@ -775,6 +1259,12 @@ index 07a0dba..8c84353 100644
 +    }
 +}
 +
++void llama_argus_profile_reset(void) {
++#ifdef LLAMA_ARGUS_HOST
++    argus_decode_profile_reset();
++#endif
++}
++
 +size_t llama_argus_telemetry_json(char * buf, size_t buf_size) {
 +#ifdef LLAMA_ARGUS_HOST
 +    if (!buf || buf_size == 0) {
@@ -782,6 +1272,7 @@ index 07a0dba..8c84353 100644
 +    }
 +    const ArgusConfig cfg = argus_get_config();
 +    const ArgusTelemetrySnapshot snap = argus_get_telemetry_snapshot();
++    const ArgusDecodeProfileSnapshot prof = argus_decode_profile_snapshot();
 +    const int n = std::snprintf(
 +        buf, buf_size,
 +        "{\"enabled\":true,\"auto\":%s,\"k1\":%s,\"p3_ready\":%s,\"p3_calls\":%" PRIu64 ","
@@ -792,7 +1283,7 @@ index 07a0dba..8c84353 100644
 +        "\"ram_pinned_layers\":%d,\"ram_total_layers\":%d,"
 +        "\"ram_pinned_mib\":%.1f,\"ram_total_mib\":%.1f,\"ram_reclaimed_mib\":%.1f,"
 +        "\"ram_loop_prioritized\":%s,\"dynamic_ram\":%s,\"hetero_overlap\":%s,"
-+        "\"moe_top_k\":%" PRIu32 ",\"moe_top_k_per_layer\":%s}",
++        "\"moe_top_k\":%" PRIu32 ",\"moe_top_k_per_layer\":%s",
 +        cfg.auto_mode ? "true" : "false",
 +        cfg.k1_enabled ? "true" : "false",
 +        snap.p3_ready ? "true" : "false",
@@ -817,7 +1308,68 @@ index 07a0dba..8c84353 100644
 +        snap.active_moe_top_k,
 +        snap.active_moe_top_k_per_layer ? "true" : "false"
 +    );
-+    return (n > 0 && (size_t) n < buf_size) ? (size_t) n : 0;
++    if (n <= 0 || (size_t) n >= buf_size) {
++        return 0;
++    }
++    size_t pos = (size_t) n;
++    if (prof.level > 0) {
++        const double inv = prof.decode_tokens > 0 ? (1.0 / (1000.0 * (double) prof.decode_tokens)) : 0.0;
++        const double inv_cnt = prof.decode_tokens > 0 ? (1.0 / (double) prof.decode_tokens) : 0.0;
++        const int np = std::snprintf(
++            buf + pos, buf_size - pos,
++            ",\"profile\":{\"level\":%d,\"decode_tokens\":%" PRIu64 ","
++            "\"decode_wall_ms\":%.3f,\"graph_build_ms\":%.3f,\"event_sync_ms\":%.3f,"
++            "\"h2d_copy_ms\":%.3f,\"d2h_copy_ms\":%.3f,\"d2h_sync_ms\":%.3f,"
++            "\"gpu_pre_submit_ms\":%.3f,\"cpu_split_ms\":%.3f,\"gpu_split_submit_ms\":%.3f,"
++            "\"final_sync_ms\":%.3f,\"other_host_ms\":%.3f,"
++            "\"h2d_kib_per_tok\":%.1f,\"d2h_kib_per_tok\":%.1f,"
++            "\"gpu_pre_hw_ms\":%.3f,\"gpu_post_hw_ms\":%.3f,"
++            "\"overlap_upper_bound_ms\":%.3f,\"event_ring_overflows\":%" PRIu64 ","
++            "\"splits_per_tok\":%.1f,\"cpu_splits_per_tok\":%.1f,"
++            "\"gpu_splits_per_tok\":%.1f,\"overlap_launches_per_tok\":%.1f,"
++            "\"cpu_mmid_prep_ms\":%.3f,\"cpu_mmid_compute_ms\":%.3f,\"cpu_mmid_calls_per_tok\":%.1f,"
++            "\"cpu_barrier_ms\":%.3f,\"cpu_barrier_calls_per_tok\":%.1f,\"cpu_other_ops_ms\":%.3f}",
++            prof.level,
++            prof.decode_tokens,
++            (double) prof.decode_wall_us * inv,
++            (double) prof.graph_build_us * inv,
++            (double) prof.event_sync_us * inv,
++            (double) prof.h2d_copy_us * inv,
++            (double) prof.d2h_copy_us * inv,
++            (double) prof.d2h_sync_us * inv,
++            (double) prof.gpu_pre_submit_us * inv,
++            (double) prof.cpu_split_us * inv,
++            (double) prof.gpu_split_submit_us * inv,
++            (double) prof.final_sync_us * inv,
++            (double) prof.other_host_us * inv,
++            (double) prof.h2d_bytes * inv_cnt / 1024.0,
++            (double) prof.d2h_bytes * inv_cnt / 1024.0,
++            (double) prof.gpu_pre_hw_us * inv,
++            (double) prof.gpu_post_hw_us * inv,
++            (double) prof.overlap_upper_bound_us * inv,
++            prof.event_ring_overflows,
++            (double) prof.n_splits * inv_cnt,
++            (double) prof.n_cpu_splits * inv_cnt,
++            (double) prof.n_gpu_splits * inv_cnt,
++            (double) prof.n_overlap_launches * inv_cnt,
++            (double) prof.cpu_mmid_prep_us * inv,
++            (double) prof.cpu_mmid_compute_us * inv,
++            (double) prof.cpu_mmid_calls * inv_cnt,
++            (double) prof.cpu_barrier_us * inv,
++            (double) prof.cpu_barrier_calls * inv_cnt,
++            (double) prof.cpu_other_ops_us * inv
++        );
++        if (np <= 0 || pos + (size_t) np >= buf_size) {
++            return 0;
++        }
++        pos += (size_t) np;
++    }
++    if (pos + 2 > buf_size) {
++        return 0;
++    }
++    buf[pos++] = '}';
++    buf[pos] = '\0';
++    return pos;
 +#else
 +    GGML_UNUSED(buf);
 +    GGML_UNUSED(buf_size);
@@ -825,7 +1377,7 @@ index 07a0dba..8c84353 100644
 +#endif
 +}
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 3e3921c..8a92c1d 100644
+index 3e3921c..2ca806e 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -138,6 +138,9 @@ struct llama_context {
@@ -838,7 +1390,7 @@ index 3e3921c..8a92c1d 100644
  
      void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
  
-@@ -452,6 +455,17 @@ private:
+@@ -452,6 +455,24 @@ private:
  
      // Separate arenas give batches with and without outputs distinct CUDA graph cache keys.
      std::array<llm_graph_result_ptr, 2> gf_res_prev;
@@ -852,6 +1404,13 @@ index 3e3921c..8a92c1d 100644
 +    // leaves the last layer to decode's loop. False if a pass failed.
 +    bool argus_prefill_layers(llama_memory_context_i * mctx, std::vector<llama_ubatch> & ubatches,
 +                              std::vector<std::vector<float>> & hidden);
++
++    // ARGUS decode profiler (P0): zero-overhead when ARGUS_DECODE_PROFILE == 0.
++    ggml_argus_sched_profile argus_sched_prof = {};
++    struct ArgusCudaProfRing * argus_cuda_prof_ring = nullptr;
++    bool    argus_prof_pending       = false;
++    int64_t argus_prof_step_start_us = 0;
++    uint64_t argus_prof_graph_build_us = 0;
 +#endif
      llm_graph_result_ptr gf_res_reserve;
  
@@ -1931,7 +2490,7 @@ index c92b84d..2ce5b1d 100644
          cb(cur, "ffn_out", il);
      } else {
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 89f884e..f779afd 100644
+index 89f884e..489fb66 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -396,8 +396,13 @@ struct server_slot {
@@ -2072,7 +2631,7 @@ index 89f884e..f779afd 100644
      }
  
 +    {
-+        char argus_buf[1024];
++        char argus_buf[4096];
 +        const size_t n = llama_argus_telemetry_json(argus_buf, sizeof(argus_buf));
 +        if (n > 0 && n < sizeof(argus_buf)) {
 +            try {
@@ -2085,7 +2644,19 @@ index 89f884e..f779afd 100644
      return props;
  }
  
-@@ -6810,6 +6881,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
+@@ -5854,7 +5925,10 @@ void server_routes::init_routes() {
+         return res;
+     };
+ 
+-    this->get_props = [this](const server_http_req &) {
++    this->get_props = [this](const server_http_req & req) {
++        if (req.get_param("reset_profile") == "1") {
++            llama_argus_profile_reset();
++        }
+         auto res = create_response(true);
+         // note: do NOT use ctx_server here, this endpoint must be accessible during sleep
+         if (queue_tasks.is_sleeping()) {
+@@ -6810,6 +6884,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
              SRV_DBG("embd_normalize is not supported by pooling type %d, ignoring it\n", meta->pooling_type);
          }
      }
@@ -2108,7 +2679,7 @@ index 89f884e..f779afd 100644
  
      // create and queue the task
      json responses = json::array();
-@@ -6825,6 +6912,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
+@@ -6825,6 +6915,10 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
              // OAI-compat
              task.params.res_type = res_type;
              task.params.embd_normalize = embd_normalize;

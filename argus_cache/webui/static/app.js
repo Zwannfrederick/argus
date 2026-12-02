@@ -7,7 +7,7 @@
     chatList: document.getElementById("chat-list"),
     modelSelect: document.getElementById("model-select"),
     routingSelect: document.getElementById("routing-select"),
-    loraPill: document.getElementById("lora-pill"),
+    loraSelect: document.getElementById("lora-select"),
     statusDot: document.getElementById("status-dot"),
     metricsStrip: document.getElementById("metrics-strip"),
     messages: document.getElementById("messages"),
@@ -25,7 +25,7 @@
   let activeId = chats[0]?.id || createChat().id;
   let pendingImgs = [];
   let streaming = false;
-  let activeLora = null;
+  let loadedLoras = [];
 
   function loadChats() {
     try {
@@ -97,6 +97,7 @@
   function formatMeta(m) {
     if (!m) return "";
     const parts = [];
+    if (m.lora) parts.push(esc(m.lora));
     if (m.moe_top_k_layers) parts.push(`<span class="k-tag">K=${esc(m.moe_top_k_layers)}</span>`);
     else if (m.moe_top_k) parts.push(`<span class="k-tag">K=${m.moe_top_k}</span>`);
     if (typeof m.voc === "number") parts.push(`VoC ${m.voc.toFixed(2)}`);
@@ -335,15 +336,28 @@
         : "llama-server kapalı — ./scripts/argus_ctl.sh start";
 
       const loras = st.loras || [];
+      loadedLoras = loras;
       if (loras.length) {
-        activeLora = loras[0];
-        const on = Number(activeLora.scale) > 0;
-        el.loraPill.textContent = `LoRA ${on ? "ON" : "OFF"}`;
-        el.loraPill.classList.toggle("active", on);
-        el.loraPill.classList.remove("hidden");
+        const activeEntry = loras.find(a => Number(a.scale) > 0);
+        const curVal = activeEntry ? String(activeEntry.id) : "-1";
+        if (document.activeElement !== el.loraSelect) {
+          el.loraSelect.innerHTML = "";
+          const baseOpt = document.createElement("option");
+          baseOpt.value = "-1";
+          baseOpt.textContent = "Base (LoRA yok)";
+          baseOpt.selected = curVal === "-1";
+          el.loraSelect.appendChild(baseOpt);
+          for (const a of loras) {
+            const opt = document.createElement("option");
+            opt.value = String(a.id);
+            opt.textContent = a.name || `lora-${a.id}`;
+            opt.selected = String(a.id) === curVal;
+            el.loraSelect.appendChild(opt);
+          }
+        }
+        el.loraSelect.classList.remove("hidden");
       } else {
-        activeLora = null;
-        el.loraPill.classList.add("hidden");
+        el.loraSelect.classList.add("hidden");
       }
     } catch {
       el.statusDot.className = "dot offline";
@@ -354,16 +368,19 @@
   el.toggleSidebar.onclick = () => el.sidebar.classList.toggle("collapsed");
   el.newChat.onclick = () => createChat();
 
-  el.loraPill.onclick = async () => {
-    if (!activeLora) return;
-    const nextScale = Number(activeLora.scale) > 0 ? 0.0 : 1.0;
+  el.loraSelect.onchange = async () => {
+    if (!loadedLoras.length) return;
+    const chosen = Number(el.loraSelect.value);
+    const adapters = chosen < 0 ? [] : [{ id: chosen, scale: 1.0 }];
+    el.loraSelect.disabled = true;
     try {
       await fetch("/api/loras", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ adapters: [{ id: activeLora.id, scale: nextScale }] }),
+        body: JSON.stringify({ adapters }),
       });
     } catch {}
+    el.loraSelect.disabled = false;
     refreshStatus();
   };
 

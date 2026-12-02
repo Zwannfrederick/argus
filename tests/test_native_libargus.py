@@ -274,3 +274,70 @@ def test_unsupported_model_falls_back_to_stock_kv_at_load(tmp_path):
     text = log.read_text()
     assert "ARGUS KV disabled (multiple KV streams is unsupported)" in text
     assert "ARGUS KV tiers:" not in text
+
+
+def test_decode_profiler_props_and_reset(tmp_path):
+    """P0 decode profiler exports non-overlapping host buckets, overlap_upper_bound_ms,
+    event_ring_overflows == 0, and resets cleanly via GET /props?reset_profile=1."""
+    server = BUILD / "llama-server"
+    if not server.exists():
+        pytest.skip("llama-server was not built")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {**os.environ, "ARGUS_AUTO": "1", "ARGUS_DECODE_PROFILE": "1"}
+    log = tmp_path / "server_prof.log"
+    with log.open("w") as sink:
+        process = subprocess.Popen(
+            [server, "-m", MODEL, "-c", "1024", "-np", "1", "-nkvo", "-fa", "on", "-ngl", "99",
+             "--port", str(port), "--no-warmup"],
+            env=env, stdout=sink, stderr=subprocess.STDOUT,
+        )
+
+    def _get(path: str):
+        return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30))
+
+    def _post(path: str, payload: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps(payload).encode(),
+        )
+        return json.load(urllib.request.urlopen(req, timeout=60))
+
+    try:
+        for _ in range(120):
+            if process.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.25)
+        assert process.poll() is None, log.read_text()[-2000:]
+
+        _get("/props?reset_profile=1")
+        out = _post("/completion", {"prompt": "Once upon a time", "n_predict": 12, "temperature": 0})
+        assert out.get("content") is not None
+
+        props = _get("/props")
+        prof = props["argus"]["profile"]
+        assert prof["level"] == 1
+        assert prof["decode_tokens"] >= 10
+        assert prof["decode_wall_ms"] > 0.0
+        assert prof["event_ring_overflows"] == 0
+        assert "overlap_upper_bound_ms" in prof
+        host_sum = (
+            prof["graph_build_ms"] + prof["event_sync_ms"] + prof["h2d_copy_ms"] +
+            prof["d2h_copy_ms"] + prof["d2h_sync_ms"] + prof["gpu_pre_submit_ms"] +
+            prof["cpu_split_ms"] + prof["gpu_split_submit_ms"] + prof["final_sync_ms"] +
+            prof["other_host_ms"]
+        )
+        assert abs(host_sum - prof["decode_wall_ms"]) <= 0.15, f"host_sum={host_sum} vs wall={prof['decode_wall_ms']}"
+
+        # Reset must zero accumulated token count cleanly
+        reset_props = _get("/props?reset_profile=1")
+        assert reset_props["argus"]["profile"]["decode_tokens"] == 0
+    finally:
+        process.terminate()
+        process.wait(timeout=30)

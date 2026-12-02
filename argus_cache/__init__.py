@@ -9,4 +9,4 @@ Core components:
 - :mod:`argus_cache.webui`: Minimal Ollama-style bare chat WebUI.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"

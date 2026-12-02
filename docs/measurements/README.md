@@ -9,7 +9,8 @@ to a file in this directory. If it is not, it is not a measurement.
 ## Regenerating
 
 ```bash
-.venv/bin/python benchmarks/bench_argus.py --out docs/measurements/v200-<date>/gemma4_kat_v200_ab.json
+.venv/bin/python benchmarks/bench_argus.py --voc-dir /path/to/voc --lora-dir /path/to/loras --out docs/measurements/v200-<date>/gemma4_kat_v200_ab.json
+.venv/bin/python benchmarks/profile_decode.py --lora-dir /path/to/loras --out docs/measurements/v201-<date>/decode_profile_v201.json
 ```
 
 ## Claim classes

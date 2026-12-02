@@ -2,11 +2,13 @@
 
 **Tüketici donanımı (4 GB VRAM + 32 GB RAM) için `llama.cpp` tabanlı donanım-farkında adaptif hesaplama & bellek optimizasyon motoru ve sade Ollama tarzı yerel sohbet arayüzü.**
 
-ARGUS, yerel seyrek MoE çıkarımının asıl fiziksel darboğazı olan **DDR4 ve PCIe bant genişliğini** iki eksenden birden çözer:
-1. **Bellek & Bant Genişliği Katmanı (`libargus`, C++/CUDA):** Faz-paylaşımlı `P3` katman-öncelikli MoE prefill, kayıpsız `S1/K1/C1` nicemlenmiş KV katmanları, GPU paylaşımlı-MLP ↔ CPU yönlendirmeli-MoE paralelleştirmesi (`qwen35moe` & `gemma4`) ve masaüstünü dondurmayan esnek RAM bekçisi (`Dynamic RAM Watchdog`).
-2. **Adaptif Hesaplama Katmanı (`Gemma-4-26B-A4B-QAT-KAT-v1` + Tek-Geçişli `VoC` + Dinamik `moe_top_k`):** 128 uzmanlı DDR4 MoE'de performansı `-10..-19%` düşüren spekülatif çözümleme (MTP) yerine, tek çalışan `llama-server` üzerinde istek başına (`moe_top_k ∈ {2, 4, 8}`) ve katman başına (`moe_top_k_layers`) aktif uzman sayısını `11 KB` öz-denetimli VoC kapısıyla dinamik seçer; `preserve_kv` ile çift prefill'i kaldırır ve çoklu LoRA hot-swap destekler.
+ARGUS, yerel seyrek MoE çıkarımını dört net optimizasyon ekseninde çözer:
+- **Compute:** istek başına (`moe_top_k`) ve katman başına (`moe_top_k_layers`) aktif uzman seçimi, düşünme bütçesi yönlendirmesi.
+- **Memory:** esnek RAM bekçisi (`Dynamic RAM Watchdog`), GPU'ya taşınan GGUF sayfalarının OS önbelleğinden geri kazanımı ve kayıpsız `K1`/`S1`/`C1` kademeli KV önbelleği.
+- **Bandwidth:** faz-paylaşımlı `P3` katman-öncelikli MoE prefill, GPU paylaşımlı-MLP ↔ CPU yönlendirmeli-MoE paralelleştirmesi (`qwen35moe`, `gemma4`) ve sıfır-ek-yüklü decode roofline profilleyici (`ARGUS_DECODE_PROFILE=1|2`).
+- **Capability:** `preserve_kv` ile tek-geçişli `11 KB` VoC yönlendirme (`argus_cache/voc.py`) ve GGUF tensör/boyut doğrulamalı çoklu LoRA kaset hot-swap (`argus_cache/adapters/lora.py`, harici dizinler `ARGUS_LORA_DIRS` / `extra_dirs` üzerinden).
 
-Resmi adaptif-hesaplama adaptörü ve VoC kapısı: **[ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1)**.
+Uyumlu adaptif-hesaplama adaptörü ve VoC kapısı: **[ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1)**.
 
 İngilizce belge: [README.md](README.md) · Mimari: [docs/architecture.md](docs/architecture.md) · v2.0 Ölçümleri: [docs/measurements/v200-2026-12-02/README.md](docs/measurements/v200-2026-12-02/README.md)
 
@@ -77,8 +79,9 @@ ARGUS_TEST_GGUF="$PWD/scratch/models/stories15M.gguf" \
 ARGUS_TEST_QUANT_GGUF="$PWD/scratch/models/qwen2.5-0.5b-instruct-q4_k_m.gguf" \
   .venv/bin/python -m pytest -v tests/test_native_libargus.py
 
-# Gemma 4 26B QAT + KAT-v1 donanım A/B benchmark
-.venv/bin/python benchmarks/bench_argus.py
+# Gemma 4 26B QAT donanım A/B benchmark & decode roofline profilleyici (VRAM korumalı)
+.venv/bin/python benchmarks/bench_argus.py --voc-dir /yol/voc --lora-dir /yol/loras
+.venv/bin/python benchmarks/profile_decode.py --lora-dir /yol/loras
 ```
 
 ## Lisans

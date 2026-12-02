@@ -33,10 +33,12 @@ from argus_cache.adapters.llama_server import (  # noqa: E402
     NEXT_GEN_ARCHITECTURES,
     binary_has_libargus,
     estimate_kv_offload_needed,
+    estimate_lora_vram_mib,
     inspect_gguf_layout,
     llama_server_command,
     plan_mmproj_cpu_fallback,
     plan_moe_placement,
+    plan_multi_lora_scales,
     resolve_llama_server_binary,
     sanitize_spec_type,
 )
@@ -396,9 +398,30 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
             ubatch_size = 32
         kq_b_vram_mib = (2.0 * 24.0 * float(args.num_ctx) * float(ubatch_size) * 4.0) / (1024.0 * 1024.0) + 350.0
 
+    cfg_lora_scales = getattr(args, "lora_scales", None)
+    cfg_lora_paths = list(getattr(args, "lora_paths", None) or [])
+    cfg_lora_dirs = list(getattr(args, "lora_dirs", None) or [])
+    lora_max = int(getattr(args, "lora_max_adapters", 4) or 4)
+    lora_init_without_apply = bool(getattr(args, "lora_init_without_apply", False))
+    lora_auto_discover = getattr(args, "lora_auto_discover", True)
+    if args.llama_server_model and (cfg_lora_scales or cfg_lora_paths or lora_auto_discover):
+        planned_lora_scales = plan_multi_lora_scales(
+            args.llama_server_model,
+            free_vram_mib=vram["free_mib"] if vram["available"] else None,
+            num_ctx=args.num_ctx,
+            kv_cache_type=args.kv_cache_type,
+            configured_lora_scales=cfg_lora_scales,
+            configured_lora_paths=cfg_lora_paths or None,
+            extra_dirs=cfg_lora_dirs or None,
+            max_adapters=lora_max,
+        )
+    else:
+        planned_lora_scales = []
+    lora_vram_mib = estimate_lora_vram_mib([p for p, _ in planned_lora_scales])
+
     n_cpu_moe = getattr(args, "n_cpu_moe", None)
     tensor_overrides: List[str] = list(getattr(args, "tensor_overrides", None) or [])
-    extra_vram = mmproj_vram_mib + kq_b_vram_mib
+    extra_vram = mmproj_vram_mib + kq_b_vram_mib + lora_vram_mib
     if n_cpu_moe is None and not tensor_overrides and vram["available"] and args.llama_server_model:
         n_cpu_moe, tensor_overrides = plan_moe_placement(
             args.llama_server_model,
@@ -437,7 +460,6 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     sleep_idle_raw = getattr(args, "sleep_idle_seconds", 0) or 0
     sleep_idle_seconds = int(sleep_idle_raw) if (is_local_cuda_bin and int(sleep_idle_raw) > 0) else None
     enable_metrics = bool(getattr(args, "metrics", True)) and is_local_cuda_bin
-    lora_paths = list(getattr(args, "lora_paths", None) or [])
     embeddings = bool(getattr(args, "embeddings", False))
     pooling = str(getattr(args, "pooling", "last") or "last") if embeddings else None
     no_warmup = bool(getattr(args, "no_warmup", False)) and is_local_cuda_bin
@@ -463,7 +485,9 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         cache_ram=effective_cache_ram,
         mmproj=mmproj,
         no_mmproj_offload=no_mmproj_offload,
-        lora_paths=lora_paths or None,
+        lora_paths=None if planned_lora_scales else (cfg_lora_paths or None),
+        lora_scales=planned_lora_scales or None,
+        lora_init_without_apply=lora_init_without_apply,
         embeddings=embeddings,
         pooling=pooling,
         no_warmup=no_warmup,

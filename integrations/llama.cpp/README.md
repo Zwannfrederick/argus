@@ -5,7 +5,7 @@ Patch file: [`argus.patch`](argus.patch) (single unified patch).
 Core implementation: `argus_cache/csrc/`:
 - `argus_config.h` — unified configuration & autonomous mode (`ARGUS_AUTO=1`)
 - `argus_hetero.h` — Linux/GPU hardware probe, adaptive `n_ubatch`, VRAM budget planner
-- `argus_telemetry.h` — lock-free atomic counters exported via `llama_argus_telemetry_json()` to `GET /props` (`"argus"`)
+- `argus_telemetry.h` / `argus_decode_profile.h` — lock-free atomic counters and optional `P0` decode profiler (`ARGUS_DECODE_PROFILE=1|2`, `GET /props?reset_profile=1`) exported via `llama_argus_telemetry_json()` to `GET /props` (`"argus"`)
 - `argus_dynamic_ram.h` / `argus_dynamic_ram.cpp` — elastic host MoE RAM watchdog (512 MiB hysteresis, active under both `MADV_RANDOM` and `MADV_NORMAL`), non-active GGUF page reclaim, and looped-MoE priority pinning
 - `ggml_decode_attention.cpp` / `ggml_decode_simd.h` — `K1` exact grouped SIMD CPU decode (`f32`/`f16`/`q8_0`/`q4_0`, bit-identical across thread counts)
 - `ggml_kv_tiers.cpp` / `ggml_split_attention.cu` — `S1` split GPU+CPU decode, `C1` quantized mirror write-through (`f16`/`q8_0`/`q4_0`), `P2` GPU prefill attention, watermarked `argus_kv_mirrors_attach()` (copies only `[0, active_cells)`), and `~llama_io_read_{host,file,device}()` slot-restore refresh

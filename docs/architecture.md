@@ -1,10 +1,12 @@
-# ARGUS Architecture (v2.0)
+# ARGUS Architecture (v2.0.1)
 
-ARGUS is a hardware-aware **adaptive compute and memory runtime** compiled into `llama.cpp` (`libargus`), paired with a pure-NumPy VoC dynamic-K router and a bare Ollama-style chat WebUI.
+ARGUS is a hardware-aware **adaptive compute and memory runtime** compiled into `llama.cpp` (`libargus`), paired with a pure-NumPy VoC dynamic-K router, multi-LoRA cassette management, and a bare Ollama-style chat WebUI.
 
-Its single goal: **maximize usable throughput and context length on consumer GPU/RAM hardware (4 GB VRAM + 32 GB DDR4) without freezing the desktop**, by attacking the actual physical bottleneck — PCIe and DDR4 bandwidth — on two orthogonal axes:
-1. **Memory & Bandwidth Plane (`libargus` C++/CUDA):** eliminate redundant expert PCIe transfers (`P3`), eliminate 8× CPU KV re-reads (`K1`/`S1`/`C1`), overlap GPU shared-MLP with CPU routed MoE (`ARGUS_HETERO_OVERLAP`), and keep host RAM elastic for desktop coexistence (`Dynamic RAM Watchdog`).
-2. **Adaptive Compute Plane (Runtime `moe_top_k` + `KAT-LoRA` + Single-Pass `VoC`):** instead of speculative decoding / MTP (which empirically *slows* 128-expert DDR4 MoE by `10–19%` due to multi-token expert read amplification), dynamically divide DDR4 expert reads per request (`moe_top_k ∈ {2, 4, 8}`) and per layer (`moe_top_k_layers`) using a self-supervised `11 KB` VoC gate (`voc_gate_q40.npz`) over preserved slot KV.
+Its scope is strictly four optimization axes on consumer GPU/RAM hardware (4 GB VRAM + 32 GB DDR4):
+1. **Compute:** runtime per-request `moe_top_k`, per-layer `moe_top_k_layers` schedules, and reasoning-budget routing.
+2. **Memory:** elastic host MoE RAM pinning (`Dynamic RAM Watchdog`), non-active GGUF page reclaim, and exact `K1`/`S1`/`C1` tiered quantized KV caches.
+3. **Bandwidth:** phase-shared `P3` layer-major MoE prefill, `ARGUS_HETERO_OVERLAP` async GPU shared-MLP ↔ CPU routed-MoE overlap (`qwen35moe`, `gemma4`), watermarked `argus_kv_mirrors_attach()`, and `P0` zero-perturbation decode roofline profiling (`ARGUS_DECODE_PROFILE=1|2`).
+4. **Capability:** single-pass `preserve_kv` VoC routing (`argus_cache/voc.py`) and GGUF-verified multi-LoRA specialist cassette hot-swap (`argus_cache/adapters/lora.py`).
 
 ---
 
@@ -19,8 +21,12 @@ llama.cpp (5bacb7c) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (li
   |     * Priority-pins host MoE layers (loop-core 3x layers first on inkling2_loop).
   |     * Runs a 512 MiB hysteresis watchdog under ARGUS_AUTO=1 (both MADV_RANDOM and MADV_NORMAL)
   |       to yield upper layers when desktop/IDE needs RAM.
-  |   - argus_telemetry.h -> GET /props ["argus"]:
+  |   - argus_telemetry.h + argus_decode_profile.h -> GET /props ["argus"]:
   |     * Lock-free atomic counters (P3, S1/K1, KV mirror cells, RAM pinned/reclaimed, active moe_top_k).
+  |     * Optional P0 decode profiler (ARGUS_DECODE_PROFILE=1|2, GET /props?reset_profile=1):
+  |       non-overlapping host timeline + async CUDA hardware event timings (gpu_pre_hw_ms,
+  |       gpu_post_hw_ms, overlap_upper_bound_ms, event_ring_overflows) + Level-2 CPU
+  |       MUL_MAT_ID/barrier breakdown.
   |
   +-- [2. Prefill Plane]
   |   - ggml_layer_prefill.cpp (P3 Layer-Major MoE Prefill):
@@ -44,12 +50,15 @@ llama.cpp (5bacb7c) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (li
   |     * `/embeddings` accepts `preserve_kv: true`, creating a single `end-1` SWA-safe checkpoint
   |       and keeping slot KV intact.
   |     * Slot tracks `(prompt_moe_top_k, prompt_moe_top_k_layers)`: matching `K=2 -> K=2` reuses
-  |       N-1 tokens (zero double prefill); escalating `K=2 -> K=4/8` invalidates cleanly (zero KV contamination).
+  |       cached KV (zero double prefill); escalating `K=2 -> K=4/8` invalidates cleanly (zero KV leak).
   |
-  +-- [4. Python Runtime & Bare Chat UI]
+  +-- [4. Python Runtime, Multi-LoRA & Bare Chat UI]
       - argus_cache/adapters/llama_server.py: GGUF layout parser, MoE & --no-mmproj-offload VRAM planner.
+      - argus_cache/adapters/lora.py: GGUF tensor/dim compatibility verifier, VRAM-gated multi-LoRA
+        discovery (max 4, config precedence, configurable via extra_dirs / ARGUS_LORA_DIRS).
       - argus_cache/voc.py: Pure-NumPy VoC gate loader (`voc_gate_q40.npz`), single-pass router, hourglass profile.
-      - argus_cache/webui/server.py + static/: Bare Ollama-style chat UI (:8090) + LoRA hot-swap proxy.
+      - argus_cache/webui/server.py + static/: Bare Ollama-style chat UI (:8090) with serialized slot lock,
+        per-request LoRA isolation, and multi-LoRA cassette switcher.
       - scripts/argus_service.py + argus_cache/chat_cli.py: Service controller and terminal chat CLI.
 ```
 

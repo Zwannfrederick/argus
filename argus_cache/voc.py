@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -149,15 +150,23 @@ def build_layer_k_profile(
 
 
 def find_voc_dir(candidates: Optional[List[str | Path]] = None) -> Optional[Path]:
-    """Locate a directory containing ``voc_gate_q40.npz`` + calibration JSON."""
+    """Locate a directory containing ``voc_gate_q40.npz`` + calibration JSON.
+
+    External directories can be supplied via ``candidates`` or ``ARGUS_VOC_DIR`` / ``ARGUS_VOC_DIRS``.
+    """
     repo_root = Path(__file__).resolve().parent.parent
     search: List[Path] = [Path(c).expanduser() for c in (candidates or []) if c]
+    for env_key in ("ARGUS_VOC_DIR", "ARGUS_VOC_DIRS"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            search.extend(Path(p).expanduser() for p in raw.split(os.pathsep) if p.strip())
     search.extend([
+        repo_root / "scratch" / "models" / "voc",
         repo_root / "scratch" / "models" / "gemma4-kat-v1",
         repo_root / "scratch" / "models",
         Path.home() / ".argus_runtime" / "voc",
+        Path.home() / "models" / "voc",
         Path.home() / "models" / "gemma4-kat-v1",
-        repo_root.parent / "yeniaidenemesi" / "crte" / "release" / "gemma-4-26b-a4b-qat-kat-v1",
     ])
     for d in search:
         if not d.is_dir():
@@ -211,6 +220,7 @@ async def probe_voc_async(
     *,
     think_k: int = 4,
     preserve_kv: bool = True,
+    lora: Optional[List[Dict[str, Any]]] = None,
 ) -> VoCDecision:
     """Run a single-pass K=2 VoC probe via ``/embeddings`` (preserving slot KV when supported)."""
     base = upstream_base.rstrip("/")
@@ -224,6 +234,8 @@ async def probe_voc_async(
         "moe_top_k": 2,
         "preserve_kv": bool(preserve_kv and not multimodal),
     }
+    if lora is not None:
+        emb_payload["lora"] = lora
 
     if multimodal:
         emb_payload["content"] = _fallback_gemma4_prompt(messages)
