@@ -8,14 +8,17 @@ structured summary (`Sohbet Özeti & Kararlar` + `Yapılan İşlemler & Çıktı
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import httpx
 
 from argus_cache.webui.store import StudioStore
 
 AUTO_COMPACT_MSG_THRESHOLD = 16
-AUTO_COMPACT_CHAR_THRESHOLD = 22_000
+AUTO_COMPACT_CHAR_THRESHOLD = 36_000
+AUTO_COMPACT_CTX_RATIO = 0.72
+AUTO_COMPACT_DYNAMIC_MIN_TOKENS = 12_000
+AUTO_COMPACT_DYNAMIC_MAX_MSGS = 64
 DEFAULT_KEEP_RECENT = 6
 #: Characters of each tool output that history replays to the model per turn.
 REPLAYED_TOOL_OUTPUT_CHARS = 2200
@@ -43,12 +46,18 @@ def estimate_active_tokens(sess: Dict[str, Any]) -> int:
     return max(1, (summary_chars + msg_chars + 3) // 4)
 
 
-def should_auto_compact(sess: Dict[str, Any]) -> bool:
+def should_auto_compact(sess: Dict[str, Any], *, context_length: Optional[int] = None) -> bool:
     if not bool(sess.get("auto_compact", 1)):
         return False
     uncompacted = get_uncompacted_messages(sess)
     if len(uncompacted) <= DEFAULT_KEEP_RECENT:
         return False
+    if context_length and int(context_length) >= 8192:
+        token_budget = max(AUTO_COMPACT_DYNAMIC_MIN_TOKENS, int(int(context_length) * AUTO_COMPACT_CTX_RATIO))
+        return (
+            estimate_active_tokens(sess) >= token_budget
+            or len(uncompacted) >= AUTO_COMPACT_DYNAMIC_MAX_MSGS
+        )
     total_chars = sum(replayed_chars(m) for m in uncompacted)
     return len(uncompacted) >= AUTO_COMPACT_MSG_THRESHOLD or total_chars >= AUTO_COMPACT_CHAR_THRESHOLD
 
@@ -155,7 +164,9 @@ async def compact_session_context(
                     "stream": False,
                     "temperature": 0.2,
                     "max_tokens": 700,
-                    "chat_template_kwargs": {"enable_thinking": False},
+                    "reasoning_budget_tokens": 0,
+                    "reasoning_effort": "none",
+                    "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "none"},
                 },
             )
             if resp.status_code == 200:

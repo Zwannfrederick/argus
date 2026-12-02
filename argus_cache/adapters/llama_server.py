@@ -11,7 +11,7 @@ import os
 import shutil
 import struct
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 #: llama-server accepts a wider set than Ollama's env var does, so validating
 #: llama-server flags against Ollama's shorter list would reject usable types.
@@ -35,6 +35,18 @@ ARGUS_LLAMA_SERVER = str(
     / "bin"
     / "llama-server"
 )
+
+#: In-tree upstream llama.cpp >= b12611 CUDA binary for next-gen architectures (e.g. inkling2_loop).
+ARGUS_NEXT_LLAMA_SERVER = str(
+    Path(__file__).resolve().parent.parent.parent
+    / "scratch"
+    / "llama.cpp-next"
+    / "build-cuda"
+    / "bin"
+    / "llama-server"
+)
+
+NEXT_GEN_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
 
 #: KV width llama-server is started with. q4_0 rather than iq4_nl because q4_0
 #: is the rung every number in this module was measured on.
@@ -62,17 +74,105 @@ _KV_BYTES_PER_ELEM = {
 }
 
 
+_LIBARGUS_PROBE_CACHE: Dict[Tuple[str, int], bool] = {}
+
+
+def binary_has_libargus(binary_path: Optional[str]) -> bool:
+    """Return True if ``binary_path`` (or its sibling ``libllama.so``) embeds ``libargus``."""
+    if not binary_path:
+        return False
+    p = Path(binary_path)
+    candidates: List[Path] = []
+    if p.is_file():
+        candidates.append(p)
+        for lib in sorted(p.parent.glob("libllama.so*")):
+            if lib.is_file() and not lib.is_symlink():
+                candidates.append(lib)
+                break
+        else:
+            lib_link = p.parent / "libllama.so"
+            if lib_link.is_file():
+                candidates.append(lib_link)
+    for cand in candidates:
+        try:
+            st = cand.stat()
+        except OSError:
+            continue
+        if st.st_size < 4096:
+            # Tiny unit-test stub binary: rely on canonical path match.
+            return os.path.abspath(binary_path) == os.path.abspath(ARGUS_LLAMA_SERVER)
+        key = (str(cand), st.st_mtime_ns)
+        cached = _LIBARGUS_PROBE_CACHE.get(key)
+        if cached is not None:
+            if cached:
+                return True
+            continue
+        found = False
+        try:
+            with cand.open("rb") as f:
+                overlap = b""
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    if b"ARGUS_AUTO" in (overlap + chunk):
+                        found = True
+                        break
+                    overlap = chunk[-16:]
+        except OSError:
+            found = False
+        _LIBARGUS_PROBE_CACHE[key] = found
+        if found:
+            return True
+    return False
+
+
 def resolve_llama_server_binary(explicit: Optional[str] = None) -> str:
-    """Prefer the in-tree ARGUS CUDA llama-server when built, else fallback."""
+    """Prefer the unified ARGUS-next CUDA build when it includes libargus, else v050, else PATH."""
     if explicit:
         return explicit
+    if (
+        os.path.isfile(ARGUS_NEXT_LLAMA_SERVER)
+        and os.access(ARGUS_NEXT_LLAMA_SERVER, os.X_OK)
+        and binary_has_libargus(ARGUS_NEXT_LLAMA_SERVER)
+    ):
+        return ARGUS_NEXT_LLAMA_SERVER
     if os.path.isfile(ARGUS_LLAMA_SERVER) and os.access(ARGUS_LLAMA_SERVER, os.X_OK):
         return ARGUS_LLAMA_SERVER
     return DEFAULT_LLAMA_SERVER
 
 
+_GGUF_INT_TYPES = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 7: "<?", 10: "<Q", 11: "<q"}
+_LLM_FFN_EXPS_REGEX = r"\.ffn_(up|down|gate|gate_up)_(ch|)exps"
+
+
 def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
-    """Read GGUF header metadata and per-layer MoE vs non-MoE byte sizes in <2 ms."""
+    """Read GGUF header metadata and per-layer MoE vs non-MoE byte sizes in <2 ms.
+
+    Parses scalar and per-layer array metadata (including SWA patterns for Gemma 4 /
+    Inkling 2 and looped-layer bounds ``loop.{start,end,count}`` for ``inkling2_loop``)
+    so VRAM and KV planning match real hybrid, sliding-window, and looped MoE models.
+    """
+    _SCALAR_SUFFIXES = (
+        ".block_count",
+        ".attention.key_length",
+        ".attention.value_length",
+        ".attention.key_length_swa",
+        ".attention.value_length_swa",
+        ".attention.head_count_kv",
+        ".attention.sliding_window",
+        ".full_attention_interval",
+        ".expert_count",
+        ".expert_used_count",
+        ".loop.start",
+        ".loop.end",
+        ".loop.count",
+    )
+    _ARRAY_SUFFIXES = (
+        ".attention.head_count_kv",
+        ".attention.sliding_window_pattern",
+    )
+
     try:
         file_size = os.path.getsize(model_path)
         with open(model_path, "rb") as f:
@@ -84,6 +184,10 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
                 ln = struct.unpack("<Q", f.read(8))[0]
                 return f.read(ln).decode("utf-8", "replace")
 
+            def read_int_scalar(vtype: int) -> int:
+                fmt = _GGUF_INT_TYPES[vtype]
+                return int(struct.unpack(fmt, f.read(_GGUF_SCALAR_SIZES[vtype]))[0])
+
             def skip_val(vtype: int) -> None:
                 if vtype in _GGUF_SCALAR_SIZES:
                     f.read(_GGUF_SCALAR_SIZES[vtype])
@@ -91,8 +195,11 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
                     read_str()
                 elif vtype == 9:
                     et, cnt = struct.unpack("<IQ", f.read(12))
-                    for _ in range(cnt):
-                        skip_val(et)
+                    if et in _GGUF_SCALAR_SIZES:
+                        f.read(_GGUF_SCALAR_SIZES[et] * cnt)
+                    else:
+                        for _ in range(cnt):
+                            skip_val(et)
 
             meta: Dict[str, Any] = {}
             for _ in range(n_kv):
@@ -100,14 +207,17 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
                 vt = struct.unpack("<I", f.read(4))[0]
                 if vt == 8 and key == "general.architecture":
                     meta[key] = read_str()
-                elif vt == 4 and key.endswith((
-                    ".block_count",
-                    ".attention.key_length",
-                    ".attention.value_length",
-                    ".attention.head_count_kv",
-                    ".full_attention_interval",
-                )):
-                    meta[key] = struct.unpack("<I", f.read(4))[0]
+                elif vt in _GGUF_INT_TYPES and key.endswith(_SCALAR_SUFFIXES):
+                    meta[key] = read_int_scalar(vt)
+                elif vt == 9 and key.endswith(_ARRAY_SUFFIXES):
+                    et, cnt = struct.unpack("<IQ", f.read(12))
+                    if et in _GGUF_INT_TYPES and cnt <= 512:
+                        meta[key] = [read_int_scalar(et) for _ in range(cnt)]
+                    elif et in _GGUF_SCALAR_SIZES:
+                        f.read(_GGUF_SCALAR_SIZES[et] * cnt)
+                    else:
+                        for _ in range(cnt):
+                            skip_val(et)
                 else:
                     skip_val(vt)
 
@@ -148,12 +258,61 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
 
     gpu_non_moe_bytes = (non_moe_bytes - embd_bytes) if non_moe_bytes > embd_bytes else non_moe_bytes
     n_moe_layers = block_count if block_count > 0 else (max(moe_by_layer) + 1 if moe_by_layer else 0)
+    # MTP GGUFs sometimes include the unused nextn block in block_count with zero MoE bytes.
+    if has_mtp and moe_by_layer and n_moe_layers > 1 and moe_by_layer.get(n_moe_layers - 1, 0) == 0:
+        n_moe_layers -= 1
     moe_layers_mib = [moe_by_layer.get(i, 0) / 1048576.0 for i in range(n_moe_layers)] if moe_by_layer else []
+
+    loop_start = int(meta.get(f"{arch}.loop.start", -1))
+    loop_end = int(meta.get(f"{arch}.loop.end", -1))
+    loop_count = max(1, int(meta.get(f"{arch}.loop.count", 1)))
+    # llama.cpp loop bounds follow half-open [loop.start, loop.end), e.g. [6, 18) = layers 6..17.
+    has_loop = loop_count > 1 and 0 <= loop_start < loop_end <= n_moe_layers
+    layer_exec_weights = [
+        loop_count if (has_loop and loop_start <= il < loop_end) else 1
+        for il in range(n_moe_layers)
+    ]
+
     fa_interval = int(meta.get(f"{arch}.full_attention_interval", 0))
-    kv_layers = (n_moe_layers // fa_interval) if (fa_interval > 0 and n_moe_layers > 0) else max(n_moe_layers, 1)
-    n_head_kv = int(meta.get(f"{arch}.attention.head_count_kv", 2))
+    swa_window = int(meta.get(f"{arch}.attention.sliding_window", 0))
+    swa_pattern = meta.get(f"{arch}.attention.sliding_window_pattern")
+    raw_head_kv = meta.get(f"{arch}.attention.head_count_kv", 2)
     k_len = int(meta.get(f"{arch}.attention.key_length", 256))
     v_len = int(meta.get(f"{arch}.attention.value_length", k_len))
+    k_len_swa = int(meta.get(f"{arch}.attention.key_length_swa", k_len))
+    v_len_swa = int(meta.get(f"{arch}.attention.value_length_swa", v_len))
+
+    def _head_kv(il: int) -> int:
+        if isinstance(raw_head_kv, list):
+            return int(raw_head_kv[il]) if il < len(raw_head_kv) else (int(raw_head_kv[0]) if raw_head_kv else 2)
+        return int(raw_head_kv)
+
+    kv_elems_per_token = 0
+    swa_kv_elems_fixed = 0
+    if n_moe_layers > 0:
+        for il in range(n_moe_layers):
+            mult = layer_exec_weights[il]
+            h_kv = _head_kv(il)
+            if isinstance(swa_pattern, list) and il < len(swa_pattern):
+                is_swa = bool(swa_pattern[il])
+                if is_swa and swa_window > 0:
+                    swa_kv_elems_fixed += mult * swa_window * h_kv * (k_len_swa + v_len_swa)
+                else:
+                    kv_elems_per_token += mult * h_kv * (k_len + v_len)
+            elif swa_window > 0 and fa_interval > 0:
+                if (il + 1) % fa_interval == 0:
+                    kv_elems_per_token += mult * h_kv * (k_len + v_len)
+                else:
+                    swa_kv_elems_fixed += mult * swa_window * h_kv * (k_len_swa + v_len_swa)
+            elif swa_window > 0:
+                swa_kv_elems_fixed += mult * swa_window * h_kv * (k_len_swa + v_len_swa)
+            elif fa_interval > 0:
+                if (il + 1) % fa_interval == 0:
+                    kv_elems_per_token += mult * h_kv * (k_len + v_len)
+            else:
+                kv_elems_per_token += mult * h_kv * (k_len + v_len)
+    else:
+        kv_elems_per_token = _head_kv(0) * (k_len + v_len)
 
     return {
         "architecture": arch,
@@ -163,7 +322,15 @@ def inspect_gguf_layout(model_path: str) -> Dict[str, Any]:
         "gpu_non_moe_mib": gpu_non_moe_bytes / 1048576.0,
         "moe_layers_mib": moe_layers_mib,
         "p3_arena_mib": max(moe_layers_mib) if moe_layers_mib else 0.0,
-        "kv_elems_per_token": kv_layers * n_head_kv * (k_len + v_len),
+        "kv_elems_per_token": kv_elems_per_token,
+        "swa_kv_elems_fixed": swa_kv_elems_fixed,
+        "sliding_window": swa_window,
+        "loop_start": loop_start if has_loop else -1,
+        "loop_end": loop_end if has_loop else -1,
+        "loop_count": loop_count if has_loop else 1,
+        "layer_exec_weights": layer_exec_weights,
+        "expert_count": int(meta.get(f"{arch}.expert_count", 0)),
+        "expert_used_count": int(meta.get(f"{arch}.expert_used_count", 0)),
     }
 
 
@@ -178,6 +345,25 @@ def sanitize_spec_type(spec_type: Optional[str], model_path: Optional[str]) -> O
     return ",".join(kept) if kept else None
 
 
+def _base_vram_usage_mib(
+    layout: Dict[str, Any],
+    *,
+    num_ctx: int,
+    kv_cache_type: str,
+    vram_reserve_mib: float,
+    prefer_p3_prefill: bool,
+    extra_vram_mib: float = 0.0,
+) -> float:
+    bpe = _KV_BYTES_PER_ELEM.get(kv_cache_type, 1.0625)
+    kv_elems = num_ctx * layout.get("kv_elems_per_token", 10240) + layout.get("swa_kv_elems_fixed", 0)
+    kv_mib = (kv_elems * bpe) / 1048576.0
+    s2_and_cuda_mib = 200.0
+    compute_mib = 424.0 + max(0, num_ctx - 32768) * (40.0 / 32768.0)
+    p3_mib = layout.get("p3_arena_mib", 0.0) if prefer_p3_prefill else 0.0
+    gpu_non_moe = layout.get("gpu_non_moe_mib", layout.get("non_moe_mib", 0.0))
+    return gpu_non_moe + s2_and_cuda_mib + compute_mib + kv_mib + p3_mib + vram_reserve_mib + max(0.0, extra_vram_mib)
+
+
 def plan_moe_offload(
     model_path: str,
     *,
@@ -186,6 +372,7 @@ def plan_moe_offload(
     kv_cache_type: str = "q4_0",
     vram_reserve_mib: float = 320.0,
     prefer_p3_prefill: bool = True,
+    extra_vram_mib: float = 0.0,
 ) -> Optional[int]:
     """Choose ``-ncmoe N`` so trailing MoE layers use spare VRAM without freezing the desktop."""
     layout = inspect_gguf_layout(model_path)
@@ -193,19 +380,121 @@ def plan_moe_offload(
     if not moe_layers or free_vram_mib <= 0:
         return None
 
-    bpe = _KV_BYTES_PER_ELEM.get(kv_cache_type, 1.0625)
-    kv_mib = (num_ctx * layout.get("kv_elems_per_token", 10240) * bpe) / 1048576.0
-    s2_and_cuda_mib = 200.0
-    compute_mib = 424.0 + max(0, num_ctx - 32768) * (40.0 / 32768.0)
-    p3_mib = layout.get("p3_arena_mib", 0.0) if prefer_p3_prefill else 0.0
-    gpu_non_moe = layout.get("gpu_non_moe_mib", layout.get("non_moe_mib", 0.0))
-    used_mib = gpu_non_moe + s2_and_cuda_mib + compute_mib + kv_mib + p3_mib + vram_reserve_mib
+    used_mib = _base_vram_usage_mib(
+        layout,
+        num_ctx=num_ctx,
+        kv_cache_type=kv_cache_type,
+        vram_reserve_mib=vram_reserve_mib,
+        prefer_p3_prefill=prefer_p3_prefill,
+        extra_vram_mib=extra_vram_mib,
+    )
 
     n_cpu = len(moe_layers)
     while n_cpu > 0 and (used_mib + moe_layers[n_cpu - 1]) <= free_vram_mib:
         used_mib += moe_layers[n_cpu - 1]
         n_cpu -= 1
     return n_cpu
+
+
+def plan_moe_placement(
+    model_path: str,
+    *,
+    free_vram_mib: float,
+    num_ctx: int = 32768,
+    kv_cache_type: str = "q4_0",
+    vram_reserve_mib: float = 320.0,
+    prefer_p3_prefill: bool = True,
+    extra_vram_mib: float = 0.0,
+) -> Tuple[Optional[int], List[str]]:
+    """Plan MoE layer placement: standard ``-ncmoe`` or loop-aware hot-core GPU pinning.
+
+    On looped MoE models (e.g. Inkling 2 Mini ``inkling2_loop``, where core layers 6..17 run
+    3x per token), pinning a loop-core layer in spare VRAM saves 3x more CPU bandwidth per MiB
+    than pinning a trailing 1x coda layer. Emits one backend-agnostic ``=CPU`` regex override
+    for the non-pinned layers so ``-ngl 99`` places the hot loop core on GPU automatically.
+    """
+    layout = inspect_gguf_layout(model_path)
+    moe_layers = layout.get("moe_layers_mib") or []
+    if not moe_layers or free_vram_mib <= 0:
+        return None, []
+
+    if layout.get("loop_count", 1) <= 1:
+        n_cpu = plan_moe_offload(
+            model_path,
+            free_vram_mib=free_vram_mib,
+            num_ctx=num_ctx,
+            kv_cache_type=kv_cache_type,
+            vram_reserve_mib=vram_reserve_mib,
+            prefer_p3_prefill=prefer_p3_prefill,
+            extra_vram_mib=extra_vram_mib,
+        )
+        return n_cpu, []
+
+    used_mib = _base_vram_usage_mib(
+        layout,
+        num_ctx=num_ctx,
+        kv_cache_type=kv_cache_type,
+        vram_reserve_mib=vram_reserve_mib,
+        prefer_p3_prefill=prefer_p3_prefill,
+        extra_vram_mib=extra_vram_mib,
+    )
+    weights = layout.get("layer_exec_weights") or [1] * len(moe_layers)
+    # Highest execution-frequency / MiB ROI first (loop core layers before 1x prelude/coda).
+    ranked = sorted(
+        (il for il, sz in enumerate(moe_layers) if sz > 0),
+        key=lambda il: (-(weights[il] / moe_layers[il]), -weights[il], il),
+    )
+    gpu_layers = set()
+    for il in ranked:
+        if used_mib + moe_layers[il] <= free_vram_mib:
+            used_mib += moe_layers[il]
+            gpu_layers.add(il)
+
+    if not gpu_layers:
+        return len(moe_layers), []
+    cpu_layers = [il for il, sz in enumerate(moe_layers) if sz > 0 and il not in gpu_layers]
+    if not cpu_layers:
+        return 0, []
+    pat = "|".join(str(il) for il in cpu_layers)
+    return 0, [f"blk\\.({pat}){_LLM_FFN_EXPS_REGEX}=CPU"]
+
+
+def estimate_kv_offload_needed(
+    model_path: str,
+    *,
+    free_vram_mib: float,
+    num_ctx: int = 32768,
+    kv_cache_type: str = "q4_0",
+    vram_reserve_mib: float = 320.0,
+    prefer_p3_prefill: bool = True,
+    extra_vram_mib: float = 0.0,
+) -> bool:
+    """Return True when full-GPU KV cache would overflow VRAM and should spill to host (-nkvo).
+
+    On ARGUS-instrumented binaries, passing ``-nkvo`` lets ``ARGUS_AUTO=1`` keep the hot KV
+    tier (S1/K1) in remaining VRAM and overflow cleanly into DDR4 RAM instead of crashing
+    with CUDA OOM. Architectures with relative KQ bias (``inkling2_loop``) are skipped because
+    their attention path requires GPU-resident KV.
+    """
+    if not model_path or free_vram_mib <= 0:
+        return False
+    layout = inspect_gguf_layout(model_path)
+    if not layout or layout.get("architecture") in NEXT_GEN_ARCHITECTURES:
+        return False
+    bpe = _KV_BYTES_PER_ELEM.get(kv_cache_type, 1.0625)
+    kv_elems = num_ctx * layout.get("kv_elems_per_token", 10240) + layout.get("swa_kv_elems_fixed", 0)
+    kv_mib = (kv_elems * bpe) / 1048576.0
+    if kv_mib < 64.0:
+        return False
+    needed_mib = _base_vram_usage_mib(
+        layout,
+        num_ctx=num_ctx,
+        kv_cache_type=kv_cache_type,
+        vram_reserve_mib=vram_reserve_mib,
+        prefer_p3_prefill=prefer_p3_prefill,
+        extra_vram_mib=extra_vram_mib,
+    )
+    return needed_mib > free_vram_mib
 
 
 def llama_server_command(
@@ -228,6 +517,13 @@ def llama_server_command(
     webui: bool = False,
     cache_ram: Optional[int] = None,
     mmproj: Optional[str] = None,
+    tensor_overrides: Optional[List[str]] = None,
+    ubatch_size: Optional[int] = None,
+    no_op_offload: bool = False,
+    kv_offload: bool = True,
+    slot_save_path: Optional[str] = None,
+    sleep_idle_seconds: Optional[int] = None,
+    metrics: bool = False,
 ) -> List[str]:
     """Argument vector for a llama-server tuned for a small-VRAM machine.
 
@@ -289,9 +585,11 @@ def llama_server_command(
         "-c", str(num_ctx),
         "-ngl", "99",
     ])
-    if n_cpu_moe is None:
+    for override in tensor_overrides or ():
+        cmd.extend(["-ot", override])
+    if n_cpu_moe is None and not tensor_overrides:
         cmd.append("--cpu-moe")
-    elif n_cpu_moe > 0:
+    elif n_cpu_moe is not None and n_cpu_moe > 0:
         cmd.extend(["-ncmoe", str(n_cpu_moe)])
     cmd.extend([
         "-ctk", kv_cache_type,
@@ -322,4 +620,16 @@ def llama_server_command(
         cmd.extend(["--cache-ram", str(cache_ram)])
     if mmproj:
         cmd.extend(["--mmproj", mmproj])
+    if ubatch_size is not None and ubatch_size > 0:
+        cmd.extend(["-ub", str(ubatch_size)])
+    if no_op_offload:
+        cmd.append("--no-op-offload")
+    if not kv_offload:
+        cmd.append("-nkvo")
+    if slot_save_path:
+        cmd.extend(["--slot-save-path", str(slot_save_path)])
+    if sleep_idle_seconds is not None and int(sleep_idle_seconds) > 0:
+        cmd.extend(["--sleep-idle-seconds", str(int(sleep_idle_seconds))])
+    if metrics:
+        cmd.append("--metrics")
     return cmd

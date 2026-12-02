@@ -30,13 +30,15 @@ struct ArgusMoeLayerResidency {
 bool argus_layer_prefill_requested();
 
 // Decide whether a prompt batch of `n_tokens_all` should engage P3 GPU layer-major prefill,
-// honoring ARGUS_P3_MIN_TOKENS (explicit integer >= threshold or residency-adaptive 64..128).
+// honoring ARGUS_P3_MIN_TOKENS (explicit integer >= threshold or residency-adaptive 64..256).
 bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch);
 uint64_t argus_p3_engaged_calls();
 
 // Record each layer's host-resident MoE expert tensors and apply the configured madvise policy
 // (POSIX_MADV_RANDOM under ARGUS_MADV_RANDOM, otherwise ARGUS_MMAP_POLICY).
-void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_layer);
+// For looped MoE models (e.g. inkling2_loop), pass loop bounds so hot loop-core layers pin first.
+void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_layer,
+                                 int loop_start = -1, int loop_end = -1, int loop_count = 1);
 
 // Query OS page-cache residency (via mincore) of one layer's host MoE expert tensors.
 ArgusMoeLayerResidency argus_moe_layer_residency(int il);

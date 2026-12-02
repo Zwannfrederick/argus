@@ -61,6 +61,8 @@ def create_system_table(status: dict) -> Panel:
     table.add_row("Gateway URL", f"{status['gateway_url']} ({'🟢 Live' if status['gateway_ok'] else '🔴 Down'})")
     table.add_row("LLM Backend", f"{status['upstream_url']} ({'🟢 Connected' if status['backend_ok'] else '🟡 ' + status['backend_type']})")
     table.add_row("Active Model", status["model_name"])
+    if status.get("engine"):
+        table.add_row("Engine", status["engine"])
     table.add_row(
         "KV Cache",
         f"{status.get('kv_cache_type', '?')} "
@@ -68,6 +70,18 @@ def create_system_table(status: dict) -> Panel:
     )
     ctx = status.get("context_length")
     table.add_row("Context Length", f"{ctx:,}" if ctx else "[dim]no model loaded[/]")
+    at = status.get("argus_telemetry") or {}
+    if at.get("enabled"):
+        bits = []
+        if at.get("ram_total_layers"):
+            tag = " [loop]" if at.get("ram_loop_prioritized") else ""
+            bits.append(f"RAM {at.get('ram_pinned_layers', 0)}/{at['ram_total_layers']}L{tag}")
+        if at.get("kv_total_cells"):
+            bits.append(f"KV {at.get('kv_mirror_cells', 0)}/{at['kv_total_cells']} ({at.get('kv_mirror_mib', 0):.0f} MiB)")
+        if at.get("p3_ready"):
+            bits.append(f"P3:{at.get('p3_calls', 0)}")
+        if bits:
+            table.add_row("libargus Live", f"[cyan]{' · '.join(bits)}[/]")
 
     v = status["vram"]
     if v["available"]:
@@ -119,7 +133,7 @@ def create_logs_panel() -> Panel:
 
     sections: list[str] = []
     if gw_lines:
-        sections.append("[bold cyan]── Claude Gateway (gateway.log) ──[/]\n" + "\n".join(gw_lines))
+        sections.append("[bold cyan]── ARGUS Studio (gateway.log) ──[/]\n" + "\n".join(gw_lines))
     if eng_lines:
         sections.append("[bold green]── ARGUS Engine (llama-server.log) ──[/]\n" + "\n".join(eng_lines))
 
@@ -136,7 +150,7 @@ def make_layout(status: dict) -> Layout:
     layout = Layout()
     layout.split(
         Layout(create_header(status), name="header", size=3),
-        Layout(create_system_table(status), name="main", size=11),
+        Layout(create_system_table(status), name="main", size=13),
         Layout(create_logs_panel(), name="logs", ratio=1),
     )
     return layout

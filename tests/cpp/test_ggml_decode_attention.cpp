@@ -139,6 +139,92 @@ void require(bool condition, const std::string & what) {
     if (!condition) { throw std::runtime_error(what); }
 }
 
+void test_sinks() {
+    // Inkling 2 Mini geometry (d=128, 24 Q heads / 8 KV heads) with learned per-head attention sinks.
+    const Case c{GGML_TYPE_F16, 128, 24, 8, 1024, 2, 700};
+    const float scale = 1.0f / std::sqrt(float(c.d));
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    ggml_backend_cpu_set_n_threads(backend, 4);
+    ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 32 + ggml_graph_overhead() * 2, nullptr, true});
+    auto * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, c.d, c.n_head, c.n_tokens);
+    auto * k = ggml_new_tensor_3d(ctx, c.type, c.d, c.n_head_kv, c.n_kv);
+    auto * v = ggml_new_tensor_3d(ctx, c.type, c.d, c.n_head_kv, c.n_kv);
+    auto * mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, c.n_kv, c.n_tokens);
+    auto * sinks = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, c.n_head);
+    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+
+    std::mt19937 rng(2026);
+    fill(q, rng, 2.0f);
+    fill(k, rng, 1.0f);
+    fill(v, rng, 1.0f);
+    fill(sinks, rng, 3.0f);
+    std::vector<ggml_fp16_t> mask_data(c.n_kv * c.n_tokens);
+    for (int64_t t = 0; t < c.n_tokens; ++t) {
+        for (int64_t cell = 0; cell < c.n_kv; ++cell) {
+            mask_data[t * c.n_kv + cell] = ggml_fp32_to_fp16(mask_value(c, t, cell));
+        }
+    }
+    ggml_backend_tensor_set(mask, mask_data.data(), 0, ggml_nbytes(mask));
+
+    ggml_context * graph_ctx = ggml_init({ggml_tensor_overhead() * 32 + ggml_graph_overhead() * 2, nullptr, true});
+    ggml_tensor * k1 = argus_ggml_decode_attention(graph_ctx, q, k, v, mask, false, scale, sinks);
+    require(k1 != nullptr, "K1 declined supported attention sinks problem");
+    ggml_tensor * stock = ggml_flash_attn_ext(graph_ctx, ggml_permute(graph_ctx, q, 0, 2, 1, 3),
+                                              ggml_permute(graph_ctx, k, 0, 2, 1, 3),
+                                              ggml_permute(graph_ctx, v, 0, 2, 1, 3), mask, scale, 0.0f, 0.0f);
+    ggml_flash_attn_ext_add_sinks(stock, sinks);
+    ggml_prec_set_acc(stock, GGML_PREC_F32);
+    ggml_cgraph * graph = ggml_new_graph(graph_ctx);
+    ggml_build_forward_expand(graph, k1);
+    ggml_build_forward_expand(graph, stock);
+    ggml_gallocr_t allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+    require(ggml_gallocr_alloc_graph(allocator, graph), "sinks graph allocation");
+    ggml_backend_graph_compute(backend, graph);
+
+    const auto k1_out = read(k1), stock_out = read(stock);
+    const auto qv = read(q), kv = dequantized(k), vv = dequantized(v), sv = read(sinks);
+    float value_scale = 0.0f;
+    for (float x : vv) { value_scale = std::max(value_scale, std::fabs(x)); }
+    const int64_t group = c.n_head / c.n_head_kv;
+    std::vector<float> ref(c.d * c.n_head * c.n_tokens, 0.0f);
+    std::vector<double> scores(c.n_kv), mixed(c.d);
+    for (int64_t t = 0; t < c.n_tokens; ++t) {
+        for (int64_t h = 0; h < c.n_head; ++h) {
+            const int64_t hk = h / group;
+            double best = double(sv[h]);
+            for (int64_t cell = 0; cell < c.n_kv; ++cell) {
+                const float bias = mask_value(c, t, cell);
+                double dot = 0.0;
+                for (int64_t i = 0; i < c.d; ++i) {
+                    dot += double(qv[(t * c.n_head + h) * c.d + i]) * kv[(cell * c.n_head_kv + hk) * c.d + i];
+                }
+                scores[cell] = std::isinf(bias) ? -INFINITY : dot * scale + bias;
+                best = std::max(best, scores[cell]);
+            }
+            double total = std::exp(double(sv[h]) - best);
+            std::fill(mixed.begin(), mixed.end(), 0.0);
+            for (int64_t cell = 0; cell < c.n_kv; ++cell) {
+                const double w = std::exp(scores[cell] - best);
+                if (w == 0.0) { continue; }
+                total += w;
+                for (int64_t i = 0; i < c.d; ++i) { mixed[i] += w * vv[(cell * c.n_head_kv + hk) * c.d + i]; }
+            }
+            for (int64_t i = 0; i < c.d; ++i) { ref[(t * c.n_head + h) * c.d + i] = float(mixed[i] / total); }
+        }
+    }
+    const double k1_err = max_error(k1_out, ref) / value_scale;
+    const double stock_err = max_error(stock_out, ref) / value_scale;
+    std::printf("sinks_k1_err=%.3g sinks_stock_err=%.3g\n", k1_err, stock_err);
+    require(k1_err < 2e-6, "K1 with attention sinks is not within fp32 rounding of float64 reference");
+    require(stock_err < 5e-3, "stock with attention sinks disagrees with float64 reference");
+
+    ggml_gallocr_free(allocator);
+    ggml_free(graph_ctx);
+    ggml_backend_buffer_free(buffer);
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+}
+
 void test_config() {
     // 1. P3 128K VRAM budget planner: 642 MiB free VRAM with 498 MiB MoE expert cache fits via adaptive 64 MiB floor.
     const size_t planned = argus_plan_vram_budget(642ULL << 20, 498ULL << 20, ArgusConfig{});
@@ -207,6 +293,7 @@ int main() try {
                     "K1 result depends on the thread count");
         }
     }
+    test_sinks();
     test_config();
     // Declines: disabled, too many tokens for decode, unsupported features.
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});

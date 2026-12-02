@@ -50,7 +50,7 @@ def test_decode_attention_k1_matches_reference_at_every_thread_count(tmp_path, i
                       ["-lggml-base", "-lggml-cpu", "-lggml"])
     result = subprocess.run([binary], capture_output=True, text=True, timeout=1200, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
-    assert result.stdout.count("k1_error=") == 10 and result.stdout.endswith("ok\n")
+    assert result.stdout.count("k1_error=") == 10 and "sinks_k1_err=" in result.stdout and result.stdout.endswith("ok\n")
 
 
 @pytest.mark.skipif(not CUDA, reason="set ARGUS_TEST_CUDA=1 with CUDA build")
@@ -60,6 +60,7 @@ def test_split_attention_gpu_and_k1_parts_match_reference(tmp_path):
     result = subprocess.run([binary], capture_output=True, text=True, timeout=600, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.count("identical_to_f16_mirror=1") == 2
+    assert result.stdout.count("sinks_split ") == 2
     assert result.stdout.count("tier_append") == 4 and result.stdout.endswith("ok\n")
 
 
@@ -93,7 +94,7 @@ def _run_schedule(binary, out, kv_type, env):
     meta = json.loads(result.stdout.strip().splitlines()[-1])
     data = Path(out).read_bytes()
     steps, vocabulary = meta["steps"], meta["vocabulary"]
-    assert steps == 19 and len(data) == steps * vocabulary * 4  # prompt, 8, crop batch, 4, other text, 4
+    assert steps == 22 and len(data) == steps * vocabulary * 4  # prompt, 8, crop batch, 4, other text, 4, slot dirty, 2
     return [struct.unpack_from(f"{vocabulary}f", data, i * vocabulary * 4) for i in range(steps)], result.stderr
 
 
@@ -133,7 +134,44 @@ def test_kv_tiers_match_stock_through_decode_crop_and_restore(tmp_path, tiers_bi
         assert "cells [0, 512) of 1024" in log, log[-3000:]
     worst, agree = _distance(stock, argus)
     assert worst <= 1.5 * stock_drift, f"logit drift {worst} vs stock's own {stock_drift}"
-    assert agree >= stock_agree - 1, f"greedy agreement {agree}/19 vs stock's own {stock_agree}/19"
+    assert agree >= stock_agree - 1, f"greedy agreement {agree}/22 vs stock's own {stock_agree}/22"
+
+
+def test_server_props_exposes_argus_telemetry_json(tmp_path):
+    """Unified llama-server built with libargus exposes live telemetry under GET /props ['argus']."""
+    server = BUILD / "llama-server"
+    if not server.exists():
+        pytest.skip("llama-server was not built")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {**os.environ, "ARGUS_AUTO": "1"}
+    log = tmp_path / "server_props.log"
+    with log.open("w") as sink:
+        process = subprocess.Popen(
+            [server, "-m", MODEL, "-c", "512", "-np", "1", "-nkvo", "-fa", "on", "-ngl", "0", "--port", str(port)],
+            env=env, stdout=sink, stderr=subprocess.STDOUT,
+        )
+    try:
+        for _ in range(120):
+            if process.poll() is not None:
+                break
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.25)
+        assert process.poll() is None, log.read_text()[-2000:]
+        props = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/props", timeout=10))
+        argus = props.get("argus")
+        assert isinstance(argus, dict), f"missing 'argus' telemetry in /props: {list(props.keys())}"
+        assert argus.get("enabled") is True
+        assert argus.get("auto") is True
+        assert argus.get("k1") is True
+        assert "kv_total_cells" in argus and "ram_pinned_layers" in argus
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
 
 
 def test_unsupported_model_falls_back_to_stock_kv_at_load(tmp_path):

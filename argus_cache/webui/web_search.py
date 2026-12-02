@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import html
 import ipaddress
+import json
+import os
+from pathlib import Path
 import re
 import socket
-from typing import Dict, List, Tuple
-from urllib.parse import parse_qs, unquote, urlparse
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
@@ -35,6 +38,55 @@ def _unwrap_ddg_url(raw_url: str) -> str:
 def _strip_tags(fragment: str) -> str:
     txt = re.sub(r"<[^>]+>", " ", fragment)
     return re.sub(r"\s+", " ", html.unescape(txt)).strip()
+
+
+def _configured_searxng_url() -> str:
+    env_url = os.environ.get("ARGUS_SEARXNG_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    cfg = Path.home() / ".argus_runtime" / "config.json"
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("searxng_url"):
+                return str(data["searxng_url"]).strip().rstrip("/")
+        except (OSError, json.JSONDecodeError):
+            pass
+    return ""
+
+
+async def _searxng_search(
+    client: httpx.AsyncClient,
+    base_url: str,
+    query: str,
+    max_results: int,
+) -> List[Dict[str, str]]:
+    try:
+        resp = await client.get(
+            f"{base_url}/search",
+            params={"q": query, "format": "json", "language": "tr-TR"},
+        )
+        if resp.status_code != 200:
+            return []
+        payload = resp.json()
+        results: List[Dict[str, str]] = []
+        for item in payload.get("results", []):
+            url = str(item.get("url") or "").strip()
+            title = str(item.get("title") or "").strip()
+            if not title or not url.startswith(("http://", "https://")):
+                continue
+            results.append({
+                "title": title,
+                "url": url,
+                "snippet": _strip_tags(str(item.get("content") or "")),
+                "domain": urlparse(url).netloc.removeprefix("www."),
+                "source": "searxng",
+            })
+            if len(results) >= max_results:
+                break
+        return results
+    except (httpx.HTTPError, ValueError):
+        return []
 
 
 def _parse_ddg_html(page: str, max_results: int) -> List[Dict[str, str]]:
@@ -64,7 +116,40 @@ def _parse_ddg_html(page: str, max_results: int) -> List[Dict[str, str]]:
                 "url": url,
                 "snippet": snippet,
                 "domain": urlparse(url).netloc.removeprefix("www."),
+                "source": "ddg",
             })
+        if len(results) >= max_results:
+            break
+    return results
+
+
+def _parse_ddg_lite(page: str, max_results: int) -> List[Dict[str, str]]:
+    results: List[Dict[str, str]] = []
+    links = list(
+        re.finditer(
+            r'<a[^>]+class="[^"]*result-link[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+            page,
+            re.DOTALL,
+        )
+    )
+    snippets = [
+        _strip_tags(m.group(1))
+        for m in re.finditer(r'<td[^>]+class="[^"]*result-snippet[^"]*"[^>]*>(.*?)</td>', page, re.DOTALL)
+    ]
+    for idx, m in enumerate(links):
+        url = _unwrap_ddg_url(m.group(1))
+        if not url.startswith(("http://", "https://")) or "duckduckgo.com/y.js" in url:
+            continue
+        title = _strip_tags(m.group(2))
+        if not title:
+            continue
+        results.append({
+            "title": title,
+            "url": url,
+            "snippet": snippets[idx] if idx < len(snippets) else "",
+            "domain": urlparse(url).netloc.removeprefix("www."),
+            "source": "ddg_lite",
+        })
         if len(results) >= max_results:
             break
     return results
@@ -98,6 +183,7 @@ async def _wikipedia_fallback(client: httpx.AsyncClient, query: str, max_results
                     "url": f"https://{lang}.wikipedia.org/wiki/{slug}",
                     "snippet": _strip_tags(item.get("snippet", "")),
                     "domain": f"{lang}.wikipedia.org",
+                    "source": "wikipedia_fallback",
                 })
                 if len(results) >= max_results:
                     break
@@ -110,10 +196,23 @@ async def _search_with_client(client: httpx.AsyncClient, query: str, max_results
     q = query.strip()
     if not q:
         return []
+    searx_url = _configured_searxng_url()
+    if searx_url:
+        items = await _searxng_search(client, searx_url, q, max_results)
+        if items:
+            return items
     try:
         resp = await client.post("https://html.duckduckgo.com/html/", data={"q": q})
         if resp.status_code == 200:
             items = _parse_ddg_html(resp.text, max_results)
+            if items:
+                return items
+    except httpx.HTTPError:
+        pass
+    try:
+        resp = await client.post("https://lite.duckduckgo.com/lite/", data={"q": q})
+        if resp.status_code == 200:
+            items = _parse_ddg_lite(resp.text, max_results)
             if items:
                 return items
     except httpx.HTTPError:
@@ -169,14 +268,24 @@ def _assert_safe_public_url(url: str) -> None:
 
 
 async def read_webpage(url: str, *, focus_query: str = "", max_chars: int = 9_000) -> str:
-    """Fetch a public webpage and convert it into clean, bounded Markdown."""
-    _assert_safe_public_url(url)
+    """Fetch a public webpage with per-hop SSRF validation and convert to bounded Markdown."""
+    current_url = url
     headers = {"User-Agent": _USER_AGENT, "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8"}
-    async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=14.0) as client:
-        resp = await client.get(url)
+    async with httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=14.0) as client:
+        resp = None
+        for _ in range(6):
+            await asyncio.to_thread(_assert_safe_public_url, current_url)
+            resp = await client.get(current_url)
+            if resp.is_redirect and resp.headers.get("location"):
+                current_url = urljoin(str(resp.url), resp.headers["location"])
+                continue
+            break
+        if resp is None:
+            raise RuntimeError("Web isteği tamamlanamadı.")
+        if resp.is_redirect:
+            raise RuntimeError("Çok fazla yönlendirme (redirect) nedeniyle istek durduruldu.")
         resp.raise_for_status()
         final_url = str(resp.url)
-        _assert_safe_public_url(final_url)
         ctype = resp.headers.get("content-type", "").lower()
         body = resp.text
 

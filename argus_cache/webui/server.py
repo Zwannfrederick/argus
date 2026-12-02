@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
+import secrets
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import httpx
 import uvicorn
@@ -18,175 +21,114 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from argus_cache.adapters.llama_server import (
+    ARGUS_LLAMA_SERVER,
+    ARGUS_NEXT_LLAMA_SERVER,
+    NEXT_GEN_ARCHITECTURES,
+    binary_has_libargus,
+    inspect_gguf_layout,
+    resolve_llama_server_binary,
+)
 from argus_cache.webui import DEFAULT_STUDIO_PORT
-from argus_cache.webui.agent_loop import StreamManager, run_agent_stream, strip_fake_tool_echo
+from argus_cache.webui.agent_loop import StreamManager, run_agent_stream
 from argus_cache.webui.compaction import (
-    REPLAYED_TOOL_OUTPUT_CHARS,
     compact_session_context,
     get_uncompacted_messages,
     should_auto_compact,
 )
 from argus_cache.webui.doc_markdown import build_prompt_attachment_block, convert_file_to_markdown
-from argus_cache.webui.hermes_pc import SCREEN_STATE_TOOLS
 from argus_cache.webui.hermes_vision import find_matching_window
 from argus_cache.webui.permissions import PermissionBroker
+from argus_cache.webui.prompts import (
+    STALE_SCREEN_LABEL,
+    _DEFAULT_PC_MEMORY,
+    _MODE_PROMPTS,
+    build_chat_llm_messages,
+    build_turn_prompt_suffix,
+)
+from argus_cache.webui.slot_cache import (
+    SlotCacheManager,
+    compute_base_prefix_key,
+    compute_model_fingerprint,
+)
 from argus_cache.webui.store import StudioStore, is_untitled_name
+from argus_cache.webui.studio_models import (
+    encode_image_data_url,
+    list_local_models,
+    read_ram_summary,
+    read_vram_summary,
+    switch_active_model,
+)
 from argus_cache.webui.tools import ToolRunner, build_tool_schemas
 
 RUNTIME_DIR = Path.home() / ".argus_runtime"
 STUDIO_DIR = RUNTIME_DIR / "studio"
 STATIC_DIR = Path(__file__).parent / "static"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_TOOL_DISCIPLINE = (
-    "\nKullanıcı web araması, bilimsel hesaplama, kaynak denetimi, test/flashcard, masaüstü/ekran okuma, "
-    "geçmiş mesaj sorgulama, yerel dosya veya Canvas işlemi istediğinde tahmin yürütmek yerine ilgili aracı çağır; "
-    "ekran/araç çıktısında gerçekten bulunmayan metin veya butonları asla uydurma. "
-    "Kullanıcı 'ilk mesajım neydi / az önce ne sordum / ne konuşmuştuk' diye sorduğunda son mesajı tekrarlamak yerine "
-    "yukarıdaki geçmiş `user` mesajlarını sırayla kontrol et (bağlam sıkıştırılmışsa `search_chat_history` çağır). "
-    "`update_canvas` aracını YALNIZCA kullanıcı açıkça not/taslak/Canvas istediğinde çağır."
-)
-
-_MODE_PROMPTS = {
-    "assistant": (
-        "Sen ARGUS Studio yerel yapay zeka ve Hermes PC asistanısın. Kullanıcının dilinde (Türkçe ise akıcı Türkçe) "
-        "doğrudan, doğru ve net yanıt ver; iç düşünceyi cevaba sızdırma. Masaüstü/uygulama işlemlerinde "
-        "Hermes varsayılan olarak kullanıcının ekranını bozmayan arka plan pencere yakalama modunda çalışır:\n"
-        "1. Uygulamayı hazırlamak için `pc_focus_or_launch(app_name=...)` çağır; bu araç güncel ekran OCR metnini döndürür.\n"
-        "2. ÇOK ADIMLI UYGULAMA GEZİNTİSİ (KRİTİK): ZapZap/WhatsApp, Discord, Telegram veya tarayıcı gibi sol panelli "
-        "uygulamalarda önce `Üst Çubuk / Başlık` içindeki `[Açık Başlık]` satırına bak. Kullanıcının sorduğu sohbet, kişi, "
-        "grup, klasör veya sekme (ör. `Notlar`, `Favoriler`, kişi/grup adı) şu an açık olan başlık DEĞİLSE — `Sol Panel` "
-        "listesinde 1 satırlık önizlemesini görsen bile — ASLA önizlemeyi veya başka açık sohbetin mesajlarını cevap diye sunma! "
-        "Hemen bir sonraki adımda `pc_click(text='Notlar')` (veya listede yoksa arama kutusuna tıklayıp `pc_type_text` + `pc_click`) "
-        "çağırarak hedef sohbeti/sekmeyi aç, yeni açılan `Ana İçerik` mesajlarını oku ve ancak ondan sonra yanıt ver.\n"
-        "3. `Ana İçerik` bölümünde `[Sağ]` etiketi sağa yaslı balonları (mesajlaşma uygulamalarında kullanıcının kendi gönderdiği "
-        "`Siz` mesajlarını), etiketsiz satırlar ise karşı tarafın mesajlarını gösterir.\n"
-        "4. ASLA metin olarak sahte `[Araç Çıktısı — ...]` yazma; her ekran okuma ve tıklama gerçek bir araç çağrısı olmalıdır."
-        + _TOOL_DISCIPLINE
-    ),
-    "research": (
-        "Sen ARGUS Bilimsel AR-GE ve Doğrulanmış Araştırma ajanısın. Çalışma döngün: "
-        "1. Araştır (`web_search(queries=[...])` + `read_webpage`) -> "
-        "2. Hipotez Kur (test edilebilir öneriler) -> "
-        "3. Doğrula (`verify_with_python` ile SymPy/NumPy/math bağımsız hesaplama) -> "
-        "4. Eleştir (`audit_citations` + sınır koşulları ve karşıt kanıt kontrolü) -> "
-        "5. Kaydet (`update_research_state` ile hipotezleri, elenenleri ve sıradaki deneyi `research_state.md`'ye yaz).\n"
-        "KESİN KURALLAR:\n"
-        "- İç düşüncede (`<think>`) bir araç çağırmaya karar verdiğinde ASLA boş yanıtla durup kullanıcıdan girdi bekleme; "
-        "aracı hemen çağır, sonucunu incele ve görev tamamlanana kadar çok adımlı döngüyü sürdür.\n"
-        "- Fizik, kimya, matematik ve sayısal iddialarda salt iç düşünceye güvenmek YASAKTIR; `verify_with_python` ile doğrula.\n"
-        "- Araç çıktısında bizzat görmediğin hiçbir URL, DOI veya makale adını ASLA uydurma; `audit_citations` ile kaynakları denetle."
-        + _TOOL_DISCIPLINE
-    ),
-    "study": (
-        "Sen ARGUS Ders Çalışma & Akademik Etüt Stüdyosu asistanısın. Kullanıcının dilinde net tanımlar, formüller ve somut örneklerle anlat. "
-        "Test/quiz/sınav istendiğinde `publish_quiz` aracını (cevapları sohbette açık etmeden!), bilgi/ezber kartı istendiğinde "
-        "`publish_flashcards` aracını, ders notu/özet kağıdı istendiğinde `update_canvas` aracını, sayısal problem çözümünde ise "
-        "`verify_with_python` aracını mutlaka çağır."
-        + _TOOL_DISCIPLINE
-    ),
-    "draft": (
-        "Sen ARGUS Fikir & Taslak Stüdyosu asistanısın. Ham fikirleri yapılandırılmış Markdown dokümanlarına dönüştür; "
-        "taslakları her adımda `update_canvas` aracıyla sağdaki Canvas paneline yaz, sohbette yalnızca kısa özet ve kritik tasarım kararlarını paylaş."
-        + _TOOL_DISCIPLINE
-    ),
-}
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
 
-def build_chat_llm_messages(
-    sess: Dict[str, Any],
-    *,
-    mode: str,
-    user_message: str,
-    prior_msgs: List[Dict[str, Any]],
-    ws_dir: str = "",
-    attachment_blocks: Optional[List[str]] = None,
-) -> List[Dict[str, Any]]:
-    """Build KV-prefix-stable chat messages: fixed mode system prompt first, dynamic state last."""
-    llm_messages: List[Dict[str, Any]] = [{"role": "system", "content": _MODE_PROMPTS[mode]}]
+def _detect_engine_info(backend_ok: bool) -> Dict[str, Any]:
+    active_bin = ""
+    pid_file = RUNTIME_DIR / "backend.pid"
+    if backend_ok and pid_file.is_file():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(pid, 0)
+            active_bin = os.readlink(f"/proc/{pid}/exe")
+        except (OSError, ValueError):
+            active_bin = ""
+    if not active_bin:
+        cfg_model = ""
+        cfg_bin = None
+        cfg_path = RUNTIME_DIR / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict):
+                    cfg_model = str(cfg.get("llama_server_model") or "")
+                    cfg_bin = cfg.get("llama_server_bin")
+            except (OSError, json.JSONDecodeError):
+                pass
+        arch = str(inspect_gguf_layout(cfg_model).get("architecture") or "") if cfg_model and os.path.isfile(cfg_model) else ""
+        if arch in NEXT_GEN_ARCHITECTURES and os.path.isfile(ARGUS_NEXT_LLAMA_SERVER):
+            active_bin = ARGUS_NEXT_LLAMA_SERVER
+        else:
+            active_bin = resolve_llama_server_binary(cfg_bin)
 
-    if sess.get("compacted_summary"):
-        llm_messages.append({
-            "role": "user",
-            "content": (
-                f'<sikistirilmis_baglam_ozeti kapsanan_mesajlar="1..{sess.get("compacted_until_msg_id", 0)}">\n'
-                f"{sess['compacted_summary']}\n"
-                "</sikistirilmis_baglam_ozeti>\n"
-                "(Tam geçmiş detayları için `search_chat_history` aracını çağır.)"
-            ),
-        })
-        llm_messages.append({"role": "assistant", "content": "Önceki bağlam özeti alındı."})
-
-    for m in prior_msgs:
-        role = m.get("role")
-        if role == "user":
-            llm_messages.append({"role": "user", "content": m["content"]})
-        elif role == "assistant":
-            t_events = [ev for ev in (m.get("tool_events") or []) if ev.get("name")]
-            if t_events:
-                t_calls: List[Dict[str, Any]] = []
-                t_msgs: List[Dict[str, Any]] = []
-                for idx, ev in enumerate(t_events):
-                    tc_id = str(ev.get("id") or f"call_hist_{m.get('id', 0)}_{idx}")
-                    raw_args = ev.get("arguments")
-                    if isinstance(raw_args, dict):
-                        args_str = json.dumps(raw_args, ensure_ascii=False)
-                    elif isinstance(raw_args, str) and raw_args.strip():
-                        try:
-                            json.loads(raw_args)
-                            args_str = raw_args
-                        except json.JSONDecodeError:
-                            args_str = "{}"
-                    else:
-                        args_str = "{}"
-                    t_calls.append({
-                        "id": tc_id,
-                        "type": "function",
-                        "function": {"name": str(ev["name"]), "arguments": args_str},
-                    })
-                    digest = str(ev.get("output") or ev.get("preview") or "(çıktı kaydedildi)").strip()
-                    if ev["name"] in SCREEN_STATE_TOOLS:
-                        # Fixed text per message keeps the KV prefix stable turn to turn.
-                        digest = STALE_SCREEN_LABEL + digest
-                    t_msgs.append({
-                        "role": "tool",
-                        "tool_call_id": tc_id,
-                        "name": str(ev["name"]),
-                        "content": digest[:REPLAYED_TOOL_OUTPUT_CHARS],
-                    })
-                llm_messages.append({"role": "assistant", "content": "", "tool_calls": t_calls})
-                llm_messages.extend(t_msgs)
-            clean_body = strip_fake_tool_echo(m.get("content") or "")
-            if clean_body or not t_events:
-                llm_messages.append({"role": "assistant", "content": clean_body})
-
-    tail_blocks: List[str] = []
-    if ws_dir:
-        tail_blocks.append(f"<calisma_klasoru>{ws_dir}</calisma_klasoru>")
-    if attachment_blocks:
-        tail_blocks.extend(attachment_blocks)
-    if sess.get("research_state_md") and mode == "research":
-        tail_blocks.append(
-            f'<kalici_arastirma_durumu dosya="research_state.md" asama="{sess.get("research_phase") or ""}">\n'
-            f"{sess['research_state_md'][:6000]}\n</kalici_arastirma_durumu>"
-        )
-    if sess.get("canvas_md") and mode in ("study", "draft"):
-        tail_blocks.append(
-            f'<mevcut_canvas baslik="{sess.get("canvas_title") or "Taslak"}">\n'
-            f"{sess['canvas_md'][:6000]}\n</mevcut_canvas>"
-        )
-
-    user_prompt_full = user_message + ("\n\n" + "\n\n".join(tail_blocks) if tail_blocks else "")
-    llm_messages.append({"role": "user", "content": user_prompt_full})
-    return llm_messages
+    libargus = binary_has_libargus(active_bin)
+    if active_bin and os.path.abspath(active_bin) == os.path.abspath(ARGUS_NEXT_LLAMA_SERVER):
+        label = "ARGUS-next + libargus" if libargus else "llama.cpp-next (stock)"
+    elif active_bin and os.path.abspath(active_bin) == os.path.abspath(ARGUS_LLAMA_SERVER):
+        label = "ARGUS + libargus"
+    else:
+        label = Path(active_bin).name if active_bin else "unknown"
+    return {"label": label, "libargus_active": libargus, "binary": active_bin}
 
 
-#: Prefixed to screen readings replayed from earlier turns, so the model treats
-#: them as history (fine for "explain question 1 from that screen") rather than
-#: as the current screen (wrong for "what is the latest message in Notlar").
-STALE_SCREEN_LABEL = (
-    "[ESKİ EKRAN OKUMASI — önceki turdan, GÜNCEL DEĞİL. Ekranın şu anki hali sorulursa "
-    "`pc_capture_screen` veya `pc_focus_or_launch` ile yeniden oku.]\n"
-)
+def _build_workspace_bookmarks(default_ws: str = "") -> List[Dict[str, str]]:
+    candidates: List[tuple[str, Path]] = []
+    if default_ws:
+        candidates.append(("Varsayılan", Path(default_ws).expanduser()))
+    agent_mem = Path.home() / "agent-memory"
+    if agent_mem.is_dir():
+        candidates.append(("Agent Memory", agent_mem))
+    if _REPO_ROOT.is_dir():
+        candidates.append((_REPO_ROOT.name, _REPO_ROOT))
+    for dname in ("Masaüstü", "Desktop", "Belgeler", "Documents"):
+        p = Path.home() / dname
+        if p.is_dir():
+            candidates.append((dname, p))
+            break
+    seen: set[str] = set()
+    out: List[Dict[str, str]] = []
+    for label, path in candidates:
+        res = str(path.resolve(strict=False))
+        if res not in seen and path.is_dir():
+            seen.add(res)
+            out.append({"label": label, "path": res})
+    return out
 
 
 class SessionCreateReq(BaseModel):
@@ -203,6 +145,7 @@ class SessionPatchReq(BaseModel):
     canvas_md: Optional[str] = None
     auto_compact: Optional[bool] = None
     research_state_md: Optional[str] = None
+    study_progress: Optional[Dict[str, Any]] = None
 
 
 class CompactReq(BaseModel):
@@ -217,6 +160,7 @@ class ChatStreamReq(BaseModel):
     session_id: str
     message: str
     attachment_ids: List[str] = []
+    image_ids: List[str] = []
     mode: str = "assistant"
     enable_web: bool = True
     web_mode: str = "auto"  # "auto" | "always" | "off"
@@ -226,22 +170,117 @@ class ChatStreamReq(BaseModel):
     temperature: float = 0.6
 
 
+class ModelSwitchReq(BaseModel):
+    model_path: str
+    enable_vision: bool = True
+    num_ctx: Optional[int] = None
+
+
+class MemoryUpdateReq(BaseModel):
+    markdown: str
+
+
+class TruncateReq(BaseModel):
+    from_msg_id: int
+
+
 def create_studio_app(
     *,
     storage_dir: Path = STUDIO_DIR,
     upstream_url: str = "http://127.0.0.1:8080/v1",
 ) -> FastAPI:
-    app = FastAPI(title="ARGUS Studio WebUI", version="1.1.0")
+    app = FastAPI(title="ARGUS Studio WebUI", version="1.2.0")
     store = StudioStore(storage_dir)
+    if store.base_dir == STUDIO_DIR.expanduser().resolve(strict=False) and not store.memory_path.is_file():
+        store.save_memory(_DEFAULT_PC_MEMORY)
     broker = PermissionBroker(store.notes_dir)
     stream_mgr = StreamManager(broker)
     pc_states: Dict[str, Dict[str, Any]] = {}
+    slots_dir = (
+        RUNTIME_DIR / "slots"
+        if store.base_dir == STUDIO_DIR.expanduser().resolve(strict=False)
+        else store.base_dir / "slots"
+    )
+    slot_cache = SlotCacheManager(slots_dir=slots_dir)
     app.state.store = store
     app.state.broker = broker
     app.state.stream_mgr = stream_mgr
     app.state.pc_states = pc_states
+    app.state.slot_cache = slot_cache
     app.state.upstream_url = upstream_url.rstrip("/")
     status_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+    uploaded_images: Dict[str, Dict[str, Any]] = {}
+
+    async def _probe_backend_status(*, bypass_cache: bool = False) -> Dict[str, Any]:
+        now = time.monotonic()
+        if (
+            not bypass_cache
+            and status_cache["data"] is not None
+            and status_cache["data"].get("backend_ok")
+            and (now - status_cache["ts"]) < 6.0
+        ):
+            cached = dict(status_cache["data"])
+            cached["busy"] = stream_mgr.is_active()
+            cached["slot_cache"] = slot_cache.summary()
+            return cached
+
+        up_base = app.state.upstream_url[:-3] if app.state.upstream_url.endswith("/v1") else app.state.upstream_url
+        backend_ok = False
+        model_name = "Yüklü değil"
+        model_path = ""
+        ctx_len = None
+        vision_enabled = False
+        argus_telemetry: Optional[Dict[str, Any]] = None
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                if hasattr(client, "get"):
+                    hr = await client.get(f"{up_base}/health")
+                    backend_ok = hr.status_code == 200
+                    pr = await client.get(f"{up_base}/props")
+                    if pr.status_code == 200:
+                        pdata = pr.json()
+                        model_path = str(pdata.get("model_path") or pdata.get("model_alias", "") or "")
+                        model_name = Path(model_path).stem if model_path else "llama-server"
+                        ctx_len = pdata.get("default_generation_settings", {}).get("n_ctx")
+                        vision_enabled = bool((pdata.get("modalities") or {}).get("vision"))
+                        if isinstance(pdata.get("argus"), dict):
+                            argus_telemetry = pdata["argus"]
+        except (httpx.HTTPError, AttributeError):
+            pass
+
+        default_ws = ""
+        cfg_path = RUNTIME_DIR / "config.json"
+        if cfg_path.is_file():
+            try:
+                default_ws = str(json.loads(cfg_path.read_text(encoding="utf-8")).get("workspace", ""))
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        vram = await asyncio.to_thread(read_vram_summary, allow_wake=backend_ok) if backend_ok else {}
+        ram = read_ram_summary()
+        engine = await asyncio.to_thread(_detect_engine_info, backend_ok)
+        result = {
+            "backend_ok": backend_ok,
+            "model_name": model_name,
+            "model_path": model_path,
+            "context_length": ctx_len,
+            "vision_enabled": vision_enabled,
+            "engine": engine,
+            "argus_telemetry": argus_telemetry,
+            "slot_cache": slot_cache.summary(),
+            "vram": vram,
+            "ram": ram,
+            "notes_dir": str(store.notes_dir),
+            "default_workspace": default_ws,
+            "workspace_bookmarks": _build_workspace_bookmarks(default_ws),
+            "busy": stream_mgr.is_active(),
+        }
+        if backend_ok:
+            status_cache["ts"] = now
+            status_cache["data"] = result
+        else:
+            status_cache["data"] = None
+        return result
 
     @app.get("/health")
     async def health() -> Dict[str, Any]:
@@ -254,48 +293,46 @@ def create_studio_app(
 
     @app.get("/api/status")
     async def api_status() -> Dict[str, Any]:
-        now = time.monotonic()
-        if status_cache["data"] is not None and (now - status_cache["ts"]) < 8.0:
-            cached = dict(status_cache["data"])
-            cached["busy"] = stream_mgr.is_active()
-            return cached
+        return await _probe_backend_status()
 
-        up_base = app.state.upstream_url[:-3] if app.state.upstream_url.endswith("/v1") else app.state.upstream_url
-        backend_ok = False
-        model_name = "Yüklü değil"
-        ctx_len = None
-        try:
-            async with httpx.AsyncClient(timeout=1.5) as client:
-                hr = await client.get(f"{up_base}/health")
-                backend_ok = hr.status_code == 200
-                pr = await client.get(f"{up_base}/props")
-                if pr.status_code == 200:
-                    pdata = pr.json()
-                    mpath = pdata.get("model_path") or pdata.get("model_alias", "")
-                    model_name = Path(mpath).stem if mpath else "llama-server"
-                    ctx_len = pdata.get("default_generation_settings", {}).get("n_ctx")
-        except httpx.HTTPError:
-            pass
-
-        default_ws = ""
-        cfg_path = RUNTIME_DIR / "config.json"
-        if cfg_path.is_file():
-            try:
-                default_ws = str(json.loads(cfg_path.read_text(encoding="utf-8")).get("workspace", ""))
-            except (OSError, json.JSONDecodeError):
-                pass
-
-        result = {
-            "backend_ok": backend_ok,
-            "model_name": model_name,
-            "context_length": ctx_len,
-            "notes_dir": str(store.notes_dir),
-            "default_workspace": default_ws,
-            "busy": stream_mgr.is_active(),
+    @app.get("/api/models")
+    async def api_list_models() -> Dict[str, Any]:
+        models = await asyncio.to_thread(list_local_models)
+        st = await _probe_backend_status()
+        return {
+            "models": models,
+            "backend_ok": st["backend_ok"],
+            "active_model_name": st["model_name"],
+            "vision_enabled": st["vision_enabled"],
+            "context_length": st["context_length"],
         }
-        status_cache["ts"] = now
-        status_cache["data"] = result
-        return result
+
+    @app.post("/api/models/switch")
+    async def api_switch_model(req: ModelSwitchReq) -> Dict[str, Any]:
+        await stream_mgr.stop_all()
+        status_cache["data"] = None
+        try:
+            res = await switch_active_model(
+                model_path=req.model_path,
+                upstream_url=app.state.upstream_url,
+                enable_vision=req.enable_vision,
+                num_ctx=req.num_ctx,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Model değiştirme hatası: {exc}") from exc
+        status_cache["data"] = None
+        return res
+
+    @app.get("/api/memory")
+    async def api_get_memory() -> Dict[str, Any]:
+        return {"markdown": store.get_memory(), "path": str(store.memory_path)}
+
+    @app.put("/api/memory")
+    async def api_put_memory(req: MemoryUpdateReq) -> Dict[str, Any]:
+        saved = store.save_memory(req.markdown)
+        return {"markdown": saved, "path": str(store.memory_path)}
 
     @app.get("/api/sessions")
     async def list_sessions() -> Dict[str, Any]:
@@ -330,29 +367,42 @@ def create_studio_app(
             canvas_md=req.canvas_md,
             auto_compact=req.auto_compact,
             research_state_md=req.research_state_md,
+            study_progress=req.study_progress,
         )
         if not sess:
             raise HTTPException(status_code=404, detail="Oturum bulunamadı")
         return sess
 
     @app.post("/api/sessions/{session_id}/compact")
-    async def manual_compact_session(session_id: str, req: CompactReq = CompactReq()) -> Dict[str, Any]:
+    async def manual_compact_session(session_id: str, req: Optional[CompactReq] = None) -> Dict[str, Any]:
         if not store.get_session(session_id):
             raise HTTPException(status_code=404, detail="Oturum bulunamadı")
+        effective_req = req or CompactReq()
         return await compact_session_context(
             store,
             session_id,
             upstream_url=app.state.upstream_url,
-            keep_recent=max(0, req.keep_recent),
+            keep_recent=max(0, effective_req.keep_recent),
             force=True,
         )
 
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> Dict[str, bool]:
         await stream_mgr.stop_session(session_id)
+        broker.clear_session(session_id)
         pc_states.pop(session_id, None)
+        slot_cache.delete_session_slots(session_id)
         store.delete_session(session_id)
         return {"ok": True}
+
+    @app.post("/api/sessions/{session_id}/truncate")
+    async def truncate_session_messages(session_id: str, req: TruncateReq) -> Dict[str, Any]:
+        if not store.get_session(session_id):
+            raise HTTPException(status_code=404, detail="Oturum bulunamadı")
+        await stream_mgr.stop_session(session_id)
+        slot_cache.delete_session_slots(session_id)
+        deleted = store.delete_messages_from(session_id, req.from_msg_id)
+        return {"ok": True, "deleted": deleted, "session": store.get_session(session_id)}
 
     @app.post("/api/sessions/{session_id}/stop")
     async def stop_session_stream(session_id: str) -> Dict[str, Any]:
@@ -400,6 +450,36 @@ def create_studio_app(
         saved["preview_md"] = converted.markdown[:2_000]
         return saved
 
+    @app.post("/api/upload-image")
+    async def upload_image(
+        session_id: str = Form(...),
+        file: UploadFile = File(...),
+    ) -> Dict[str, Any]:
+        if not store.get_session(session_id):
+            raise HTTPException(status_code=404, detail="Oturum bulunamadı")
+        filename = Path(file.filename or "gorsel.png").name
+        suffix = Path(filename).suffix.lower() or ".png"
+        if suffix not in _IMAGE_EXTS:
+            raise HTTPException(status_code=400, detail=f"Desteklenmeyen görsel formatı: {suffix}")
+        raw_bytes = await file.read()
+        if len(raw_bytes) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Görsel boyutu 20 MB sınırını aşıyor.")
+        img_id = f"img_{secrets.token_hex(6)}"
+        disk_name = f"{img_id}{suffix}"
+        disk_path = store.images_dir / disk_name
+        await asyncio.to_thread(disk_path.write_bytes, raw_bytes)
+        meta = {
+            "id": img_id,
+            "session_id": session_id,
+            "filename": filename,
+            "url": f"/images/{disk_name}",
+            "path": str(disk_path),
+            "is_image": True,
+            "bytes": len(raw_bytes),
+        }
+        uploaded_images[img_id] = meta
+        return {k: v for k, v in meta.items() if k != "path"}
+
     @app.get("/api/docs/{doc_id}")
     async def get_document(doc_id: str, download: int = 0):
         doc = store.get_document(doc_id)
@@ -410,10 +490,14 @@ def create_studio_app(
             raise HTTPException(status_code=404, detail="Markdown dosyası bulunamadı")
         if download:
             stem = Path(doc["filename"]).stem
+            ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "belge"
+            utf8_name = quote(f"{stem}.md", safe="")
             return PlainTextResponse(
                 md_path.read_text(encoding="utf-8", errors="replace"),
                 media_type="text/markdown; charset=utf-8",
-                headers={"Content-Disposition": f'attachment; filename="{stem}.md"'},
+                headers={
+                    "Content-Disposition": f'attachment; filename="{ascii_stem}.md"; filename*=UTF-8\'\'{utf8_name}'
+                },
             )
         return {
             "id": doc["id"],
@@ -427,7 +511,10 @@ def create_studio_app(
 
     @app.post("/api/permissions/{req_id}")
     async def resolve_permission(req_id: str, body: PermissionDecisionReq) -> Dict[str, Any]:
-        resolved = broker.resolve(req_id, body.decision)
+        try:
+            resolved = broker.resolve(req_id, body.decision)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not resolved:
             raise HTTPException(status_code=404, detail="Bekleyen izin isteği bulunamadı veya zaman aşımına uğradı.")
         return resolved
@@ -456,6 +543,37 @@ def create_studio_app(
                 })
                 attachment_blocks.append(build_prompt_attachment_block(doc, req.message))
 
+        cached_st = status_cache["data"] or {}
+        vision_enabled = bool(cached_st.get("vision_enabled"))
+        active_model_name = str(cached_st.get("model_name") or "")
+        active_model_path = str(cached_st.get("model_path") or "")
+        active_ctx_len = cached_st.get("context_length")
+        if req.image_ids or req.pc_mode != "off":
+            backend_status = await _probe_backend_status()
+            vision_enabled = bool(backend_status.get("vision_enabled"))
+            active_model_name = str(backend_status.get("model_name") or active_model_name)
+            active_model_path = str(backend_status.get("model_path") or active_model_path)
+            active_ctx_len = backend_status.get("context_length") or active_ctx_len
+
+        image_data_urls: List[str] = []
+        for img_id in req.image_ids:
+            img_meta = uploaded_images.get(img_id)
+            if not img_meta and re.fullmatch(r"img_[0-9a-f]{12}", img_id):
+                found = next(iter(store.images_dir.glob(f"{img_id}.*")), None)
+                if found and found.is_file():
+                    img_meta = {"id": img_id, "filename": found.name, "url": f"/images/{found.name}", "path": str(found)}
+            if img_meta and Path(img_meta["path"]).is_file():
+                attached_meta.append({
+                    "id": img_meta["id"],
+                    "filename": img_meta["filename"],
+                    "url": img_meta["url"],
+                    "is_image": True,
+                })
+                if vision_enabled:
+                    data_url = await asyncio.to_thread(encode_image_data_url, img_meta["path"], max_dim=1024, jpeg_quality=84)
+                    if data_url:
+                        image_data_urls.append(data_url)
+
         first_user_trunc = ""
         if sess.get("messages") and sess["messages"][0].get("role") == "user":
             first_user_trunc = re.sub(r"\s+", " ", sess["messages"][0]["content"].strip())[:48]
@@ -465,7 +583,7 @@ def create_studio_app(
         clean_title = sess["title"]
 
         auto_compacted_info: Optional[Dict[str, Any]] = None
-        if should_auto_compact(sess):
+        if should_auto_compact(sess, context_length=active_ctx_len):
             c_res = await compact_session_context(
                 store,
                 req.session_id,
@@ -479,15 +597,28 @@ def create_studio_app(
                     "compacted_summary": c_res["compacted_summary"],
                 }
 
-        prior_msgs = get_uncompacted_messages(sess)[-16:]
+        uncompacted = get_uncompacted_messages(sess)
+        prior_msgs = uncompacted[-64:]
+
+        prompt_suffix = build_turn_prompt_suffix(
+            sess,
+            mode=mode,
+            ws_dir=ws_dir,
+            attachment_blocks=attachment_blocks,
+        )
+        if req.image_ids and not vision_enabled:
+            warn_img = "[SİSTEM NOTU: Kullanıcı görsel ekledi ancak şu an yüklü modelde Vision (mmproj) aktif değil.]"
+            prompt_suffix = f"{prompt_suffix}\n\n{warn_img}".strip()
 
         store.add_message(
             req.session_id,
             role="user",
             content=req.message,
+            prompt_suffix=prompt_suffix,
             attachments=attached_meta,
         )
 
+        user_memory_text = store.get_memory()
         llm_messages = build_chat_llm_messages(
             sess,
             mode=mode,
@@ -495,6 +626,9 @@ def create_studio_app(
             prior_msgs=prior_msgs,
             ws_dir=ws_dir,
             attachment_blocks=attachment_blocks,
+            user_memory=user_memory_text,
+            prompt_suffix=prompt_suffix,
+            image_data_urls=image_data_urls or None,
         )
 
         exec_pc_mode = "foreground" if req.pc_mode == "foreground" else "background"
@@ -509,7 +643,7 @@ def create_studio_app(
                             pargs = {}
                         app_hint = str(pargs.get("app_name") or pargs.get("app") or "").strip()
                         if app_hint:
-                            recovered = find_matching_window(app_hint, app_hint)
+                            recovered = await asyncio.to_thread(find_matching_window, app_hint, app_hint)
                             if recovered:
                                 sess_pc_state["target_window"] = {
                                     **recovered,
@@ -527,18 +661,36 @@ def create_studio_app(
             workspace_dir=ws_dir,
             emit_event=lambda _ev, _data: None,
             pc_mode=exec_pc_mode,
+            vision_enabled=vision_enabled,
             pc_state=sess_pc_state,
         )
         has_docs = bool(attached_meta) or bool(sess.get("documents"))
+        has_history = bool(sess.get("compacted_until_msg_id"))
         tool_schemas = build_tool_schemas(
             enable_web=req.enable_web,
             web_mode=req.web_mode,
             pc_mode=req.pc_mode,
             has_docs=has_docs,
             has_workspace=bool(ws_dir),
+            has_canvas=bool(sess.get("canvas_md")),
+            has_history=has_history,
             mode=mode,
             prompt=req.message,
             prefix_stable=True,
+            vision_enabled=vision_enabled,
+        )
+
+        slot_model_fp = (
+            compute_model_fingerprint(active_model_path, active_ctx_len, vision_enabled)
+            if active_model_path
+            else ""
+        )
+        slot_base_key = compute_base_prefix_key(
+            mode,
+            vision_enabled,
+            req.web_mode if req.enable_web else "off",
+            req.pc_mode,
+            user_memory_text,
         )
 
         return StreamingResponse(
@@ -557,12 +709,19 @@ def create_studio_app(
                 auto_compacted_info=auto_compacted_info,
                 needs_ai_title=needs_ai_title,
                 user_prompt_for_title=req.message,
+                vision_enabled=vision_enabled,
+                model_name=active_model_name,
+                slot_cache=slot_cache,
+                slot_model_fp=slot_model_fp,
+                slot_base_key=slot_base_key,
+                has_prior_msgs=bool(prior_msgs),
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     app.mount("/screenshots", StaticFiles(directory=str(store.screenshots_dir)), name="screenshots")
+    app.mount("/images", StaticFiles(directory=str(store.images_dir)), name="images")
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

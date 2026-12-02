@@ -32,6 +32,10 @@ def main() -> None:
         raise SystemExit(f"ARGUS model file not found: {args.llama_server_model}")
 
     cmd, env, load_mode, summary = plan_llama_server_launch(args)
+    if "--slot-save-path" in cmd:
+        idx = cmd.index("--slot-save-path")
+        if idx + 1 < len(cmd) and cmd[idx + 1]:
+            Path(cmd[idx + 1]).mkdir(parents=True, exist_ok=True)
     print(f"ARGUS llama-server [{summary}]", file=sys.stderr)
     if load_mode == "mmap":
         warm_model_page_cache(args.llama_server_model)

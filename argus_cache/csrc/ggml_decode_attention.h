@@ -18,6 +18,7 @@ struct ArgusK1Problem {
     float scale;
     int64_t mask_cell0 = 0;          // Global starting cell offset of k/v view when split across GPU + CPU tiers
     int32_t layer_il = 0;            // Layer index parsed from KV tensor name
+    const float * sinks = nullptr;   // Optional per-head attention sink logits [n_head] F32; nullptr: none
 
     int64_t group() const { return n_head / n_head_kv; }
     int64_t rows() const { return n_tokens * group(); } // rows served by one KV head
@@ -64,13 +65,16 @@ bool argus_ggml_is_k1(const ggml_tensor * tensor); // a K1 node: must run on the
 int64_t argus_k1_max_tokens(); // ARGUS_K1_MAX_TOKENS, default 16: larger batches are prefill
 
 // Graph op: q [dk, n_head, n_tokens], k/v [d, n_head_kv, n_kv] in host memory, mask [n_kv, >= n_tokens].
+// Optional `sinks` [n_head] F32 adds per-head attention sink logits to the softmax denominator.
 // Returns nullptr when K1 does not apply (disabled, too many tokens, unsupported features or layout).
 ggml_tensor * argus_ggml_decode_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
-                                          ggml_tensor * mask, bool unsupported_features, float scale);
+                                          ggml_tensor * mask, bool unsupported_features, float scale,
+                                          ggml_tensor * sinks = nullptr);
 
 // S1, CPU side: K1 over the host cells of a split call (k/v are views of those cells; cell c
 // reads mask column mask_cell0 + c), merged after `prior` — the partials of the cells before
 // them, one per row in K1's layout [dv + 2, n_head * n_tokens, chunks], or nullptr for none.
 // Returns nullptr if unsupported.
 ggml_tensor * argus_ggml_decode_attention_after(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
-                                                ggml_tensor * mask, int64_t mask_cell0, ggml_tensor * prior, float scale);
+                                                ggml_tensor * mask, int64_t mask_cell0, ggml_tensor * prior, float scale,
+                                                ggml_tensor * sinks = nullptr);

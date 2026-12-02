@@ -226,11 +226,59 @@ class _MarkdownHTMLParser(HTMLParser):
 
 
 def html_to_markdown(html: str, *, base_url: str = "") -> str:
+    # Prefer semantic main/article container when substantial to drop nav/sidebar boilerplate.
+    m_main = re.search(r"<(article|main)\b[^>]*>(.*?)</\1>", html or "", re.IGNORECASE | re.DOTALL)
+    target_html = html
+    if m_main and len(m_main.group(2)) >= 400:
+        target_html = m_main.group(2)
     parser = _MarkdownHTMLParser(base_url=base_url)
-    parser.feed(html)
+    parser.feed(target_html)
     raw = "".join(parser._parts)
     raw = re.sub(r"\[\s*\]\([^)]*\)", "", raw)
     return _clean_text(raw)
+
+
+def _ocr_scanned_pdf(path: Path, *, max_pages: int = 8) -> List[Tuple[int, str]]:
+    """Fallback OCR for scanned PDFs without a text layer using pdftoppm + tesseract."""
+    pdftoppm = shutil.which("pdftoppm")
+    tesseract = shutil.which("tesseract")
+    if not pdftoppm or not tesseract:
+        return []
+    out_pages: List[Tuple[int, str]] = []
+    with tempfile.TemporaryDirectory(prefix="argus_pdf_ocr_") as tmp:
+        prefix = str(Path(tmp) / "page")
+        try:
+            proc = subprocess.run(
+                [pdftoppm, "-png", "-r", "180", "-f", "1", "-l", str(max_pages), str(path), prefix],
+                capture_output=True,
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                return []
+        except (OSError, subprocess.SubprocessError):
+            return []
+        imgs = sorted(Path(tmp).glob("page-*.png"))
+        for idx, img_path in enumerate(imgs, start=1):
+            try:
+                r = subprocess.run(
+                    [tesseract, str(img_path), "stdout", "-l", "tur+eng", "--psm", "6"],
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                )
+                if r.returncode != 0:
+                    r = subprocess.run(
+                        [tesseract, str(img_path), "stdout", "--psm", "6"],
+                        capture_output=True,
+                        text=True,
+                        timeout=25,
+                    )
+                txt = _clean_text(r.stdout or "")
+                if txt:
+                    out_pages.append((idx, txt))
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return out_pages
 
 
 def _convert_pdf(path: Path, title: str) -> ConvertedDocument:
@@ -261,7 +309,17 @@ def _convert_pdf(path: Path, title: str) -> ConvertedDocument:
         md_blocks.append(sec_md)
 
     if not sections:
-        msg = "_Bu PDF metin katmanı içermiyor (taranmış görüntü olabilir)._"
+        ocr_pages = _ocr_scanned_pdf(path)
+        for p_idx, ocr_txt in ocr_pages:
+            first_line = next((ln.strip() for ln in ocr_txt.splitlines() if ln.strip()), "")
+            short_hint = first_line[:64] + ("…" if len(first_line) > 64 else "")
+            sec_title = f"Sayfa {p_idx} (OCR)" + (f" — {short_hint}" if short_hint else "")
+            sec_md = f"## {sec_title}\n\n{ocr_txt}"
+            sections.append(DocSection(index=len(sections) + 1, title=sec_title, content=sec_md))
+            md_blocks.append(sec_md)
+
+    if not sections:
+        msg = "_Bu PDF metin katmanı içermiyor ve OCR ile metin çıkarılamadı (taranmış/boş belge olabilir)._"
         sections.append(DocSection(index=1, title="Sayfa 1", content=msg))
         md_blocks.append(msg)
 
@@ -402,6 +460,16 @@ def _convert_pptx(path: Path, title: str) -> ConvertedDocument:
     return ConvertedDocument(title=title, fmt="pptx", markdown=full_md, sections=sections, page_count=max(1, len(sections)))
 
 
+def _xlsx_col_index(cell_ref: str) -> Optional[int]:
+    m = re.match(r"^([A-Za-z]+)", cell_ref or "")
+    if not m:
+        return None
+    col = 0
+    for ch in m.group(1).upper():
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    return col - 1
+
+
 def _convert_xlsx(path: Path, title: str, max_rows: int = 200) -> ConvertedDocument:
     sections: List[DocSection] = []
     md_blocks = [f"# {title}"]
@@ -412,7 +480,10 @@ def _convert_xlsx(path: Path, title: str, max_rows: int = 200) -> ConvertedDocum
             for si in s_root:
                 if _local_tag(si) == "si":
                     shared.append("".join(t.text or "" for t in si.iter() if _local_tag(t) == "t"))
-        sheets = sorted([n for n in zf.namelist() if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)])
+        sheets = sorted(
+            [n for n in zf.namelist() if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)],
+            key=lambda s: int(re.search(r"(\d+)", s).group(1)),
+        )
         for idx, sh in enumerate(sheets, start=1):
             root = ET.fromstring(zf.read(sh))
             rows: List[List[str]] = []
@@ -427,6 +498,9 @@ def _convert_xlsx(path: Path, title: str, max_rows: int = 200) -> ConvertedDocum
                 for c_el in r_el:
                     if _local_tag(c_el) != "c":
                         continue
+                    col_idx = _xlsx_col_index(c_el.attrib.get("r", ""))
+                    if col_idx is not None and col_idx > len(vals):
+                        vals.extend([""] * (col_idx - len(vals)))
                     ctype = c_el.attrib.get("t", "")
                     v_el = next((ch for ch in c_el if _local_tag(ch) in ("v", "is")), None)
                     raw = "".join(v_el.itertext()).strip() if v_el is not None else ""
@@ -565,16 +639,47 @@ def convert_file_to_markdown(path: Path, *, display_name: Optional[str] = None) 
     return ConvertedDocument(title=name, fmt=ext.lstrip(".") or "txt", markdown=md, sections=secs, page_count=len(secs))
 
 
+_TR_FOLD = str.maketrans("çğıöşü", "cgiosu")
+
+
+def _fold_tr(text: str) -> str:
+    return (text or "").replace("İ", "i").replace("I", "ı").lower().translate(_TR_FOLD)
+
+
 def query_sections(sections: List[Dict[str, object]], query: str = "", start: int = 1, end: int = 3) -> str:
-    """Retrieve either keyword-matched sections or an explicit 1-based range."""
+    """Retrieve either BM25/diacritic-folded matched sections or an explicit 1-based range."""
+    import math
+
     if not sections:
         return "Belge bölümü bulunamadı."
     if query.strip():
-        terms = [w.lower() for w in re.findall(r"\w{2,}", query) if len(w) >= 2]
-        scored = []
+        q_folded = _fold_tr(query)
+        terms = [w for w in re.findall(r"[a-z0-9_]{2,}", q_folded) if len(w) >= 2]
+        n_docs = len(sections)
+        doc_tokens: List[Tuple[List[str], List[str]]] = []
+        df: Dict[str, int] = {}
         for s in sections:
-            hay = f"{s.get('title', '')}\n{s.get('content', '')}".lower()
-            score = sum(hay.count(t) * (3 if t in str(s.get("title", "")).lower() else 1) for t in terms)
+            t_toks = re.findall(r"[a-z0-9_]{2,}", _fold_tr(str(s.get("title", ""))))
+            c_toks = re.findall(r"[a-z0-9_]{2,}", _fold_tr(str(s.get("content", ""))))
+            doc_tokens.append((t_toks, c_toks))
+            uniq = set(t_toks) | set(c_toks)
+            for term in terms:
+                if any(tok == term or tok.startswith(term) for tok in uniq):
+                    df[term] = df.get(term, 0) + 1
+        avg_dl = max(1.0, sum(len(c) for _, c in doc_tokens) / max(1, n_docs))
+        k1, b = 1.5, 0.75
+        scored = []
+        for s, (t_toks, c_toks) in zip(sections, doc_tokens):
+            dl = max(1, len(c_toks))
+            score = 0.0
+            for term in terms:
+                tf_title = sum(1 for tok in t_toks if tok == term or tok.startswith(term))
+                tf_body = sum(1 for tok in c_toks if tok == term or tok.startswith(term))
+                tf = tf_body + 3.0 * tf_title
+                if tf <= 0:
+                    continue
+                idf = math.log(1.0 + (n_docs - df.get(term, 0) + 0.5) / (df.get(term, 0) + 0.5))
+                score += idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / avg_dl))))
             if score > 0:
                 scored.append((score, s))
         scored.sort(key=lambda x: x[0], reverse=True)

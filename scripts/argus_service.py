@@ -26,16 +26,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from argus_cache.adapters.llama_server import (  # noqa: E402
     ARGUS_LLAMA_SERVER,
+    ARGUS_NEXT_LLAMA_SERVER,
     DEFAULT_LLAMA_SERVER_CTX,
     DEFAULT_SERVER_LLAMA_KV_TYPE,
     LLAMA_KV_CACHE_TYPES,
+    NEXT_GEN_ARCHITECTURES,
+    binary_has_libargus,
+    estimate_kv_offload_needed,
+    inspect_gguf_layout,
     llama_server_command,
-    plan_moe_offload,
+    plan_moe_placement,
     resolve_llama_server_binary,
     sanitize_spec_type,
 )
 
 RUNTIME_DIR = Path.home() / ".argus_runtime"
+SLOTS_DIR = RUNTIME_DIR / "slots"
 PID_FILE = RUNTIME_DIR / "gateway.pid"
 BACKEND_PID_FILE = RUNTIME_DIR / "backend.pid"
 LOG_FILE = RUNTIME_DIR / "gateway.log"
@@ -49,6 +55,7 @@ _DGPU_RUNTIME_STATUS = Path("/sys/bus/pci/devices/0000:01:00.0/power/runtime_sta
 
 def ensure_runtime_dir() -> None:
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    SLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def get_stored_pid(pid_file: Path = PID_FILE) -> Optional[int]:
@@ -157,6 +164,7 @@ def get_detailed_status(port: int = DEFAULT_GATEWAY_PORT, upstream_url: str = DE
 
     model_name = "unknown"
     context_length = None
+    argus_telemetry: Optional[Dict[str, Any]] = None
 
     if "llama-server" in backend_msg:
         try:
@@ -169,15 +177,43 @@ def get_detailed_status(port: int = DEFAULT_GATEWAY_PORT, upstream_url: str = DE
                     ftype = pdata.get("model_ftype", "")
                     model_name = f"{mname} ({ftype})" if ftype else mname
                     context_length = pdata.get("default_generation_settings", {}).get("n_ctx")
+                    if isinstance(pdata.get("argus"), dict):
+                        argus_telemetry = pdata["argus"]
         except (httpx.HTTPError, ValueError, OSError):
             pass
 
-    effective_kv_type = None
+    cfg_data: Dict[str, Any] = {}
     try:
-        effective_kv_type = json.loads(CONFIG_FILE.read_text()).get("kv_cache_type")
-    except (OSError, ValueError, AttributeError):
+        raw_cfg = json.loads(CONFIG_FILE.read_text())
+        if isinstance(raw_cfg, dict):
+            cfg_data = raw_cfg
+    except (OSError, ValueError):
         pass
-    effective_kv_type = effective_kv_type or DEFAULT_SERVER_LLAMA_KV_TYPE
+    effective_kv_type = cfg_data.get("kv_cache_type") or DEFAULT_SERVER_LLAMA_KV_TYPE
+
+    # Determine the actual binary powering the backend (live /proc/<pid>/exe if running, else planned).
+    active_bin = ""
+    backend_pid = get_stored_pid(BACKEND_PID_FILE)
+    if backend_ok and backend_pid:
+        try:
+            active_bin = os.readlink(f"/proc/{backend_pid}/exe")
+        except OSError:
+            active_bin = ""
+    if not active_bin:
+        cfg_model = str(cfg_data.get("llama_server_model") or "")
+        cfg_arch = str(inspect_gguf_layout(cfg_model).get("architecture") or "") if cfg_model and os.path.isfile(cfg_model) else ""
+        if cfg_arch in NEXT_GEN_ARCHITECTURES and os.path.isfile(ARGUS_NEXT_LLAMA_SERVER):
+            active_bin = ARGUS_NEXT_LLAMA_SERVER
+        else:
+            active_bin = resolve_llama_server_binary(cfg_data.get("llama_server_bin"))
+
+    libargus_active = binary_has_libargus(active_bin)
+    if os.path.abspath(active_bin) == os.path.abspath(ARGUS_NEXT_LLAMA_SERVER):
+        engine_name = "ARGUS-next CUDA + libargus" if libargus_active else "llama.cpp-next CUDA (stock)"
+    elif os.path.abspath(active_bin) == os.path.abspath(ARGUS_LLAMA_SERVER):
+        engine_name = "ARGUS CUDA + libargus"
+    else:
+        engine_name = Path(active_bin).name if active_bin else "unknown"
 
     return {
         "state": state,
@@ -187,11 +223,14 @@ def get_detailed_status(port: int = DEFAULT_GATEWAY_PORT, upstream_url: str = DE
         "gateway_ok": gateway_ok,
         "backend_ok": backend_ok,
         "backend_type": backend_msg,
+        "engine": engine_name,
+        "libargus_active": libargus_active or bool((argus_telemetry or {}).get("enabled")),
+        "argus_telemetry": argus_telemetry,
         "gateway_url": f"http://127.0.0.1:{port}",
         "upstream_url": active_upstream,
         "model_name": model_name,
         "kv_cache_type": effective_kv_type,
-        "kv_managed_by": "ARGUS+backend" if Path(ARGUS_LLAMA_SERVER).is_file() else "backend",
+        "kv_managed_by": "ARGUS (libargus)" if libargus_active else "llama.cpp stock",
         "context_length": context_length,
         "vram": vram,
         "error_message": error_msg,
@@ -203,6 +242,7 @@ _CONFIG_DEFAULTS = {
     "llama_server_port": 8080,
     "num_ctx": DEFAULT_LLAMA_SERVER_CTX,
     "kv_cache_type": DEFAULT_SERVER_LLAMA_KV_TYPE,
+    "kv_offload": "auto",
     "spec_type": "ngram-mod",
     "spec_draft_n_max": 4,
     "draft_model": None,
@@ -210,6 +250,7 @@ _CONFIG_DEFAULTS = {
     "load_mode": None,
     "spec_draft_p_min": None,
     "n_cpu_moe": None,
+    "tensor_overrides": None,
     "threads": None,
     "threads_batch": None,
     "cache_ram": None,
@@ -217,6 +258,10 @@ _CONFIG_DEFAULTS = {
     "mmproj": None,
     "p3_min_tokens": None,
     "mmap_policy": None,
+    "slot_cache_enabled": True,
+    "slot_save_path": None,
+    "sleep_idle_seconds": 0,
+    "metrics": True,
     # llama-server's bundled page duplicates Studio on :8090; off saves its RAM.
     "webui": False,
     "nice_level": 5,
@@ -267,8 +312,23 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     Shared by ``argus_ctl.sh start`` and the systemd launcher so the two cannot
     drift apart (they had: the RAM reserve only reached one of them).
     """
-    binary = resolve_llama_server_binary(getattr(args, "llama_server_bin", None))
+    explicit_bin = getattr(args, "llama_server_bin", None)
+    binary = resolve_llama_server_binary(explicit_bin)
+    layout = inspect_gguf_layout(args.llama_server_model) if args.llama_server_model else {}
+    arch = str(layout.get("architecture") or "")
+    is_next_gen_arch = arch in NEXT_GEN_ARCHITECTURES
+    if (
+        not explicit_bin
+        and args.llama_server_model
+        and os.path.isfile(ARGUS_NEXT_LLAMA_SERVER)
+        and os.access(ARGUS_NEXT_LLAMA_SERVER, os.X_OK)
+        and is_next_gen_arch
+    ):
+        binary = ARGUS_NEXT_LLAMA_SERVER
     is_argus_bin = os.path.abspath(binary) == os.path.abspath(ARGUS_LLAMA_SERVER)
+    is_next_bin = os.path.abspath(binary) == os.path.abspath(ARGUS_NEXT_LLAMA_SERVER)
+    is_local_cuda_bin = is_argus_bin or is_next_bin
+    has_libargus = is_argus_bin or (is_next_bin and binary_has_libargus(binary))
 
     raw_spec = getattr(args, "spec_type", None)
     spec_type = sanitize_spec_type(raw_spec, args.llama_server_model)
@@ -277,26 +337,82 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
     flash_attn = getattr(args, "flash_attn", "on")
     load_mode = getattr(args, "load_mode", None)
     if load_mode is None or load_mode == "auto":
-        load_mode = "mmap" if is_argus_bin else None
+        load_mode = "mmap" if is_local_cuda_bin else None
     spec_draft_p_min = getattr(args, "spec_draft_p_min", None)
-    webui = bool(getattr(args, "webui", False)) and is_argus_bin
+    webui = bool(getattr(args, "webui", False)) and is_local_cuda_bin
 
     phys_t, batch_t = _default_cpu_threads()
     threads = getattr(args, "threads", None) or phys_t
     threads_batch = getattr(args, "threads_batch", None) or batch_t
 
+    mmproj = getattr(args, "mmproj", None)
+    mmproj_vram_mib = 0.0
+    if mmproj and os.path.isfile(mmproj):
+        try:
+            mmproj_vram_mib = (os.path.getsize(mmproj) / 1048576.0) + 96.0
+        except OSError:
+            mmproj_vram_mib = 0.0
+
+    # inkling2 / inkling2_loop: (1) PR #32807 copies all 128 experts of shared loop-core
+    # layers onto CUDA during graph_reserve when op-offload is on (~7.5 GiB OOM on 4 GB GPUs),
+    # so disable op-offload; (2) explicit FP32 kq_b relative-bias tensor + permute copy takes
+    # 2 * n_head * n_ctx * ubatch * 4 bytes (6.1 GiB at 64K/-ub 512), so cap -ub safely;
+    # (3) 48-virtual-layer CUDA Graph instantiation needs ~350 MiB extra headroom beyond reserve.
+    ubatch_size: Optional[int] = None
+    no_op_offload = False
+    kq_b_vram_mib = 0.0
+    if is_next_gen_arch:
+        no_op_offload = True
+        if args.num_ctx <= 32768 and not mmproj:
+            ubatch_size = 128
+        elif args.num_ctx <= 65536:
+            ubatch_size = 64
+        else:
+            ubatch_size = 32
+        kq_b_vram_mib = (2.0 * 24.0 * float(args.num_ctx) * float(ubatch_size) * 4.0) / (1024.0 * 1024.0) + 350.0
+
     n_cpu_moe = getattr(args, "n_cpu_moe", None)
+    tensor_overrides: List[str] = list(getattr(args, "tensor_overrides", None) or [])
     vram = get_vram_metrics()
-    if n_cpu_moe is None and vram["available"] and args.llama_server_model:
-        n_cpu_moe = plan_moe_offload(
+    extra_vram = mmproj_vram_mib + kq_b_vram_mib
+    if n_cpu_moe is None and not tensor_overrides and vram["available"] and args.llama_server_model:
+        n_cpu_moe, tensor_overrides = plan_moe_placement(
             args.llama_server_model,
             free_vram_mib=vram["free_mib"],
             num_ctx=args.num_ctx,
             kv_cache_type=args.kv_cache_type,
+            prefer_p3_prefill=has_libargus and not is_next_gen_arch,
+            extra_vram_mib=extra_vram,
+        )
+
+    raw_kv_offload = getattr(args, "kv_offload", "auto")
+    if raw_kv_offload in (False, "false", "off", "host", 0):
+        kv_offload = False
+    elif raw_kv_offload in (True, "true", "on", "gpu", 1):
+        kv_offload = True
+    else:
+        kv_offload = not (
+            has_libargus
+            and vram["available"]
+            and bool(args.llama_server_model)
+            and estimate_kv_offload_needed(
+                args.llama_server_model,
+                free_vram_mib=vram["free_mib"],
+                num_ctx=args.num_ctx,
+                kv_cache_type=args.kv_cache_type,
+                prefer_p3_prefill=has_libargus and not is_next_gen_arch,
+                extra_vram_mib=extra_vram,
+            )
         )
 
     raw_cache_ram = getattr(args, "cache_ram", None)
-    effective_cache_ram = raw_cache_ram if raw_cache_ram is not None else (1536 if is_argus_bin else None)
+    effective_cache_ram = raw_cache_ram if raw_cache_ram is not None else (1536 if is_local_cuda_bin else None)
+    slot_cache_enabled = getattr(args, "slot_cache_enabled", True)
+    raw_slot_path = getattr(args, "slot_save_path", None)
+    slot_save_path = (str(raw_slot_path) if raw_slot_path else str(SLOTS_DIR)) if (slot_cache_enabled and is_local_cuda_bin) else None
+    sleep_idle_raw = getattr(args, "sleep_idle_seconds", 0) or 0
+    sleep_idle_seconds = int(sleep_idle_raw) if (is_local_cuda_bin and int(sleep_idle_raw) > 0) else None
+    enable_metrics = bool(getattr(args, "metrics", True)) and is_local_cuda_bin
 
     cmd = llama_server_command(
         model_path=args.llama_server_model,
@@ -315,18 +431,26 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         threads_batch=threads_batch,
         webui=webui,
         cache_ram=effective_cache_ram,
-        mmproj=getattr(args, "mmproj", None),
+        mmproj=mmproj,
+        tensor_overrides=tensor_overrides or None,
+        ubatch_size=ubatch_size,
+        no_op_offload=no_op_offload,
+        kv_offload=kv_offload,
+        slot_save_path=slot_save_path,
+        sleep_idle_seconds=sleep_idle_seconds,
+        metrics=enable_metrics,
     )
 
     env = dict(os.environ)
-    if is_argus_bin:
+    if is_local_cuda_bin:
         bin_dir = str(Path(binary).parent)
         env["LD_LIBRARY_PATH"] = f"{bin_dir}:/opt/cuda/lib64:" + env.get("LD_LIBRARY_PATH", "")
+        # one prefill pass per request instead of one per checkpoint split (measured -31..-44 %)
+        env.setdefault("ARGUS_P3_COALESCE", "1")
+    if has_libargus:
         env.setdefault("ARGUS_AUTO", "1")
         env.setdefault("ARGUS_KV_VRAM_MARGIN", "268435456")
         env.setdefault("ARGUS_P3_LOG", "1")
-        # one P3 pass per request instead of one per checkpoint split (measured -31..-44 %)
-        env.setdefault("ARGUS_P3_COALESCE", "1")
         p3_min = getattr(args, "p3_min_tokens", None)
         if p3_min is not None and str(p3_min).strip():
             env["ARGUS_P3_MIN_TOKENS"] = str(p3_min).strip()
@@ -337,11 +461,21 @@ def plan_llama_server_launch(args) -> Tuple[List[str], Dict[str, str], Optional[
         if ram_res is not None and str(ram_res).strip():
             env["ARGUS_RAM_RESERVE_MIB"] = str(ram_res).strip()
 
-    moe_desc = f"ncmoe={n_cpu_moe}" if n_cpu_moe is not None else "cpu-moe"
+    if tensor_overrides:
+        moe_desc = "loop-core-gpu"
+    else:
+        moe_desc = f"ncmoe={n_cpu_moe}" if n_cpu_moe is not None else "cpu-moe"
     spec_desc = f", spec={spec_type}" if spec_type else ""
     lm_desc = f", load={load_mode}" if load_mode else ""
+    kv_tier_desc = " [tiered/-nkvo]" if not kv_offload else ""
+    if is_next_bin:
+        engine_label = "ARGUS-next CUDA+libargus" if has_libargus else "ARGUS-next CUDA"
+    elif is_argus_bin:
+        engine_label = "ARGUS CUDA"
+    else:
+        engine_label = "stock"
     summary = (
-        f"{'ARGUS CUDA' if is_argus_bin else 'stock'}, ctx {args.num_ctx:,}, KV {args.kv_cache_type}, "
+        f"{engine_label}, ctx {args.num_ctx:,}, KV {args.kv_cache_type}{kv_tier_desc}, "
         f"{moe_desc}, t={threads}/{threads_batch}{spec_desc}{lm_desc}"
     )
     return cmd, env, load_mode, summary
@@ -366,9 +500,17 @@ def warm_model_page_cache(model_path: str) -> None:
         print(f"ARGUS warm-up skipped: {exc}", file=sys.stderr)
 
 
+def _ensure_slot_dir_from_cmd(cmd: List[str]) -> None:
+    if "--slot-save-path" in cmd:
+        idx = cmd.index("--slot-save-path")
+        if idx + 1 < len(cmd) and cmd[idx + 1]:
+            Path(cmd[idx + 1]).mkdir(parents=True, exist_ok=True)
+
+
 def _start_llama_server(args) -> None:
     """Launch ARGUS llama-server with anti-freeze VRAM/CPU scheduling."""
     cmd, env, load_mode, summary = plan_llama_server_launch(args)
+    _ensure_slot_dir_from_cmd(cmd)
     print(f"🔄 Starting llama-server [{summary}]...")
     if load_mode == "mmap":
         warm_model_page_cache(args.llama_server_model)
@@ -382,15 +524,15 @@ def _start_llama_server(args) -> None:
             except OSError:
                 pass
 
-    log = open(RUNTIME_DIR / "llama-server.log", "a")
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        env=env,
-        preexec_fn=_preexec if os.name == "posix" else None,
-    )
+    with open(RUNTIME_DIR / "llama-server.log", "a") as log:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=env,
+            preexec_fn=_preexec if os.name == "posix" else None,
+        )
     BACKEND_PID_FILE.write_text(str(proc.pid))
 
     timeout_s = int(getattr(args, "llama_server_timeout", 300) or 300)
@@ -468,7 +610,6 @@ def cmd_start(args) -> None:
 
 
     print(f"🚀 Starting ARGUS Studio WebUI on port {args.port}...")
-    log_fp = open(LOG_FILE, "w")
     cmd = [
         sys.executable,
         "-m",
@@ -478,7 +619,8 @@ def cmd_start(args) -> None:
         "--upstream",
         args.upstream,
     ]
-    proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT, start_new_session=True)
+    with open(LOG_FILE, "w") as log_fp:
+        proc = subprocess.Popen(cmd, stdout=log_fp, stderr=subprocess.STDOUT, start_new_session=True)
     PID_FILE.write_text(str(proc.pid))
 
     for _ in range(40):
@@ -502,6 +644,7 @@ def cmd_stop(args) -> None:
     print(f"🛑 Stopping ARGUS Gateway (PID: {pid or 'all'})...")
 
     backend_pid = get_stored_pid(BACKEND_PID_FILE)
+    backend_port = int(getattr(args, "llama_server_port", None) or 8080)
     if backend_pid:
         try:
             os.kill(backend_pid, signal.SIGTERM)
@@ -511,10 +654,10 @@ def cmd_stop(args) -> None:
         except OSError:
             pass
         BACKEND_PID_FILE.unlink(missing_ok=True)
-    elif _llama_server_answering(8080):
-        subprocess.run(["fuser", "-k", "-TERM", "8080/tcp"], capture_output=True)
+    elif _llama_server_answering(backend_port):
+        subprocess.run(["fuser", "-k", "-TERM", f"{backend_port}/tcp"], capture_output=True)
         for _ in range(80):
-            if not _llama_server_answering(8080):
+            if not _llama_server_answering(backend_port):
                 break
             time.sleep(0.1)
 
@@ -558,9 +701,24 @@ def cmd_status(args) -> None:
     print(f"  Gateway URL:        {info['gateway_url']} ({'🟢 OK' if info['gateway_ok'] else '🔴 Down'})")
     print(f"  LLM Backend:        {info['upstream_url']} ({'🟢 OK' if info['backend_ok'] else '🟡 ' + info['backend_type']})")
     print(f"  Active Model:       {info['model_name']}")
+    print(f"  Engine:             {info['engine']}")
     print(f"  KV Cache Type:      {info['kv_cache_type']} ({info['kv_managed_by']})")
     ctx = info["context_length"]
     print(f"  Context Length:     {ctx:,}" if ctx else "  Context Length:     (no model loaded)")
+    at = info.get("argus_telemetry") or {}
+    if at.get("enabled"):
+        segs = []
+        if at.get("ram_total_layers"):
+            loop_tag = " [loop-core]" if at.get("ram_loop_prioritized") else ""
+            segs.append(f"RAM {at.get('ram_pinned_layers', 0)}/{at['ram_total_layers']}L{loop_tag}")
+        if at.get("kv_total_cells"):
+            segs.append(f"KV mirror {at.get('kv_mirror_cells', 0)}/{at['kv_total_cells']} ({at.get('kv_mirror_mib', 0):.0f} MiB)")
+        if at.get("p3_ready"):
+            segs.append(f"P3 calls={at.get('p3_calls', 0)}")
+        if at.get("ram_reclaimed_mib"):
+            segs.append(f"reclaimed {at['ram_reclaimed_mib']:.0f} MiB")
+        if segs:
+            print(f"  libargus Runtime:   {' | '.join(segs)}")
 
     v = info["vram"]
     if v["available"]:
@@ -616,6 +774,7 @@ def cmd_chat(args) -> int:
         full_reply = []
         t0 = time.perf_counter()
         tok_count = 0
+        printed_timings = False
         with httpx.Client(timeout=httpx.Timeout(connect=15.0, read=None, write=60.0, pool=15.0)) as client:
             with client.stream("POST", endpoint, json=payload) as resp:
                 resp.raise_for_status()
@@ -646,8 +805,9 @@ def cmd_chat(args) -> int:
                         tps = timings["predicted_per_second"]
                         pps = timings.get("prompt_per_second", 0.0)
                         sys.stdout.write(f"\n\033[36m[⚡ {tps:.1f} tok/s decode | {pps:.1f} tok/s prefill]\033[0m")
+                        printed_timings = True
         elapsed = max(1e-3, time.perf_counter() - t0)
-        if tok_count and "timings" not in locals():
+        if tok_count and not printed_timings:
             sys.stdout.write(f"\n\033[36m[⚡ ~{tok_count / elapsed:.1f} tok/s]\033[0m")
         print("\n")
         messages.append({"role": "assistant", "content": "".join(full_reply)})
@@ -684,7 +844,7 @@ def cmd_chat(args) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ARGUS AI service controller")
-    parser.add_argument("--port", type=int, default=DEFAULT_GATEWAY_PORT, help="Gateway port (default: 8008)")
+    parser.add_argument("--port", type=int, default=DEFAULT_GATEWAY_PORT, help=f"Studio port (default: {DEFAULT_GATEWAY_PORT})")
     parser.add_argument("--upstream", type=str, default=DEFAULT_UPSTREAM_URL, help="Upstream OpenAI API endpoint")
     parser.add_argument("--json", action="store_true", help="Output status in JSON format")
 
@@ -704,7 +864,7 @@ def main() -> None:
     start_parser.add_argument("--draft-model", type=str, default=None)
     start_parser.add_argument("--flash-attn", type=str, choices=["on", "off", "auto"], default=None)
     start_parser.add_argument("--load-mode", type=str, choices=["auto", "none", "mmap", "mlock", "mmap+mlock"], default=None)
-    start_parser.add_argument("--cache-ram", type=int, default=None, help="Prompt cache RAM limit in MiB (default: 2048 for ARGUS)")
+    start_parser.add_argument("--cache-ram", type=int, default=None, help="Prompt cache RAM limit in MiB (default: 1536 for ARGUS)")
     start_parser.add_argument("--p3-min-tokens", type=str, default=None, help="ARGUS_P3_MIN_TOKENS ('auto' or integer e.g. 64, 128, 256, 512)")
     start_parser.add_argument("--mmap-policy", type=str, choices=["random", "normal", "sequential"], default=None)
     start_parser.add_argument("--spec-draft-p-min", type=float, default=None)

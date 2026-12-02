@@ -627,6 +627,40 @@ def click_at(x: int, y: int, button: str = "left", double: bool = False) -> Dict
         return {"error": str(e)}
 
 
+def scroll_at(x: int, y: int, direction: str = "up", clicks: int = 6) -> Dict[str, Any]:
+    """Move cursor to (x, y) and send relative wheel ticks via ydotool."""
+    if not os.path.exists(YDOTOOL_BIN):
+        return {"error": "ydotool kurulu degil."}
+    env = {**os.environ, "YDOTOOL_SOCKET": YDOTOOL_SOCKET}
+    try:
+        target = (int(x), int(y))
+        for _ in range(6):
+            cur = get_cursor_pos()
+            if cur is None:
+                return {"error": "Imlec konumu okunamadi (hyprctl cursorpos)."}
+            dx, dy = target[0] - cur[0], target[1] - cur[1]
+            if abs(dx) <= 4 and abs(dy) <= 4:
+                break
+            move = subprocess.run(
+                [YDOTOOL_BIN, "mousemove", "-x", str(dx), "-y", str(dy)],
+                capture_output=True, text=True, timeout=5, env=env,
+            )
+            if move.returncode != 0:
+                return {"error": f"ydotool mousemove basarisiz: {move.stderr.strip() or move.returncode}"}
+            time.sleep(0.06)
+        n = max(1, min(30, int(clicks)))
+        delta = n if direction.lower() == "up" else -n
+        res = subprocess.run(
+            [YDOTOOL_BIN, "mousemove", "-w", "--", "0", str(delta)],
+            capture_output=True, text=True, timeout=5, env=env,
+        )
+        if res.returncode != 0:
+            return {"error": f"ydotool scroll basarisiz: {res.stderr.strip() or res.returncode}"}
+        return {"scrolled": True, "x": int(x), "y": int(y), "direction": direction, "clicks": n}
+    except Exception as e:
+        return {"error": str(e)}
+
+
 def inspect_accessibility_tree(app_name: Optional[str] = None, max_depth: int = 3) -> Dict[str, Any]:
     """
     Inspects the native AT-SPI accessibility tree of active desktop applications.

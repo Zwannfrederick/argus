@@ -12,10 +12,18 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 import httpx
 
 from argus_cache.webui.compaction import estimate_active_tokens
+from argus_cache.webui.hermes_pc import PC_TOOL_NAMES
 from argus_cache.webui.permissions import PermissionBroker
 from argus_cache.webui.research_tools import audit_citations
+from argus_cache.webui.slot_cache import SlotCacheManager
 from argus_cache.webui.store import StudioStore
+from argus_cache.webui.studio_models import encode_image_data_url
 from argus_cache.webui.tools import ToolRunner
+
+#: Keep up to 3 tool screenshots intact inside one turn so earlier messages are never mutated
+#: in-place (mutating an older tool message broke llama-server's LCP KV prefix cache and forced
+#: 27-38 s re-prefills on every Hermes round). Older turns replay text-only via build_chat_llm_messages.
+MAX_LIVE_TURN_IMAGES = 3
 
 _JSON_TOOL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _QWEN_XML_TOOL_RE = re.compile(
@@ -67,6 +75,7 @@ async def _generate_ai_session_title(
     final_answer: str,
     tool_schemas: List[Dict[str, Any]],
     fallback_prompt: str,
+    is_inkling: bool = False,
 ) -> str:
     """Generate a concise 2-5 word session title reusing the active KV-cache prefix."""
     title_msgs = list(llm_messages)
@@ -79,14 +88,16 @@ async def _generate_ai_session_title(
             "(kullanıcının dilinde; tırnak, nokta veya açıklama eklemeden yalnızca başlığı yaz)."
         ),
     })
+    max_t = 32 if is_inkling else 24
     payload: Dict[str, Any] = {
         "messages": title_msgs,
         "stream": True,
         "temperature": 0.2,
-        "max_tokens": 24,
-        "n_predict": 24,
-        "reasoning_budget_tokens": 0,
-        "chat_template_kwargs": {"enable_thinking": False},
+        "max_tokens": max_t,
+        "n_predict": max_t,
+        "reasoning_budget_tokens": 16 if (is_inkling and tool_schemas) else 0,
+        "reasoning_effort": "none",
+        "chat_template_kwargs": {"enable_thinking": False, **({"reasoning_effort": "none"} if is_inkling else {})},
     }
     if tool_schemas:
         payload["tools"] = tool_schemas
@@ -227,8 +238,15 @@ async def run_agent_stream(
     auto_compacted_info: Optional[Dict[str, Any]],
     needs_ai_title: bool = False,
     user_prompt_for_title: str = "",
+    vision_enabled: bool = False,
+    model_name: str = "",
+    slot_cache: Optional[SlotCacheManager] = None,
+    slot_model_fp: str = "",
+    slot_base_key: str = "",
+    has_prior_msgs: bool = False,
 ) -> AsyncIterator[str]:
     await stream_mgr.stop_all()
+    is_inkling = "inkling" in (model_name or "").lower()
 
     event_queue: asyncio.Queue[Optional[tuple[str, Dict[str, Any]]]] = asyncio.Queue()
     timeline: List[Dict[str, Any]] = []
@@ -246,6 +264,7 @@ async def run_agent_stream(
     runner.emit_event = emit
 
     async def _worker() -> None:
+        runner.pc_state["consec_scrolls"] = 0
         emit("session_meta", {"session_id": session_id, "title": clean_title})
         if auto_compacted_info:
             emit("compaction_notice", auto_compacted_info)
@@ -264,6 +283,17 @@ async def run_agent_stream(
         try:
             stream_timeout = httpx.Timeout(connect=15.0, read=None, write=60.0, pool=15.0)
             async with httpx.AsyncClient(timeout=stream_timeout) as client:
+                if slot_cache is not None and slot_model_fp:
+                    slot_info = await slot_cache.prepare_session(
+                        client,
+                        upstream_url,
+                        session_id=session_id,
+                        model_fp=slot_model_fp,
+                        base_key=slot_base_key,
+                        has_prior_msgs=has_prior_msgs,
+                    )
+                    if slot_info.get("status") not in ("disabled", "cold"):
+                        emit("slot_status", slot_info)
                 for _round in range(max_rounds):
                     round_no = _round + 1
                     cur_round_content = []
@@ -282,14 +312,27 @@ async def run_agent_stream(
                         },
                     )
 
+                    # Inkling 2 enters an infinite <|content_thinking|><|end_message|> loop if
+                    # llama.cpp's hard reasoning_budget_tokens=0 fires while tools/vision are present;
+                    # capping at 128 when thinking is off avoids the loop AND blocks 400+ tok rambling.
+                    if enable_thinking:
+                        budget_val = -1
+                    elif is_inkling and (tool_schemas or vision_enabled):
+                        budget_val = 128
+                    else:
+                        budget_val = 0
                     payload: Dict[str, Any] = {
                         "messages": llm_messages,
                         "stream": True,
                         "temperature": temperature,
                         "n_predict": -1,
-                        "reasoning_budget_tokens": -1 if enable_thinking else 0,
+                        "reasoning_budget_tokens": budget_val,
                         "chat_template_kwargs": {"enable_thinking": enable_thinking},
                     }
+                    if not enable_thinking:
+                        payload["reasoning_effort"] = "none"
+                        if is_inkling:
+                            payload["chat_template_kwargs"]["reasoning_effort"] = "none"
                     if tool_schemas:
                         payload["tools"] = tool_schemas
 
@@ -315,6 +358,9 @@ async def run_agent_stream(
                                 last_timings = {
                                     "decode_tps": round(float(timings["predicted_per_second"]), 1),
                                     "prefill_tps": round(float(timings.get("prompt_per_second", 0.0)), 1),
+                                    "cache_n": int(timings.get("cache_n") or 0),
+                                    "prompt_n": int(timings.get("prompt_n") or 0),
+                                    "predicted_n": int(timings.get("predicted_n") or 0),
                                 }
 
                             choices = chunk.get("choices") or []
@@ -363,7 +409,13 @@ async def run_agent_stream(
                         for tm in _THINK_TAG_RE.finditer(joined_content):
                             joined_reasoning += tm.group(1)
                             final_reasoning_parts.append(tm.group(1))
-                        joined_content = _THINK_TAG_RE.sub("", joined_content).strip()
+                        joined_content = _THINK_TAG_RE.sub("", joined_content)
+                        if "<think>" in joined_content:
+                            head, tail = joined_content.split("<think>", 1)
+                            joined_reasoning += tail
+                            final_reasoning_parts.append(tail)
+                            joined_content = head
+                        joined_content = joined_content.strip()
                         cleaned_stream = True
 
                     completed_calls = [tc_accum[k] for k in sorted(tc_accum) if tc_accum[k]["name"]]
@@ -459,19 +511,25 @@ async def run_agent_stream(
                         ],
                     })
 
-                    async def _exec_one(call: Dict[str, str]) -> tuple[Dict[str, str], str, Dict[str, Any]]:
-                        emit("phase", {"phase": "tool", "round": round_no, "tool": call["name"], "label": f"Araç çalışıyor: {call['name']}…"})
+                    async def _exec_one(
+                        call: Dict[str, str],
+                        *,
+                        _round_no: int = round_no,
+                    ) -> tuple[Dict[str, str], str, Dict[str, Any], Optional[str]]:
+                        emit("phase", {"phase": "tool", "round": _round_no, "tool": call["name"], "label": f"Araç çalışıyor: {call['name']}…"})
                         tool_tl_item: Dict[str, Any] = {
                             "type": "tool",
-                            "round": round_no,
+                            "round": _round_no,
                             "id": call["id"],
                             "name": call["name"],
                             "arguments": call["arguments"],
                             "preview": "",
                         }
                         timeline.append(tool_tl_item)
-                        emit("tool_start", {"round": round_no, "id": call["id"], "name": call["name"], "arguments": call["arguments"]})
+                        emit("tool_start", {"round": _round_no, "id": call["id"], "name": call["name"], "arguments": call["arguments"]})
+                        runner.pc_state.pop("fresh_snap_for_vision", None)
                         t_out = await runner.execute(call["name"], call["arguments"])
+                        snap_path = runner.pc_state.pop("fresh_snap_for_vision", None)
                         prev = t_out[:280] + ("…" if len(t_out) > 280 else "")
                         out_digest = t_out[:2800] + ("…" if len(t_out) > 2800 else "")
                         tool_tl_item["preview"] = prev
@@ -483,16 +541,47 @@ async def run_agent_stream(
                             "preview": prev,
                             "output": out_digest,
                         }
-                        return call, t_out, rec
+                        return call, t_out, rec, snap_path
 
-                    tool_results = await asyncio.gather(*(_exec_one(c) for c in completed_calls))
-                    for call, tool_output, evt_rec in tool_results:
+                    # Stateful GUI/PC tools must execute in order (e.g. click -> type -> press); others run concurrently.
+                    has_pc_call = any(c["name"] in PC_TOOL_NAMES for c in completed_calls)
+                    if has_pc_call and len(completed_calls) > 1:
+                        tool_results = [await _exec_one(c) for c in completed_calls]
+                    else:
+                        tool_results = list(await asyncio.gather(*(_exec_one(c) for c in completed_calls)))
+
+                    for call, tool_output, evt_rec, snap_path in tool_results:
                         recorded_tools.append(evt_rec)
+                        msg_content: Any = tool_output
+                        if vision_enabled and snap_path:
+                            # Keep up to MAX_LIVE_TURN_IMAGES intact so earlier tool messages are NOT
+                            # mutated in-place (in-place mutation broke llama-server's LCP KV prefix cache
+                            # and caused 27-38 s re-prefills per Hermes round). Only trim oldest if exceeded.
+                            live_img_msgs = [
+                                m for m in llm_messages
+                                if m.get("role") == "tool" and isinstance(m.get("content"), list)
+                            ]
+                            while len(live_img_msgs) >= MAX_LIVE_TURN_IMAGES:
+                                oldest = live_img_msgs.pop(0)
+                                text_parts = [
+                                    p.get("text", "")
+                                    for p in oldest["content"]
+                                    if isinstance(p, dict) and p.get("type") == "text"
+                                ]
+                                oldest["content"] = "\n".join(text_parts)
+                            data_url = await asyncio.to_thread(
+                                encode_image_data_url, snap_path, max_dim=1024, jpeg_quality=84, coord_grid=True
+                            )
+                            if data_url:
+                                msg_content = [
+                                    {"type": "text", "text": tool_output},
+                                    {"type": "image_url", "image_url": {"url": data_url}},
+                                ]
                         llm_messages.append({
                             "role": "tool",
                             "tool_call_id": call["id"],
                             "name": call["name"],
-                            "content": tool_output,
+                            "content": msg_content,
                         })
 
                 if not last_timings and out_tokens > 0:
@@ -532,6 +621,28 @@ async def run_agent_stream(
                     timings=last_timings,
                 )
 
+                if last_timings:
+                    emit("timings", last_timings)
+                if slot_cache is not None and slot_model_fp:
+                    total_slot_tokens = (
+                        int(last_timings.get("cache_n") or 0)
+                        + int(last_timings.get("prompt_n") or 0)
+                        + int(last_timings.get("predicted_n") or 0)
+                    )
+                    if total_slot_tokens <= 0:
+                        refreshed_for_slot = store.get_session(session_id)
+                        total_slot_tokens = estimate_active_tokens(refreshed_for_slot) if refreshed_for_slot else 0
+                    saved_slot = await slot_cache.save_session(
+                        client,
+                        upstream_url,
+                        session_id=session_id,
+                        model_fp=slot_model_fp,
+                        n_tokens=total_slot_tokens,
+                        base_key=slot_base_key,
+                    )
+                    if saved_slot.get("status") in ("saved", "base_saved"):
+                        emit("slot_status", saved_slot)
+
                 if needs_ai_title:
                     emit("phase", {"phase": "titling", "round": 99, "label": "Sohbet başlığı oluşturuluyor…"})
                     ai_title = await _generate_ai_session_title(
@@ -541,12 +652,10 @@ async def run_agent_stream(
                         final_answer=final_answer,
                         tool_schemas=tool_schemas,
                         fallback_prompt=user_prompt_for_title,
+                        is_inkling=is_inkling,
                     )
                     store.update_session(session_id, title=ai_title, custom_title=True)
                     emit("session_meta", {"session_id": session_id, "title": ai_title})
-
-                if last_timings:
-                    emit("timings", last_timings)
                 refreshed_sess = store.get_session(session_id)
                 emit(
                     "done",

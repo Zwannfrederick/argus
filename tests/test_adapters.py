@@ -12,6 +12,7 @@ from argus_cache.adapters.llama_server import (
     inspect_gguf_layout,
     llama_server_command,
     plan_moe_offload,
+    plan_moe_placement,
     sanitize_spec_type,
 )
 
@@ -203,3 +204,122 @@ def test_vision_projector_is_passed_only_when_configured():
     assert "--mmproj" not in plain
     vision = llama_server_command(model_path="/m.gguf", port=8080, mmproj="/p.gguf")
     assert vision[vision.index("--mmproj") + 1] == "/p.gguf"
+
+
+def _write_gguf_with_kv(path, *, kv_entries, tensors, file_size_mib: int) -> None:
+    import struct
+
+    def s(text: str) -> bytes:
+        b = text.encode("utf-8")
+        return struct.pack("<Q", len(b)) + b
+
+    buf = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(kv_entries)))
+    for key, vtype, val in kv_entries:
+        buf += s(key) + struct.pack("<I", vtype)
+        if vtype == 8:
+            buf += s(val)
+        elif vtype == 4:
+            buf += struct.pack("<I", val)
+        elif vtype == 9:
+            elem_type, items = val
+            buf += struct.pack("<IQ", elem_type, len(items))
+            fmt = {4: "<I", 7: "<?"}[elem_type]
+            for it in items:
+                buf += struct.pack(fmt, it)
+    for name, off in tensors:
+        buf += s(name) + struct.pack("<IQIQ", 1, 1024, 0, off)
+    with open(path, "wb") as f:
+        f.write(buf)
+        f.truncate(file_size_mib * 1048576)
+
+
+def test_inspect_gguf_layout_handles_gemma4_swa_arrays(tmp_path):
+    """Gemma 4 stores per-layer head_count_kv and sliding_window_pattern as GGUF arrays."""
+    gguf = tmp_path / "gemma4-fake.gguf"
+    # 6 layers: 5 SWA (8 KV heads, dim 256) + 1 Full (2 KV heads, dim 512)
+    swa_pattern = [True, True, True, True, True, False]
+    kv_heads = [8, 8, 8, 8, 8, 2]
+    tensors = [("token_embd.weight", 0), ("blk.0.attn_q.weight", 200 * 1048576)]
+    off = 400 * 1048576
+    for il in range(6):
+        tensors.append((f"blk.{il}.ffn_gate_exps.weight", off))
+        off += 400 * 1048576
+    _write_gguf_with_kv(
+        gguf,
+        kv_entries=[
+            ("general.architecture", 8, "gemma4"),
+            ("gemma4.block_count", 4, 6),
+            ("gemma4.attention.head_count_kv", 9, (4, kv_heads)),
+            ("gemma4.attention.sliding_window_pattern", 9, (7, swa_pattern)),
+            ("gemma4.attention.sliding_window", 4, 1024),
+            ("gemma4.attention.key_length", 4, 512),
+            ("gemma4.attention.value_length", 4, 512),
+            ("gemma4.attention.key_length_swa", 4, 256),
+            ("gemma4.attention.value_length_swa", 4, 256),
+        ],
+        tensors=tensors,
+        file_size_mib=off // 1048576 + 10,
+    )
+    layout = inspect_gguf_layout(str(gguf))
+    # Only the 1 full-attention layer grows with num_ctx: 2 * (512 + 512) = 2048 elems/tok.
+    assert layout["kv_elems_per_token"] == 2048
+    # The 5 SWA layers have fixed window 1024: 5 * 1024 * 8 * (256 + 256) = 20,971,520 elems.
+    assert layout["swa_kv_elems_fixed"] == 5 * 1024 * 8 * 512
+    assert layout["loop_count"] == 1
+
+
+def test_looped_moe_inkling2_pins_hot_loop_core_layers_to_gpu(tmp_path):
+    """On looped MoE (Inkling 2 Mini), spare VRAM must pin 3x loop-core layers, not 1x coda layers."""
+    gguf = tmp_path / "inkling2-mini-fake.gguf"
+    # 12 physical layers: prelude 0..2, loop core 3..8 (3x), coda 9..11; 5:1 SWA pattern (2 full physical).
+    swa_pattern = [True, True, True, True, True, False, True, True, True, True, True, False]
+    tensors = [("token_embd.weight", 0), ("blk.0.attn_q.weight", 200 * 1048576)]
+    off = 600 * 1048576
+    for il in range(12):
+        tensors.append((f"blk.{il}.ffn_gate_exps.weight", off))
+        off += 500 * 1048576
+    _write_gguf_with_kv(
+        gguf,
+        kv_entries=[
+            ("general.architecture", 8, "inkling2_loop"),
+            ("inkling2_loop.block_count", 4, 12),
+            ("inkling2_loop.loop.start", 4, 3),
+            ("inkling2_loop.loop.end", 4, 9),
+            ("inkling2_loop.loop.count", 4, 3),
+            ("inkling2_loop.attention.head_count_kv", 4, 8),
+            ("inkling2_loop.attention.key_length", 4, 128),
+            ("inkling2_loop.attention.value_length", 4, 128),
+            ("inkling2_loop.attention.sliding_window", 4, 1024),
+            ("inkling2_loop.attention.sliding_window_pattern", 9, (7, swa_pattern)),
+            ("inkling2_loop.expert_count", 4, 128),
+            ("inkling2_loop.expert_used_count", 4, 8),
+        ],
+        tensors=tensors,
+        file_size_mib=off // 1048576 + 10,
+    )
+    layout = inspect_gguf_layout(str(gguf))
+    assert layout["architecture"] == "inkling2_loop"
+    assert layout["loop_count"] == 3
+    assert layout["loop_start"] == 3 and layout["loop_end"] == 9
+    assert layout["layer_exec_weights"] == [1, 1, 1, 3, 3, 3, 3, 3, 3, 1, 1, 1]
+    # Layer 5 (in loop core, 3x) + layer 11 (coda, 1x) => 4 full-attention passes total!
+    assert layout["kv_elems_per_token"] == 4 * 8 * 256
+    # 20 SWA passes across prelude(3) + core(5*3=15) + coda(2)
+    assert layout["swa_kv_elems_fixed"] == 20 * 1024 * 8 * 256
+
+    # Give enough VRAM for base (~1950 MiB) + 2 MoE layers (~1000 MiB) => should pin loop layers 3 & 4 on GPU!
+    n_cpu, overrides = plan_moe_placement(str(gguf), free_vram_mib=3200.0, num_ctx=32768)
+    assert n_cpu == 0
+    assert len(overrides) == 1
+    ov = overrides[0]
+    assert ov.endswith("=CPU")
+    # Layers 3 and 4 (loop core) are NOT in the CPU override => they stay on GPU!
+    assert "3|" not in ov and "|3|" not in ov and "(3|" not in ov
+    assert "4|" not in ov and "|4|" not in ov
+    # Coda layer 11 (1x) IS on CPU because loop-core layers have 3x ROI!
+    assert "|11)" in ov
+
+    cmd = llama_server_command(model_path=str(gguf), port=8080, n_cpu_moe=n_cpu, tensor_overrides=overrides)
+    assert "--cpu-moe" not in cmd
+    assert "-ncmoe" not in cmd
+    assert cmd[cmd.index("-ot") + 1] == ov

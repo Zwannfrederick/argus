@@ -43,6 +43,16 @@
   let deckFlipped = false;
   let deckMastery = {}; // cardId -> "known" | "review"
   let filterReviewOnly = false;
+  let progressSaver = null;
+
+  function notifyProgress() {
+    if (typeof progressSaver === "function") {
+      progressSaver({
+        quiz_answers: { ...quizAnswers },
+        deck_mastery: { ...deckMastery },
+      });
+    }
+  }
 
   function renderResearchLoopBar(mode, sess, optsOrCb) {
     const bar = el("research-loop-bar");
@@ -72,13 +82,20 @@
         );
       }).join("");
 
+      const quizCount = sess && sess.study_quiz && sess.study_quiz.questions ? sess.study_quiz.questions.length : 0;
+      const cardCount = sess && sess.study_flashcards && sess.study_flashcards.cards ? sess.study_flashcards.cards.length : 0;
+      const hasNotes = Boolean(sess && sess.canvas_md && sess.canvas_md.trim());
+
       bar.innerHTML =
         `<div class="loop-steps">${stepsHtml}</div>` +
         `<div class="workbench-right">` +
         `<button id="btn-run-next-phase" type="button" class="primary-btn mini-btn" title="Sıradaki bilimsel adımı otomatik başlat">` +
         `▶ ${escapeHtml(nextStep.label)}</button>` +
         `<button id="btn-open-research-state" type="button" class="ghost-btn mini-btn">` +
-        `🗂️ research_state.md ${hasState ? "(Aktif)" : "(Boş)"}</button>` +
+        `🗂️ AR-GE ${hasState ? "✓" : ""}</button>` +
+        (quizCount ? `<button type="button" class="ghost-btn mini-btn" data-dock-open="quiz">🧪 Test (${quizCount})</button>` : "") +
+        (cardCount ? `<button type="button" class="ghost-btn mini-btn" data-dock-open="flashcards">🃏 Kart (${cardCount})</button>` : "") +
+        (hasNotes ? `<button type="button" class="ghost-btn mini-btn" data-dock-open="notes">📝 Not ✓</button>` : "") +
         `</div>`;
 
       bar.querySelectorAll("button[data-step-idx]").forEach((btn) => {
@@ -89,6 +106,9 @@
       });
       bar.querySelector("#btn-run-next-phase").addEventListener("click", () => sendPrompt(nextStep.prompt));
       bar.querySelector("#btn-open-research-state").addEventListener("click", () => openDock("research"));
+      bar.querySelectorAll("button[data-dock-open]").forEach((btn) => {
+        btn.addEventListener("click", () => openDock(btn.dataset.dockOpen));
+      });
       return;
     }
 
@@ -99,11 +119,11 @@
 
       bar.innerHTML =
         `<div class="loop-steps">` +
-        `<span class="workbench-kicker">🎓 ETÜT ARAÇLARI:</span>` +
-        `<button type="button" class="workbench-chip" data-act="quiz">🧪 5 Soruluk Test Üret</button>` +
-        `<button type="button" class="workbench-chip" data-act="cards">🃏 8 Flashcard Üret</button>` +
-        `<button type="button" class="workbench-chip" data-act="notes">📝 Ders Notu Çıkar (.md)</button>` +
-        `<button type="button" class="workbench-chip" data-act="solve">🧮 Python Doğrulamalı Çöz</button>` +
+        `<span class="workbench-kicker">🎓 ETÜT ARAÇLARI</span>` +
+        `<button type="button" class="workbench-chip" data-act="quiz">🧪 5 Soruluk Test</button>` +
+        `<button type="button" class="workbench-chip" data-act="cards">🃏 8 Flashcard</button>` +
+        `<button type="button" class="workbench-chip" data-act="notes">📝 Ders Notu (.md)</button>` +
+        `<button type="button" class="workbench-chip" data-act="solve">🧮 Python Çözüm</button>` +
         `</div>` +
         `<div class="workbench-right">` +
         (quizCount ? `<button type="button" class="ghost-btn mini-btn" data-dock-open="quiz">🧪 Test (${quizCount})</button>` : "") +
@@ -136,10 +156,10 @@
       const charLen = sess && sess.canvas_md ? sess.canvas_md.length : 0;
       bar.innerHTML =
         `<div class="loop-steps">` +
-        `<span class="workbench-kicker">📐 TASLAK ATÖLYESİ:</span>` +
-        `<button type="button" class="workbench-chip" data-draft="init">✍️ Yeni Taslak Başlat</button>` +
+        `<span class="workbench-kicker">📐 TASLAK ATÖLYESİ</span>` +
+        `<button type="button" class="workbench-chip" data-draft="init">✍️ Yeni Taslak</button>` +
         `<button type="button" class="workbench-chip" data-draft="critique">🔍 Eleştir &amp; Güçlendir</button>` +
-        `<button type="button" class="workbench-chip" data-draft="roadmap">✅ Eylem Planına Çevir</button>` +
+        `<button type="button" class="workbench-chip" data-draft="roadmap">✅ Eylem Planı</button>` +
         `</div>` +
         `<div class="workbench-right">` +
         `<button type="button" class="ghost-btn mini-btn" id="btn-open-draft-canvas">📝 Canvas (${charLen} kr)</button>` +
@@ -164,18 +184,19 @@
     // Default: "assistant" (Asistan & Hermes PC)
     const pcMode = opts.pcMode || "auto";
     const pcBadgeMap = {
-      auto: "👻 Hermes: Arka Plan Sanal Ekran (Oto)",
-      background: "👻 Hermes: Arka Plan Sanal Ekran (Hep)",
-      foreground: "🖥️ Hermes: Ön Plan (Görünür)",
+      auto: "👻 Hermes: Arka Plan (Oto)",
+      background: "👻 Hermes: Arka Plan (Hep)",
+      foreground: "🖥️ Hermes: Ön Plan",
       off: "🚫 Hermes PC: Kapalı",
     };
     bar.innerHTML =
       `<div class="loop-steps">` +
       `<button type="button" class="workbench-chip active" id="btn-wb-pc-mode" title="Tıkla: Arka Plan / Ön Plan / Kapalı değiştir">` +
       `${escapeHtml(pcBadgeMap[pcMode] || pcBadgeMap.auto)}</button>` +
+      `<button type="button" class="workbench-chip" data-pc="ctx">⚡ Pano &amp; Aktif Bağlam</button>` +
       `<button type="button" class="workbench-chip" data-pc="wins">🖥️ Açık Pencereler</button>` +
-      `<button type="button" class="workbench-chip" data-pc="app">🚀 Arka Planda Uygulama Kontrolü…</button>` +
-      `<button type="button" class="workbench-chip" data-pc="ocr">📸 Ekranı Oku (OCR)</button>` +
+      `<button type="button" class="workbench-chip" data-pc="wp">💬 WhatsApp (ZapZap)</button>` +
+      `<button type="button" class="workbench-chip" data-pc="ocr">👁️ Ekranı Gör</button>` +
       `</div>`;
 
     bar.querySelector("#btn-wb-pc-mode").addEventListener("click", () => {
@@ -184,12 +205,14 @@
     bar.querySelectorAll("button[data-pc]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const action = btn.dataset.pc;
-        if (action === "wins") {
+        if (action === "ctx") {
+          sendPrompt("Ekran görüntüsü almadan pc_system_context(action='active') ile aktif pencere, seçili metin ve pano içeriğimi okuyup kısaca özetle.");
+        } else if (action === "wins") {
           sendPrompt("Bilgisayarımda şu an açık olan masaüstü pencerelerini ve hangi workspace'te olduklarını pc_list_windows ile listele.");
         } else if (action === "ocr") {
-          sendPrompt("Hedef veya aktif pencerenin ekran görüntüsünü pc_capture_screen ile alıp ekrandaki öğeleri özetle.");
-        } else if (action === "app") {
-          prefillPrompt("Arka planda ekranımı bozmadan şu uygulamayı açıp kontrol et: ");
+          sendPrompt("Hedef veya aktif pencerenin ekran görüntüsünü pc_capture_screen ile alıp ekrandaki öğeleri görsel ve metin olarak özetle.");
+        } else if (action === "wp") {
+          prefillPrompt("ZapZap'ı (WhatsApp) arka planda açıp kontrol et: ");
         }
       });
     });
@@ -212,9 +235,12 @@
       `<div class="md-prose">${renderMarkdown(md)}</div>`;
   }
 
-  function renderQuizPane(quiz, sendFollowupPrompt) {
+  function renderQuizPane(quiz, sendFollowupPrompt, initialProgress = null, onProgressChange = null) {
     currentQuiz = quiz || null;
-    quizAnswers = {};
+    if (typeof onProgressChange === "function") progressSaver = onProgressChange;
+    quizAnswers = initialProgress && initialProgress.quiz_answers && typeof initialProgress.quiz_answers === "object"
+      ? { ...initialProgress.quiz_answers }
+      : {};
     drawQuiz(sendFollowupPrompt);
   }
 
@@ -265,6 +291,7 @@
 
     board.querySelector("#btn-quiz-reset").addEventListener("click", () => {
       quizAnswers = {};
+      notifyProgress();
       drawQuiz(sendFollowupPrompt, null);
     });
     const retryBtn = board.querySelector("#btn-quiz-retry-missed");
@@ -272,6 +299,7 @@
       retryBtn.addEventListener("click", () => {
         const ids = missedQuestions.map((q) => q.id);
         ids.forEach((id) => { delete quizAnswers[id]; });
+        notifyProgress();
         drawQuiz(sendFollowupPrompt, ids);
       });
     }
@@ -328,6 +356,7 @@
         btn.innerHTML = `<strong>${letters[oIdx] || oIdx + 1})</strong> <span>${escapeHtml(optText)}</span>`;
         btn.addEventListener("click", () => {
           quizAnswers[q.id] = oIdx;
+          notifyProgress();
           drawQuiz(sendFollowupPrompt, onlyMissedIds);
         });
         optsWrap.appendChild(btn);
@@ -346,13 +375,16 @@
     });
   }
 
-  function renderFlashcardsPane(deck) {
+  function renderFlashcardsPane(deck, initialProgress = null, onProgressChange = null) {
     currentDeck = deck ? { title: deck.title, cards: [...(deck.cards || [])] } : null;
+    if (typeof onProgressChange === "function") progressSaver = onProgressChange;
     deckIndex = 0;
     deckFlipped = false;
-    deckMastery = {};
+    deckMastery = initialProgress && initialProgress.deck_mastery && typeof initialProgress.deck_mastery === "object"
+      ? { ...initialProgress.deck_mastery }
+      : {};
     filterReviewOnly = false;
-    drawFlashcards();
+    drawFlashcards(false);
   }
 
   function activeDeckCards() {
@@ -361,7 +393,16 @@
     return currentDeck.cards.filter((c) => deckMastery[c.id] !== "known");
   }
 
-  function drawFlashcards() {
+  function fisherYatesShuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+  }
+
+  function drawFlashcards(focusStage = false) {
     const pane = el("dock-flashcards-pane");
     if (!pane) return;
     const { escapeHtml, renderMarkdown } = window.ArgusMarkdown;
@@ -391,13 +432,13 @@
       filterReviewOnly = !filterReviewOnly;
       deckIndex = 0;
       deckFlipped = false;
-      drawFlashcards();
+      drawFlashcards(false);
     });
     bar.querySelector("#btn-fc-shuffle").addEventListener("click", () => {
-      currentDeck.cards.sort(() => Math.random() - 0.5);
+      fisherYatesShuffle(currentDeck.cards);
       deckIndex = 0;
       deckFlipped = false;
-      drawFlashcards();
+      drawFlashcards(false);
     });
 
     if (cards.length === 0) {
@@ -426,20 +467,21 @@
         ? `<div class="fc-mnemonic">🧠 <strong>Hafıza İpucu:</strong> ${escapeHtml(card.mnemonic)}</div>`
         : `<div class="empty-hint">Çevir: Tıkla veya <code>Space</code></div>`);
 
-    const flipCard = () => {
+    const flipCard = (keepFocus = false) => {
       stage.classList.add("flipping");
       setTimeout(() => {
         deckFlipped = !deckFlipped;
-        drawFlashcards();
+        drawFlashcards(keepFocus);
       }, 120);
     };
-    stage.addEventListener("click", flipCard);
+    stage.addEventListener("click", () => flipCard(false));
     stage.addEventListener("keydown", (ev) => {
-      if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); flipCard(); }
-      else if (ev.key === "ArrowRight") { deckIndex = (deckIndex + 1) % cards.length; deckFlipped = false; drawFlashcards(); }
-      else if (ev.key === "ArrowLeft") { deckIndex = (deckIndex - 1 + cards.length) % cards.length; deckFlipped = false; drawFlashcards(); }
+      if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); flipCard(true); }
+      else if (ev.key === "ArrowRight") { deckIndex = (deckIndex + 1) % cards.length; deckFlipped = false; drawFlashcards(true); }
+      else if (ev.key === "ArrowLeft") { deckIndex = (deckIndex - 1 + cards.length) % cards.length; deckFlipped = false; drawFlashcards(true); }
     });
     pane.appendChild(stage);
+    if (focusStage) stage.focus();
 
     const gradeRow = document.createElement("div");
     gradeRow.className = "fc-controls";
@@ -450,15 +492,22 @@
 
     gradeRow.querySelector("#btn-fc-review").addEventListener("click", () => {
       deckMastery[card.id] = "review";
+      notifyProgress();
       deckIndex = (deckIndex + 1) % cards.length;
       deckFlipped = false;
-      drawFlashcards();
+      drawFlashcards(false);
     });
     gradeRow.querySelector("#btn-fc-known").addEventListener("click", () => {
       deckMastery[card.id] = "known";
-      deckIndex = (deckIndex + 1) % Math.max(1, activeDeckCards().length);
+      notifyProgress();
+      const remaining = activeDeckCards().length;
+      if (filterReviewOnly) {
+        deckIndex = remaining > 0 ? Math.min(deckIndex, remaining - 1) : 0;
+      } else {
+        deckIndex = (deckIndex + 1) % Math.max(1, remaining);
+      }
       deckFlipped = false;
-      drawFlashcards();
+      drawFlashcards(false);
     });
 
     const navRow = document.createElement("div");
@@ -472,19 +521,18 @@
     navRow.querySelector("#btn-fc-prev").addEventListener("click", () => {
       deckIndex = (deckIndex - 1 + cards.length) % cards.length;
       deckFlipped = false;
-      drawFlashcards();
+      drawFlashcards(false);
     });
-    navRow.querySelector("#btn-fc-flip").addEventListener("click", flipCard);
+    navRow.querySelector("#btn-fc-flip").addEventListener("click", () => flipCard(false));
     navRow.querySelector("#btn-fc-next").addEventListener("click", () => {
       deckIndex = (deckIndex + 1) % cards.length;
       deckFlipped = false;
-      drawFlashcards();
+      drawFlashcards(false);
     });
   }
 
   function renderGroundingBadge(container, audit) {
     if (!container || !audit) return;
-    const { escapeHtml } = window.ArgusMarkdown;
     const unverified = audit.unverified_urls || [];
     const div = document.createElement("div");
     div.className = "grounding-shield" + (unverified.length ? " warn" : "");
@@ -498,40 +546,27 @@
     container.appendChild(div);
   }
 
-  function appendPcScreenshot(traceStack, payload) {
-    if (!traceStack || !payload || !payload.url) return;
-    const { escapeHtml } = window.ArgusMarkdown;
-    const box = document.createElement("details");
-    box.className = "pc-shot-card";
-    box.open = true;
-    box.innerHTML =
-      `<summary>🖥️ Masaüstü Görüntüsü: ${escapeHtml(payload.window || payload.scope || "Ekran")}</summary>` +
-      `<a href="${escapeHtml(payload.url)}" target="_blank" rel="noopener noreferrer">` +
-      `<img src="${escapeHtml(payload.url)}" alt="Hermes Masaüstü Ekran Görüntüsü" loading="lazy" /></a>`;
-    traceStack.appendChild(box);
-  }
-
   const MODE_CONFIG = {
     assistant: {
-      label: "Asistan & PC",
-      heading: "Asistan & Hermes Arka Plan Masaüstü Kontrolü",
-      desc: "Hermes motoru fiziksel ekranını ve odağını bozmadan arka plan sanal ekranında uygulamaları açar, hızlı önbellekli OCR ile okur ve tıklar; paralel web araması ve PDF/Word analizi yapar.",
+      label: "Operatör & Asistan",
+      heading: "Yerel Linux Operatörü, Vision & Hızlı Asistan",
+      desc: "Pano, aktif pencere, medya ve dosya işlerini ekran görüntüsü almadan (<50 ms) çözer; gerektiğinde Hermes ile arka planda Vision + tıklama yapar.",
       starters: [
-        { title: "👻 Arka Planda Uygulama Aç & Oku", sub: "Ekranımı bölmeden ZapZap/uygulama kontrol et", prompt: "Arka planda ekranımı bozmadan ZapZap uygulamasını aç ve son notlarımda ne yazdığını kontrol et." },
-        { title: "🖥️ Açık Pencereleri & Masaüstünü Tara", sub: "Hyprland workspace ve çalışan uygulamaları listele", prompt: "Şu an bilgisayarımda açık olan masaüstü pencerelerini ve hangi workspace'te olduklarını listele." },
-        { title: "🌐 Paralel Web Sentezi", sub: "Birden fazla sorguyu aynı anda tarayıp özetle", prompt: "2026 itibarıyla Linux Wayland masaüstü ekosistemi ve açık ağırlıklı dil modellerindeki son gelişmeleri paralel web aramalarıyla özetle." },
-        { title: "📄 Belgeyi Markdown'a Çevir & İncele", sub: "PDF veya Word ekle, bölümler halinde analiz et", prompt: "Eklediğim belgeyi ana başlıkları, kritik verileri ve eylem maddeleriyle temiz bir Markdown özeti haline getir." },
+        { title: "⚡ Pano & Aktif Pencere Analizi", sub: "Kopyaladığın hata/metni anında (<50 ms) incele", prompt: "pc_system_context(action='active') ile şu anki aktif penceremi ve panodaki metni okuyup kısaca özetle ve ne yapmam gerektiğini söyle." },
+        { title: "💬 ZapZap (WhatsApp) Mesajları", sub: "Arka planda ekranını bozmadan sohbetleri kontrol et", prompt: "Arka planda ekranımı bozmadan ZapZap uygulamasını aç ve okunmamış mesajları veya son sohbet özetini kontrol et." },
+        { title: "👁️ Görsel veya Ekran Analizi", sub: "Ctrl+V ile ekran görüntüsü yapıştır veya görsel yükle", prompt: "Eklediğim görseli ayrıntılı analiz et; metinleri, hataları veya önemli ayrıntıları özetle." },
+        { title: "📄 Belge / PDF (.md + OCR) İncele", sub: "PDF, tarama, Word veya CSV ekle — yerel analiz et", prompt: "Eklediğim belgeyi ana başlıkları, kritik verileri ve eylem maddeleriyle temiz bir Markdown özeti haline getir." },
       ],
     },
     research: {
-      label: "Bilimsel AR-GE",
-      heading: "Doğrulanmış Bilimsel Araştırma Laboratuvarı",
-      desc: "5 adımlı kesintisiz döngü: Paralel literatür taraması → Hipotez → Python/SymPy hesap doğrulaması → audit_citations ve sınır testi → Kalıcı research_state.md hafızası.",
+      label: "Araştırma & Çalışma",
+      heading: "Doğrulanmış Araştırma, Veri Analizi & Etüt Stüdyosu",
+      desc: "Paralel web araması, CSV/SymPy Python doğrulaması, kaynak denetimi (audit_citations), kalıcı research_state.md, Markdown Canvas ve interaktif Quiz/Flashcards tek yerde.",
       starters: [
-        { title: "⚗️ Kimya / Fizik Hipotez & SymPy Kanıtı", sub: "Denklemleri sembolik/sayısal doğrula, duruma kaydet", prompt: "İdeal gaz ile Van der Waals denklemlerinin yüksek basınçtaki (CO2, 310 K, 1..200 atm) sapmasını araştır: hipotez kur, verify_with_python ile sayısal sapmaları hesapla, sınır koşullarını eleştir ve research_state.md dosyasına kaydet." },
-        { title: "🔬 5 Adımlı Literatür & Karşıt Kanıt Taraması", sub: "Paralel kaynak topla, audit_citations ile denetle", prompt: "Katı hal bataryalarda sülfür bazlı elektrolitlerin dendrit oluşumuna karşı sınırlarını paralel web aramasıyla araştır; test edilebilir hipotezleri, karşıt bulguları ve doğrulanmış kaynakları research_state.md'ye işleyerek sentezle." },
-        { title: "📐 Matematiksel Modelleme & Duyarlılık", sub: "SymPy/NumPy ile türev, integral ve kararlılık analizi", prompt: "Sönümlü harmonik osilatörde kritik sönüm sınırını SymPy ile analitik olarak türet, 3 farklı sönüm oranı için enerji kaybını hesapla ve bulguları research_state.md'ye kaydet." },
-        { title: "🗂️ Kaldığım Araştırmaya Devam Et", sub: "research_state.md içindeki sıradaki deneyi yürüt", prompt: "Mevcut research_state.md dosyasını oku; açık kalan soruyu ve sıradaki deneyi çalıştırıp hipotez durumlarını güncelle." },
+        { title: "⚗️ Hipotez & Python/SymPy Doğrulama", sub: "Denklemleri veya ekli CSV/tabloyu Python ile hesapla", prompt: "Eklediğim veriyi (veya belirttiğim fizik/matematik problemini) verify_with_python ile analiz et, sınır koşullarını eleştir ve bulguları research_state.md'ye kaydet." },
+        { title: "🔬 Paralel Literatür & Kaynak Denetimi", sub: "Çoklu kaynak topla, audit_citations ile doğrula", prompt: "Belirttiğim konuyu paralel web aramasıyla araştır; karşıt bulguları, sınırları ve doğrulanmış URL'leri research_state.md'ye işleyerek sentezle." },
+        { title: "🧪 İnteraktif Test / Flashcards Hazırla", sub: "Ekli PDF veya konudan anında puanlanan sınav/kart", prompt: "Bu oturumdaki konu veya ekli belgeden orta-zor seviyede 5 soruluk ipuçlu bir test hazırlayıp publish_quiz ile sağ panelde yayınla." },
+        { title: "📐 Yapılandırılmış Taslak / Ders Notu (.md)", sub: "Sağdaki canlı Canvas panelinde doküman oluştur", prompt: "Bu oturumdaki konu veya fikirleri temiz başlıklar, kritik noktalar ve eylem planıyla sağdaki Canvas paneline Markdown olarak yaz." },
       ],
     },
     study: {
@@ -565,7 +600,5 @@
     renderQuizPane,
     renderFlashcardsPane,
     renderGroundingBadge,
-    appendPcScreenshot,
   };
 })();
-

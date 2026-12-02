@@ -1,30 +1,21 @@
 // P3 layer-major prefill: the device cache of one layer's host-resident experts.
+// Host RAM watchdog, GGUF page reclaim, and looped-MoE priority pinning live in argus_dynamic_ram.cpp.
 #include "ggml_layer_prefill.h"
-#include "ggml_kv_tiers.h"
 #include "argus_config.h"
+#include "argus_dynamic_ram.h"
+#include "argus_telemetry.h"
+#include "ggml_kv_tiers.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
+#include <string>
 #include <unordered_map>
 
 #ifdef __linux__
-#include <fcntl.h>
-#include <fstream>
-#include <sys/mman.h>
-#include <sys/resource.h>
 #include <unistd.h>
-#ifndef MADV_COLD
-#define MADV_COLD 20
-#endif
 #endif
 
 namespace {
@@ -42,6 +33,7 @@ struct Cache {
 
 std::mutex cache_lock;
 Cache cache;  // one per process: prefill runs one context at a time on this machine
+std::atomic<uint64_t> stat_p3_engaged_calls{0};
 
 bool is_layer_expert(const std::string & name, int layer) {
     const std::string prefix = "blk." + std::to_string(layer) + ".";
@@ -49,202 +41,11 @@ bool is_layer_expert(const std::string & name, int layer) {
 }
 
 size_t aligned(size_t bytes, size_t alignment) { return (bytes + alignment - 1) / alignment * alignment; }
-
-bool moe_was_random_advised = false;
-bool moe_is_file_mapped = false;
-uintptr_t moe_vma_start = 0;
-uintptr_t moe_vma_end = 0;
-off_t moe_vma_off = 0;
-std::string moe_vma_path;
-int moe_total_layers = 0;
-std::atomic<int> moe_pinned_layers{-1};
-std::atomic<int64_t> last_rebalance_ms{0};
-
-bool find_regular_file_vma(const void * ptr, uintptr_t & out_s, uintptr_t & out_e, off_t & out_off, std::string & out_path) {
-#ifdef __linux__
-    if (!ptr) { return false; }
-    const uintptr_t target = reinterpret_cast<uintptr_t>(ptr);
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        unsigned long long s = 0, e = 0, off = 0, inode = 0;
-        char perms[8]{}, dev[16]{};
-        int pos = 0;
-        if (std::sscanf(line.c_str(), "%llx-%llx %7s %llx %15s %llu %n", &s, &e, perms, &off, dev, &inode, &pos) >= 6 &&
-            target >= static_cast<uintptr_t>(s) && target < static_cast<uintptr_t>(e)) {
-            if (inode == 0 || pos <= 0) { return false; }
-            while (pos < int(line.size()) && (line[pos] == ' ' || line[pos] == '\t')) { ++pos; }
-            if (pos >= int(line.size()) || line[pos] != '/') { return false; }
-            const std::string path = line.substr(pos);
-            if (path.compare(0, 5, "/dev/") == 0 || path.compare(0, 6, "/proc/") == 0 || path.compare(0, 5, "/sys/") == 0) {
-                return false;
-            }
-            out_s = static_cast<uintptr_t>(s);
-            out_e = static_cast<uintptr_t>(e);
-            out_off = static_cast<off_t>(off);
-            out_path = path;
-            return true;
-        }
-    }
-#else
-    (void) ptr; (void) out_s; (void) out_e; (void) out_off; (void) out_path;
-#endif
-    return false;
-}
-
-bool is_regular_file_vma(const void * ptr) {
-    uintptr_t s = 0, e = 0;
-    off_t off = 0;
-    std::string path;
-    return find_regular_file_vma(ptr, s, e, off, path);
-}
-
-void advise_range(void * ptr, size_t len, bool willneed, bool cold, bool random_access, bool normal_access = false, bool seq_access = false) {
-#ifdef __linux__
-    if (!ptr || len == 0) { return; }
-    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    const uintptr_t raw = reinterpret_cast<uintptr_t>(ptr);
-    if (random_access || normal_access || seq_access || willneed) {
-        const uintptr_t beg = raw & ~(page_sz - 1);
-        const uintptr_t end = (raw + len + page_sz - 1) & ~(page_sz - 1);
-        if (end > beg) {
-            void * aligned_ptr = reinterpret_cast<void *>(beg);
-            const size_t aligned_len = end - beg;
-            if (normal_access) { (void) posix_madvise(aligned_ptr, aligned_len, POSIX_MADV_NORMAL); }
-            if (seq_access)    { (void) posix_madvise(aligned_ptr, aligned_len, POSIX_MADV_SEQUENTIAL); }
-            if (random_access) { (void) posix_madvise(aligned_ptr, aligned_len, POSIX_MADV_RANDOM); }
-            if (willneed)      { (void) posix_madvise(aligned_ptr, aligned_len, POSIX_MADV_WILLNEED); }
-        }
-    }
-    if (cold) {
-        const uintptr_t beg_in = (raw + page_sz - 1) & ~(page_sz - 1);
-        const uintptr_t end_in = (raw + len) & ~(page_sz - 1);
-        if (end_in > beg_in) {
-            (void) madvise(reinterpret_cast<void *>(beg_in), end_in - beg_in, MADV_COLD);
-        }
-    }
-#else
-    (void) ptr; (void) len; (void) willneed; (void) cold; (void) random_access; (void) normal_access; (void) seq_access;
-#endif
-}
-
-size_t query_mem_available_bytes() {
-#ifdef __linux__
-    std::ifstream meminfo("/proc/meminfo");
-    std::string key, unit;
-    size_t val_kb = 0;
-    while (meminfo >> key >> val_kb) {
-        std::getline(meminfo, unit);
-        if (key == "MemAvailable:") { return val_kb << 10; }
-    }
-#endif
-    return 0;
-}
-
-// Reclaim host OS page-cache pages in the GGUF mmap VMA that belong to GPU-offloaded weights
-// or unused layers (already copied to VRAM during model load and never read on host again).
-void reclaim_non_host_gguf_pages(const ArgusNamedTensors & model_tensors, int n_layer, const void * sample_host_ptr) {
-#ifdef __linux__
-    if (!sample_host_ptr) { return; }
-    static uintptr_t last_reclaimed_vma = 0;
-    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    uintptr_t vma_start = 0, vma_end = 0;
-    off_t vma_off = 0;
-    std::string vma_path;
-    if (!find_regular_file_vma(sample_host_ptr, vma_start, vma_end, vma_off, vma_path) ||
-        vma_end <= vma_start || vma_start == last_reclaimed_vma) {
-        return;
-    }
-    last_reclaimed_vma = vma_start;
-    moe_vma_start = vma_start;
-    moe_vma_end   = vma_end;
-    moe_vma_off   = vma_off;
-    moe_vma_path  = vma_path;
-
-    std::vector<std::pair<uintptr_t, uintptr_t>> host_ranges;
-    for (const auto & [name, t] : model_tensors) {
-        if (!t || !t->data || (t->buffer && !ggml_backend_buffer_is_host(t->buffer))) { continue; }
-        // Exclude MTP / extra layers (>= n_layer) from active host ranges so their mmap pages are reclaimed.
-        if (name.compare(0, 4, "blk.") == 0) {
-            const int il = std::atoi(name.c_str() + 4);
-            if (il >= n_layer) { continue; }
-        }
-        const uintptr_t raw = reinterpret_cast<uintptr_t>(t->data);
-        const size_t len = ggml_nbytes(t);
-        if (raw >= vma_start && raw + len <= vma_end) {
-            const uintptr_t beg = raw & ~(page_sz - 1);
-            const uintptr_t end = (raw + len + page_sz - 1) & ~(page_sz - 1);
-            host_ranges.emplace_back(beg, end);
-        }
-    }
-    std::sort(host_ranges.begin(), host_ranges.end());
-    std::vector<std::pair<uintptr_t, uintptr_t>> merged;
-    for (const auto & r : host_ranges) {
-        if (merged.empty() || r.first > merged.back().second) {
-            merged.push_back(r);
-        } else {
-            merged.back().second = std::max(merged.back().second, r.second);
-        }
-    }
-
-    const int fd = !vma_path.empty() ? open(vma_path.c_str(), O_RDONLY) : -1;
-    uintptr_t cur = vma_start;
-    size_t reclaimed_bytes = 0;
-    for (const auto & r : merged) {
-        if (r.first > cur && r.first - cur >= page_sz) {
-            const size_t gap = r.first - cur;
-            (void) madvise(reinterpret_cast<void *>(cur), gap, MADV_DONTNEED);
-            if (fd >= 0) {
-                (void) posix_fadvise(fd, vma_off + static_cast<off_t>(cur - vma_start), static_cast<off_t>(gap), POSIX_FADV_DONTNEED);
-            }
-            reclaimed_bytes += gap;
-        }
-        cur = std::max(cur, r.second);
-    }
-    if (vma_end > cur && vma_end - cur >= page_sz) {
-        const size_t gap = vma_end - cur;
-        (void) madvise(reinterpret_cast<void *>(cur), gap, MADV_DONTNEED);
-        if (fd >= 0) {
-            (void) posix_fadvise(fd, vma_off + static_cast<off_t>(cur - vma_start), static_cast<off_t>(gap), POSIX_FADV_DONTNEED);
-        }
-        reclaimed_bytes += gap;
-    }
-    if (fd >= 0) { close(fd); }
-    if (reclaimed_bytes > 0) {
-        std::fprintf(stderr, "ARGUS Hetero Mem: reclaimed %.1f MiB of non-active GGUF pages\n", reclaimed_bytes / 1048576.0);
-    }
-#else
-    (void) model_tensors; (void) n_layer; (void) sample_host_ptr;
-#endif
-}
-
-void drop_tensor_file_pages(const ggml_tensor * t, int gguf_fd) {
-#ifdef __linux__
-    if (!t || !t->data) { return; }
-    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    const uintptr_t raw = reinterpret_cast<uintptr_t>(t->data);
-    const size_t len = ggml_nbytes(t);
-    const uintptr_t beg = (raw + page_sz - 1) & ~(page_sz - 1);
-    const uintptr_t end = (raw + len) & ~(page_sz - 1);
-    if (end <= beg) { return; }
-    (void) madvise(reinterpret_cast<void *>(beg), end - beg, MADV_DONTNEED);
-    if (gguf_fd >= 0 && beg >= moe_vma_start && end <= moe_vma_end) {
-        const off_t f_off = moe_vma_off + static_cast<off_t>(beg - moe_vma_start);
-        (void) posix_fadvise(gguf_fd, f_off, static_cast<off_t>(end - beg), POSIX_FADV_DONTNEED);
-    }
-#else
-    (void) t; (void) gguf_fd;
-#endif
-}
 } // namespace
 
 bool argus_layer_prefill_requested() {
     return argus_get_config().layer_prefill;
 }
-
-namespace {
-std::atomic<uint64_t> stat_p3_engaged_calls{0};
-} // namespace
 
 uint64_t argus_p3_engaged_calls() {
     return stat_p3_engaged_calls.load(std::memory_order_relaxed);
@@ -261,15 +62,10 @@ bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch) {
         if (n_tokens_all < 64) {
             return false;
         }
-        if (n_tokens_all < eff_min && moe_is_file_mapped) {
-            size_t res_pages = 0, tot_pages = 0;
-            for (int probe : {0, 13, 26, 39}) {
-                const ArgusMoeLayerResidency r = argus_moe_layer_residency(probe);
-                res_pages += r.resident_pages;
-                tot_pages += r.total_pages;
-            }
-            if (tot_pages > 0) {
-                residency = static_cast<double>(res_pages) / static_cast<double>(tot_pages);
+        if (n_tokens_all < eff_min && argus_moe_is_file_mapped() && argus_moe_active_layer_count() > 0) {
+            const ArgusMoeLayerResidency r = argus_moe_probe_avg_residency();
+            if (r.total_pages > 0) {
+                residency = static_cast<double>(r.resident_pages) / static_cast<double>(r.total_pages);
                 if (residency < 0.50) {
                     eff_min = 64;
                 }
@@ -280,6 +76,9 @@ bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch) {
         return false;
     }
     stat_p3_engaged_calls.fetch_add(1, std::memory_order_relaxed);
+    auto & tel = argus_telemetry_state();
+    tel.p3_calls.fetch_add(1, std::memory_order_relaxed);
+    tel.p3_tokens_total.fetch_add(n_tokens_all, std::memory_order_relaxed);
     if (cfg.p3_log) {
         std::fprintf(stderr,
                      "ARGUS P3: batch engaged (n_tokens=%u, ubatch=%u, min_tok=%u, residency=%.0f%%%s)\n",
@@ -316,10 +115,13 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
     const size_t bytes = argus_expert_cache_bytes(model_tensors, n_layer, dev);
     if (!bytes) { return false; }
     cache.dev = dev;
+    auto & tel = argus_telemetry_state();
     // On stderr whatever the log level: runs can prove which prefill path they took.
     if (argus_kv_arena(bytes)) {  // VRAM shared by phase: experts during prefill, KV mirrors during decode
         cache.bytes = bytes;
         cache.on_demand = false;
+        tel.p3_arena_bytes.store(bytes, std::memory_order_relaxed);
+        tel.p3_ready.store(true, std::memory_order_relaxed);
         std::fprintf(stderr, "ARGUS P3: layer-major prefill, %.1f MiB expert cache sharing the KV mirrors' memory\n", bytes / 1048576.0);
         return true;
     }
@@ -334,6 +136,8 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         }
         cache.bytes = bytes;
         cache.on_demand = true;
+        tel.p3_arena_bytes.store(bytes, std::memory_order_relaxed);
+        tel.p3_ready.store(true, std::memory_order_relaxed);
         std::fprintf(stderr, "ARGUS P3: layer-major prefill, %.1f MiB on-demand expert cache\n", bytes / 1048576.0);
         return true;
     }
@@ -344,6 +148,8 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
     }
     cache.bytes = bytes;
     cache.on_demand = false;
+    tel.p3_arena_bytes.store(bytes, std::memory_order_relaxed);
+    tel.p3_ready.store(true, std::memory_order_relaxed);
     std::fprintf(stderr, "ARGUS P3: layer-major prefill, %.1f MiB expert cache\n", bytes / 1048576.0);
     return true;
 }
@@ -362,10 +168,10 @@ bool argus_expert_cache_ready() {
 
 void argus_expert_cache_prefetch(const std::vector<ggml_tensor *> & experts) {
 #ifdef __linux__
-    if (!moe_is_file_mapped || experts.empty()) { return; }
+    if (!argus_moe_is_file_mapped() || experts.empty()) { return; }
     for (ggml_tensor * host : experts) {
         if (host && host->data) {
-            advise_range(host->data, ggml_nbytes(host), true, false, false, true, false);
+            argus_moe_advise_range(host->data, ggml_nbytes(host), true, false, false, true, false);
         }
     }
 #else
@@ -389,9 +195,12 @@ void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int lay
     char * base = static_cast<char *>(ggml_backend_buffer_get_base(buffer));
     size_t offset = 0;
 #ifdef __linux__
-    const int pinned_k = moe_pinned_layers.load(std::memory_order_relaxed);
-    const bool release_overflow = moe_is_file_mapped && pinned_k >= 0 && layer_idx >= pinned_k;
-    const int ovf_fd = (release_overflow && !moe_vma_path.empty()) ? open(moe_vma_path.c_str(), O_RDONLY) : -1;
+    const bool release_overflow = argus_moe_is_layer_overflow(layer_idx);
+    const int ovf_fd = release_overflow ? argus_moe_open_gguf_fd() : -1;
+    const bool file_mapped = argus_moe_is_file_mapped();
+    const bool random_adv = argus_moe_was_random_advised();
+#else
+    (void) layer_idx;
 #endif
     for (ggml_tensor * host : experts) {
         ggml_tensor * copy = ggml_dup_tensor(cache.ctx, host);
@@ -403,16 +212,16 @@ void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int lay
             throw std::runtime_error("ARGUS expert cache allocation failed");
         }
 #ifdef __linux__
-        if (moe_is_file_mapped && moe_was_random_advised) {
-            advise_range(host->data, nbytes, true, false, false, true, false);
+        if (file_mapped && random_adv) {
+            argus_moe_advise_range(host->data, nbytes, true, false, false, true, false);
         }
 #endif
         ggml_backend_tensor_set(copy, host->data, 0, nbytes);
 #ifdef __linux__
         if (release_overflow) {
-            drop_tensor_file_pages(host, ovf_fd);
-        } else if (moe_is_file_mapped && moe_was_random_advised) {
-            advise_range(host->data, nbytes, false, false, true, false, false);
+            argus_moe_drop_tensor_pages(host, ovf_fd);
+        } else if (file_mapped && random_adv) {
+            argus_moe_advise_range(host->data, nbytes, false, false, true, false, false);
         }
 #endif
         cache.copies.emplace(host, copy);
@@ -484,298 +293,3 @@ ggml_tensor * argus_expert_tensor(ggml_tensor * tensor) {
     const auto it = cache.copies.find(tensor);
     return it == cache.copies.end() ? tensor : it->second;
 }
-
-namespace {
-constexpr int max_moe_layers = 128;
-constexpr int max_moe_experts = 512;
-
-struct MoeLayerState {
-    std::vector<ggml_tensor *> tensors;
-    int n_experts = 0;
-};
-
-std::mutex moe_lock;
-std::array<MoeLayerState, max_moe_layers> moe_layers;
-std::atomic<int> active_decodes{0};
-
-void warm_layer_active_pages(int il) {
-#ifdef __linux__
-    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    volatile unsigned char sink = 0;
-    for (ggml_tensor * t : moe_layers[il].tensors) {
-        if (!t || !t->data) { continue; }
-        const size_t nbytes = ggml_nbytes(t);
-        advise_range(t->data, nbytes, true, false, false, true, false);
-        const unsigned char * p = static_cast<const unsigned char *>(t->data);
-        for (size_t off = 0; off < nbytes; off += page_sz) {
-            sink ^= p[off];
-        }
-    }
-    (void) sink;
-#else
-    (void) il;
-#endif
-}
-
-void rebalance_ram_locked(bool force) {
-#ifdef __linux__
-    if (!moe_is_file_mapped || moe_total_layers <= 0) { return; }
-    const ArgusConfig cfg = argus_get_config();
-    if (!cfg.dynamic_ram) { return; }
-    const size_t avail = query_mem_available_bytes();
-    const size_t reserve = cfg.ram_reserve_bytes;
-    const size_t usable = (avail > reserve) ? (avail - reserve) : 0;
-
-    size_t cum_bytes = 0, total_model_bytes = 0, pinned_bytes = 0;
-    int target_k = 0;
-    for (int il = 0; il < moe_total_layers; ++il) {
-        size_t lbytes = 0;
-        for (ggml_tensor * t : moe_layers[il].tensors) {
-            if (t && t->data) { lbytes += ggml_nbytes(t); }
-        }
-        total_model_bytes += lbytes;
-        if (lbytes > 0 && cum_bytes + lbytes <= usable) {
-            cum_bytes += lbytes;
-            target_k = il + 1;
-            pinned_bytes = cum_bytes;
-        }
-    }
-
-    const int prev_k = moe_pinned_layers.load(std::memory_order_relaxed);
-    if (prev_k < 0) {
-        const int fd = !moe_vma_path.empty() ? open(moe_vma_path.c_str(), O_RDONLY) : -1;
-        for (int il = target_k; il < moe_total_layers; ++il) {
-            for (ggml_tensor * t : moe_layers[il].tensors) { drop_tensor_file_pages(t, fd); }
-        }
-        if (fd >= 0) { close(fd); }
-        for (int il = 0; il < target_k; ++il) { warm_layer_active_pages(il); }
-        moe_pinned_layers.store(target_k, std::memory_order_relaxed);
-        std::fprintf(stderr,
-                     "ARGUS Dynamic RAM: %d/%d MoE layers active in RAM (%.1f / %.1f MiB), MemAvailable=%.1f MiB (reserve=%.1f MiB)\n",
-                     target_k, moe_total_layers, pinned_bytes / 1048576.0, total_model_bytes / 1048576.0,
-                     avail / 1048576.0, reserve / 1048576.0);
-        return;
-    }
-
-    if (target_k < prev_k) {
-        const int fd = !moe_vma_path.empty() ? open(moe_vma_path.c_str(), O_RDONLY) : -1;
-        for (int il = target_k; il < prev_k; ++il) {
-            for (ggml_tensor * t : moe_layers[il].tensors) { drop_tensor_file_pages(t, fd); }
-        }
-        if (fd >= 0) { close(fd); }
-        moe_pinned_layers.store(target_k, std::memory_order_relaxed);
-        std::fprintf(stderr,
-                     "ARGUS Dynamic RAM: yielded %d layers -> %d/%d in RAM (%.1f MiB, MemAvailable=%.1f MiB)\n",
-                     prev_k - target_k, target_k, moe_total_layers, pinned_bytes / 1048576.0, avail / 1048576.0);
-    } else if (target_k > prev_k) {
-        const bool has_deadband = force || target_k == moe_total_layers || (usable >= pinned_bytes + (256ULL << 20));
-        if (has_deadband) {
-            for (int il = prev_k; il < target_k; ++il) { warm_layer_active_pages(il); }
-            moe_pinned_layers.store(target_k, std::memory_order_relaxed);
-            std::fprintf(stderr,
-                         "ARGUS Dynamic RAM: expanded +%d layers -> %d/%d in RAM (%.1f MiB, MemAvailable=%.1f MiB)\n",
-                         target_k - prev_k, target_k, moe_total_layers, pinned_bytes / 1048576.0, avail / 1048576.0);
-        }
-    }
-#else
-    (void) force;
-#endif
-}
-
-struct DynamicRamWatchdog {
-    std::mutex m;
-    std::condition_variable cv;
-    std::thread worker;
-    bool running = false;
-    bool stop = false;
-
-    void start() {
-#ifdef __linux__
-        std::lock_guard<std::mutex> lk(m);
-        if (running) { return; }
-        running = true;
-        worker = std::thread([this]() {
-            std::unique_lock<std::mutex> wlk(m);
-            while (!cv.wait_for(wlk, std::chrono::milliseconds(1500), [this]() { return stop; })) {
-                wlk.unlock();
-                if (moe_is_file_mapped && moe_pinned_layers.load(std::memory_order_relaxed) >= 0) {
-                    const bool busy = active_decodes.load(std::memory_order_relaxed) > 0;
-                    if (!busy || query_mem_available_bytes() < (argus_get_config().ram_reserve_bytes * 3) / 4) {
-                        std::unique_lock<std::mutex> mlk(moe_lock, std::try_to_lock);
-                        if (mlk.owns_lock()) { rebalance_ram_locked(false); }
-                    }
-                }
-                wlk.lock();
-            }
-        });
-#endif
-    }
-
-    ~DynamicRamWatchdog() {
-        {
-            std::lock_guard<std::mutex> lk(m);
-            stop = true;
-        }
-        cv.notify_all();
-        if (worker.joinable()) { worker.join(); }
-    }
-} ram_watchdog;
-} // namespace
-
-void argus_dynamic_ram_rebalance(bool force) {
-    if (!moe_is_file_mapped) { return; }
-    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    const int64_t prev_ms = last_rebalance_ms.load(std::memory_order_relaxed);
-    if (!force && (now_ms - prev_ms) < 500) { return; }
-    last_rebalance_ms.store(now_ms, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> guard(moe_lock);
-    rebalance_ram_locked(force);
-}
-
-ArgusDecodeScope::ArgusDecodeScope(uint32_t n_tokens) {
-    if (active_decodes.fetch_add(1, std::memory_order_acq_rel) == 0) {
-        argus_dynamic_ram_rebalance(false);
-    }
-#ifdef __linux__
-    const int k = moe_pinned_layers.load(std::memory_order_relaxed);
-    if (n_tokens >= 32 && moe_is_file_mapped && k >= 0 && k < moe_total_layers) {
-        std::lock_guard<std::mutex> guard(moe_lock);
-        for (int il = k; il < std::min(moe_total_layers, k + 2); ++il) {
-            argus_expert_cache_prefetch(moe_layers[il].tensors);
-        }
-    }
-#else
-    (void) n_tokens;
-#endif
-}
-
-ArgusDecodeScope::~ArgusDecodeScope() {
-    active_decodes.fetch_sub(1, std::memory_order_acq_rel);
-}
-
-void argus_expert_cache_prepare_p3() {
-#ifdef __linux__
-    const int k = moe_pinned_layers.load(std::memory_order_relaxed);
-    if (!moe_is_file_mapped || k < 0 || k >= moe_total_layers) { return; }
-    std::lock_guard<std::mutex> guard(moe_lock);
-    if (k + 2 < moe_total_layers) {
-        const int fd = !moe_vma_path.empty() ? open(moe_vma_path.c_str(), O_RDONLY) : -1;
-        for (int il = k + 2; il < moe_total_layers; ++il) {
-            for (ggml_tensor * t : moe_layers[il].tensors) { drop_tensor_file_pages(t, fd); }
-        }
-        if (fd >= 0) { close(fd); }
-    }
-    for (int il = k; il < std::min(moe_total_layers, k + 2); ++il) {
-        argus_expert_cache_prefetch(moe_layers[il].tensors);
-    }
-#endif
-}
-
-void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_layer) {
-    const ArgusConfig cfg = argus_get_config();
-    bool start_watchdog = false;
-    {
-        std::lock_guard<std::mutex> guard(moe_lock);
-        const int layers = std::min(n_layer, max_moe_layers);
-        moe_total_layers = layers;
-        moe_pinned_layers.store(-1, std::memory_order_relaxed);
-        const void * sample_host_ptr = nullptr;
-        ggml_backend_buffer_t sample_buf = nullptr;
-        for (int il = 0; il < layers; ++il) {
-            MoeLayerState & st = moe_layers[il];
-            st = MoeLayerState{};
-            st.tensors = argus_layer_experts(model_tensors, il);
-            for (ggml_tensor * t : st.tensors) {
-                if (t && t->data && t->ne[2] > 1) {
-                    st.n_experts = std::max(st.n_experts, static_cast<int>(t->ne[2]));
-                    if (!sample_host_ptr) { sample_host_ptr = t->data; sample_buf = t->buffer; }
-                }
-            }
-        }
-        moe_is_file_mapped = sample_host_ptr ? is_regular_file_vma(sample_host_ptr) : false;
-        if (!moe_is_file_mapped && sample_buf != nullptr) {
-            size_t count = 0, total_bytes = 0;
-            for (int il = 0; il < layers; ++il) {
-                for (ggml_tensor * t : moe_layers[il].tensors) {
-                    if (t && t->data) { ++count; total_bytes += ggml_nbytes(t); }
-                }
-            }
-            moe_was_random_advised = false;
-            if (count > 0) {
-                std::fprintf(stderr, "ARGUS Hetero Mem: %zu host expert tensors resident in active RAM (%.1f MiB, buffer=%s, zero SSD faults)\n",
-                             count, total_bytes / 1048576.0, ggml_backend_buffer_name(sample_buf));
-            }
-            return;
-        }
-        if (sample_host_ptr && moe_is_file_mapped) { reclaim_non_host_gguf_pages(model_tensors, layers, sample_host_ptr); }
-        if (!cfg.madv_random) {
-            const bool use_seq = (cfg.mmap_policy == 2);
-            size_t count = 0, total_bytes = 0;
-            for (int il = 0; il < layers; ++il) {
-                for (ggml_tensor * t : moe_layers[il].tensors) {
-                    if (t && t->data) {
-                        const size_t nbytes = ggml_nbytes(t);
-                        advise_range(t->data, nbytes, false, false, false, !use_seq, use_seq);
-                        ++count;
-                        total_bytes += nbytes;
-                    }
-                }
-            }
-            moe_was_random_advised = false;
-            if (count > 0) {
-                std::fprintf(stderr, "ARGUS MoE: %s applied to %zu host expert tensors (%.1f MiB)\n",
-                             use_seq ? "MADV_SEQUENTIAL" : "MADV_NORMAL", count, total_bytes / 1048576.0);
-            }
-            rebalance_ram_locked(true);
-            start_watchdog = cfg.dynamic_ram && moe_is_file_mapped;
-        } else {
-            size_t count = 0, total_bytes = 0;
-            for (int il = 0; il < layers; ++il) {
-                for (ggml_tensor * t : moe_layers[il].tensors) {
-                    if (!t || !t->data) { continue; }
-                    const size_t nbytes = ggml_nbytes(t);
-                    advise_range(t->data, nbytes, false, false, true, false);
-                    ++count;
-                    total_bytes += nbytes;
-                }
-            }
-            if (count > 0) {
-                moe_was_random_advised = true;
-                std::fprintf(stderr, "ARGUS MoE: MADV_RANDOM applied to %zu host expert tensors (%.1f MiB)\n",
-                             count, total_bytes / 1048576.0);
-            }
-        }
-    }
-    if (start_watchdog) { ram_watchdog.start(); }
-}
-
-ArgusMoeLayerResidency argus_moe_layer_residency(int il) {
-    ArgusMoeLayerResidency res{};
-    if (il < 0 || il >= max_moe_layers) { return res; }
-    std::lock_guard<std::mutex> guard(moe_lock);
-#ifdef __linux__
-    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    std::vector<unsigned char> vec;
-    for (ggml_tensor * t : moe_layers[il].tensors) {
-        if (!t || !t->data) { continue; }
-        const size_t len = ggml_nbytes(t);
-        res.total_bytes += len;
-        const uintptr_t raw = reinterpret_cast<uintptr_t>(t->data);
-        const uintptr_t beg = raw & ~(page_sz - 1);
-        const uintptr_t end = (raw + len + page_sz - 1) & ~(page_sz - 1);
-        const size_t npages = (end - beg) / page_sz;
-        if (npages == 0) { continue; }
-        vec.assign(npages, 0);
-        if (mincore(reinterpret_cast<void *>(beg), end - beg, vec.data()) == 0) {
-            size_t in_ram = 0;
-            for (unsigned char v : vec) { if (v & 1) { ++in_ram; } }
-            res.total_pages += npages;
-            res.resident_pages += in_ram;
-            res.resident_bytes += in_ram * page_sz;
-        }
-    }
-#endif
-    return res;
-}
-

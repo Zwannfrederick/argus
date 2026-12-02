@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from typing import Any, Callable, Dict, List, Set
 from argus_cache.webui.compaction import format_history_search_results
 from argus_cache.webui.doc_markdown import convert_file_to_markdown, query_sections
 from argus_cache.webui.hermes_pc import PC_HINT_RE, PC_TOOL_NAMES, build_hermes_pc_schemas, execute_hermes_pc_tool
-from argus_cache.webui.permissions import PermissionBroker, build_unified_diff
+from argus_cache.webui.permissions import PermissionBroker, build_unified_diff, is_sensitive_path
 from argus_cache.webui.research_tools import PYTHON_HINT_RE, build_research_schemas, execute_research_tool
 from argus_cache.webui.store import StudioStore
 from argus_cache.webui.study_tools import build_study_schemas, execute_study_tool
@@ -49,6 +50,20 @@ _STUDY_HINT_RE = re.compile(
     r"flashcard|bilgi kart|ezber kart|ödev|odev)",
     re.IGNORECASE,
 )
+_MEMORY_HINT_RE = re.compile(
+    r"(aklında tut|aklinda tut|hafızaya|hafizaya|profilime kaydet|not et|unutma|"
+    r"bundan sonra|tercihim|uygulamanın adı|uygulamanin adi)",
+    re.IGNORECASE,
+)
+
+
+def _memory_schema() -> Dict[str, Any]:
+    return _fn(
+        "save_user_memory",
+        "Kullanıcı/PC hakkında kalıcı not (uygulama adı, tercih, kişi) kaydeder.",
+        {"note": {"type": "string"}, "section": {"type": "string"}},
+        ["note"],
+    )
 
 
 def _fn(name: str, desc: str, props: Dict[str, Any], req: List[str]) -> Dict[str, Any]:
@@ -61,12 +76,13 @@ def _fn(name: str, desc: str, props: Dict[str, Any], req: List[str]) -> Dict[str
 def _history_schema() -> Dict[str, Any]:
     return _fn(
         "search_chat_history",
-        "Sıkıştırılmış olsa bile silinmeyen tüm geçmiş mesajlarda ve yapılan işlemlerde sorgu veya #ID aralığı arar.",
+        "Sıkıştırılmış olsa bile silinmeyen geçmiş mesajlarda sorgu veya #ID aralığı arar (`all_sessions=true` tüm oturumlarda arar).",
         {
             "query": {"type": "string"},
             "start_id": {"type": "integer"},
             "end_id": {"type": "integer"},
             "limit": {"type": "integer"},
+            "all_sessions": {"type": "boolean"},
         },
         [],
     )
@@ -169,6 +185,7 @@ def build_tool_schemas(
     mode: str = "assistant",
     prompt: str = "",
     prefix_stable: bool = False,
+    vision_enabled: bool = False,
 ) -> List[Dict[str, Any]]:
     """Build deterministic OpenAI tool schemas.
 
@@ -176,7 +193,7 @@ def build_tool_schemas(
     depend strictly on session mode and explicit toggles — never on per-turn prompt regexes
     or message counts — so Token 0 of the Jinja KV prefix cache stays 100% invariant across turns.
     """
-    effective_web = web_mode if web_mode in ("auto", "always", "off") else ("auto" if enable_web else "off")
+    effective_web = "off" if not enable_web else (web_mode if web_mode in ("auto", "always", "off") else "auto")
 
     if prefix_stable:
         tools: List[Dict[str, Any]] = []
@@ -184,17 +201,21 @@ def build_tool_schemas(
             tools.extend(_web_schemas())
         if mode == "research":
             tools.extend(build_research_schemas())
-        elif mode in ("assistant", "study"):
+            tools.extend(build_study_schemas())
+        elif mode == "study":
             tools.append(build_research_schemas()[0])
-        if mode == "study":
             tools.extend(build_study_schemas())
         if pc_mode != "off" and (mode == "assistant" or pc_mode in ("always", "background", "foreground")):
-            tools.extend(build_hermes_pc_schemas())
-        tools.append(_history_schema())
-        tools.append(_doc_schema())
-        if mode in ("assistant", "draft") or has_workspace:
+            tools.extend(build_hermes_pc_schemas(vision_enabled=vision_enabled))
+        tools.append(_memory_schema())
+        if has_history:
+            tools.append(_history_schema())
+        if has_docs:
+            tools.append(_doc_schema())
+        if has_workspace or mode == "draft":
             tools.extend(_local_file_schemas())
-        tools.append(_canvas_schema())
+        if mode in ("study", "draft", "research") or has_canvas:
+            tools.append(_canvas_schema())
         return tools
 
     tools = []
@@ -218,7 +239,10 @@ def build_tool_schemas(
         mode == "assistant" and pc_mode == "auto" and (has_pc_history or bool(PC_HINT_RE.search(prompt)))
     )
     if want_pc:
-        tools.extend(build_hermes_pc_schemas())
+        tools.extend(build_hermes_pc_schemas(vision_enabled=vision_enabled))
+
+    if bool(_MEMORY_HINT_RE.search(prompt)):
+        tools.append(_memory_schema())
 
     if has_history or bool(_HISTORY_HINT_RE.search(prompt)):
         tools.append(_history_schema())
@@ -243,6 +267,7 @@ class ToolRunner:
     workspace_dir: str
     emit_event: Callable[[str, Dict[str, Any]], None]
     pc_mode: str = "background"
+    vision_enabled: bool = False
     citations: List[Dict[str, str]] = field(default_factory=list)
     verified_urls: Set[str] = field(default_factory=set)
     pc_state: Dict[str, Any] = field(default_factory=dict)
@@ -279,11 +304,14 @@ class ToolRunner:
                 seen = {c["url"] for c in self.citations}
                 max_r = int(args.get("max_results", 4 if len(q_list) > 1 else 5))
 
+                all_sources: Set[str] = set()
                 if len(q_list) == 1:
                     items = await web_search(q_list[0], max_results=max_r)
                     if not items:
                         return f"'{q_list[0]}' için sonuç bulunamadı."
                     for it in items:
+                        if it.get("source"):
+                            all_sources.add(str(it["source"]))
                         self.verified_urls.add(it["url"])
                         if it["url"] not in seen:
                             self.citations.append(it)
@@ -299,6 +327,8 @@ class ToolRunner:
                     sections: List[str] = []
                     for q_str, items in grouped:
                         for it in items:
+                            if it.get("source"):
+                                all_sources.add(str(it["source"]))
                             self.verified_urls.add(it["url"])
                             if it["url"] not in seen:
                                 self.citations.append(it)
@@ -314,8 +344,15 @@ class ToolRunner:
                     self.emit_event("citations", {"items": self.citations})
                     body = "\n\n".join(sections)
 
+                fallback_note = ""
+                if all_sources == {"wikipedia_fallback"}:
+                    fallback_note = (
+                        "UYARI: Genel web arama motoru (DuckDuckGo) yanıt vermediği için YALNIZCA Wikipedia yedek sonuçları döndü. "
+                        "Güncel haber, fiyat veya sürüm bilgisi için bu sonuca dayanma ve kullanıcıya açıkça bildir.\n\n"
+                    )
                 return (
-                    "Arama sonuçları (sayfa içi tam veri gerekiyorsa en uygun URL'ler için `read_webpage` çağır; "
+                    fallback_note
+                    + "Arama sonuçları (sayfa içi tam veri gerekiyorsa en uygun URL'ler için `read_webpage` çağır; "
                     "yeterliyse bu bulgularla kullanıcının sorusunu doğrudan yanıtla):\n\n"
                     + body
                 )
@@ -331,27 +368,46 @@ class ToolRunner:
                 focus = str(args.get("focus_query", "")).strip()
                 if len(u_list) > 1:
                     out = await read_webpages_parallel(u_list, focus_query=focus)
-                    for u in u_list:
-                        if "okunamadı" not in out:
+                    for u, part in zip(u_list[:5], out.split("\n\n---\n\n"), strict=False):
+                        if not part.startswith("Kaynak hatası") and not part.startswith("Sayfa okunamadı"):
                             self.verified_urls.add(u)
                     return out
                 if len(u_list) == 1:
                     out = await read_webpage(u_list[0], focus_query=focus)
-                    if not out.startswith("Sayfa okunamadı"):
+                    if not out.startswith(("Sayfa okunamadı", "Kaynak hatası")):
                         self.verified_urls.add(u_list[0])
                     return out
                 return "Okunacak `url` veya `urls` belirtilmedi."
 
+            if name == "save_user_memory":
+                note = str(args.get("note") or "").strip()
+                section = str(args.get("section") or "").strip()
+                if not note:
+                    return "Hata: Kaydedilecek `note` metni boş olamaz."
+                updated_md = self.store.append_memory(note, section=section)
+                self.emit_event("memory_updated", {"markdown": updated_md})
+                return f"Kalıcı kullanıcı/PC hafızasına kaydedildi: {note}"
+
             if name == "search_chat_history":
+                lim = max(1, min(20, int(args.get("limit", 8))))
+                query_str = str(args.get("query", "")).strip()
+                if bool(args.get("all_sessions")) and query_str:
+                    hits = self.store.search_all_sessions(query_str, limit=lim)
+                    if not hits:
+                        return f"Tüm oturumlarda '{query_str}' için eşleşme bulunamadı."
+                    blocks = [
+                        f"--- [Oturum: {h.get('session_title', '?')} | Mesaj #{h['id']} | {h['role']}]\n{(h.get('content') or '')[:900]}"
+                        for h in hits
+                    ]
+                    return f"Tüm Oturumlar Arşivi ({len(hits)} eşleşme):\n\n" + "\n\n".join(blocks)
                 sess = self.store.get_session(self.session_id)
                 if not sess:
                     return "Oturum bulunamadı."
                 s_id = int(args["start_id"]) if args.get("start_id") is not None else None
                 e_id = int(args["end_id"]) if args.get("end_id") is not None else None
-                lim = int(args.get("limit", 8))
                 matches = self.store.search_messages(
                     self.session_id,
-                    query=str(args.get("query", "")),
+                    query=query_str,
                     start_id=s_id,
                     end_id=e_id,
                     limit=lim,
@@ -413,23 +469,31 @@ class ToolRunner:
                     return f"Kullanıcı '{target}' klasöründe arama izni vermedi."
                 rg = shutil.which("rg")
                 if rg and target.exists():
-                    res = subprocess.run(
-                        [rg, "-n", "-i", "--max-count", "4", "--max-filesize", "1M", q, str(target)],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                    )
-                    out = "\n".join(res.stdout.splitlines()[:50]).strip()
+                    def _run_rg() -> str:
+                        res = subprocess.run(
+                            [rg, "-n", "-i", "--max-count", "4", "--max-filesize", "1M", "--", q, str(target)],
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                        )
+                        return "\n".join(res.stdout.splitlines()[:50]).strip()
+
+                    out = await asyncio.to_thread(_run_rg)
                     return out or f"'{q}' için eşleşme bulunamadı."
-                hits: List[str] = []
-                for root_dir, dirs, files in os.walk(target):
-                    dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules" and d != ".venv"]
-                    for fn in files:
-                        fp = Path(root_dir) / fn
-                        if q.lower() in fn.lower():
-                            hits.append(f"[DOSYA] {fp}")
-                        if len(hits) >= 40:
-                            break
+
+                def _walk_search() -> List[str]:
+                    hits: List[str] = []
+                    for root_dir, dirs, files in os.walk(target):
+                        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules" and d != ".venv"]
+                        for fn in files:
+                            fp = Path(root_dir) / fn
+                            if q.lower() in fn.lower():
+                                hits.append(f"[DOSYA] {fp}")
+                            if len(hits) >= 40:
+                                return hits
+                    return hits
+
+                hits = await asyncio.to_thread(_walk_search)
                 return "\n".join(hits) if hits else f"'{q}' için eşleşme bulunamadı."
 
             if name == "read_local_file":
@@ -451,7 +515,7 @@ class ToolRunner:
                 end_l = max(start_l, int(args.get("end_line", 160)))
                 query = str(args.get("query", "")).strip()
                 if target.suffix.lower() in _BINARY_DOC_EXTS:
-                    conv = convert_file_to_markdown(target)
+                    conv = await asyncio.to_thread(convert_file_to_markdown, target)
                     if len(conv.markdown) <= 9_500 and not query:
                         return conv.markdown
                     sec_dicts = [s.to_dict() for s in conv.sections]
@@ -459,7 +523,8 @@ class ToolRunner:
                     picked = query_sections(sec_dicts, query=query, start=start_l, end=min(end_l, start_l + 3))
                     return f"# {conv.title} (Markdown Dönüşümü — {len(conv.sections)} bölüm)\nİÇİNDEKİLER:\n{outline}\n\n{picked}"
 
-                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                raw_text = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+                lines = raw_text.splitlines()
                 end_clamped = min(len(lines), min(end_l, start_l + 220))
                 numbered = [f"{idx:>4}: {lines[idx - 1]}" for idx in range(start_l, end_clamped + 1)]
                 return (
@@ -469,10 +534,17 @@ class ToolRunner:
 
             if name == "write_local_file":
                 target = self._resolve_path(str(args.get("path", "")))
+                if is_sensitive_path(target):
+                    raise PermissionError(f"Hassas dosya/dizin erişimi güvenlik politikası gereği engellendi: {target}")
                 content = str(args.get("content", ""))
-                old_text = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else None
+                can_preview_old = self.broker.can_read_immediately(self.session_id, target, self.workspace_dir or None)
+                old_text = (
+                    await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
+                    if (can_preview_old and target.is_file())
+                    else None
+                )
                 diff = build_unified_diff(target, old_text, content)
-                action_label = "Dosya güncelleme" if old_text is not None else "Yeni dosya oluşturma"
+                action_label = "Dosya güncelleme" if target.is_file() else "Yeni dosya oluşturma"
                 allowed = await self.broker.ensure_permission(
                     session_id=self.session_id,
                     operation="write",
@@ -485,16 +557,30 @@ class ToolRunner:
                 if not allowed:
                     return f"Kullanıcı '{target}' dosyasına yazma işlemini reddetti."
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                await asyncio.to_thread(target.write_text, content, encoding="utf-8")
                 return f"Başarıyla kaydedildi: {target} ({len(content)} karakter)."
 
             if name == "edit_local_file":
                 target = self._resolve_path(str(args.get("path", "")))
+                if is_sensitive_path(target):
+                    raise PermissionError(f"Hassas dosya/dizin erişimi güvenlik politikası gereği engellendi: {target}")
+                if not self.broker.can_read_immediately(self.session_id, target, self.workspace_dir or None):
+                    can_read = await self.broker.ensure_permission(
+                        session_id=self.session_id,
+                        operation="read",
+                        target=target,
+                        workspace_dir=self.workspace_dir or None,
+                        summary=f"Düzenleme öncesi dosya okuma: {target}",
+                        diff_preview="",
+                        emit_event=self.emit_event,
+                    )
+                    if not can_read:
+                        return f"Kullanıcı '{target}' dosyasını okuma/düzenleme izni vermedi."
                 if not target.is_file():
                     return f"Düzenlenecek dosya bulunamadı: {target}"
                 old_snippet = str(args.get("old_text", ""))
                 new_snippet = str(args.get("new_text", ""))
-                existing = target.read_text(encoding="utf-8", errors="replace")
+                existing = await asyncio.to_thread(target.read_text, encoding="utf-8", errors="replace")
                 if old_snippet not in existing:
                     return f"old_text '{target.name}' içinde birebir bulunamadı. Önce read_local_file ile güncel satırları kontrol et."
                 updated = existing.replace(old_snippet, new_snippet, 1)
@@ -510,7 +596,7 @@ class ToolRunner:
                 )
                 if not allowed:
                     return f"Kullanıcı '{target}' düzenlemesini reddetti."
-                target.write_text(updated, encoding="utf-8")
+                await asyncio.to_thread(target.write_text, updated, encoding="utf-8")
                 return f"Başarıyla düzenlendi: {target}"
 
             if name == "update_canvas":
@@ -553,6 +639,7 @@ class ToolRunner:
                     pc_state=self.pc_state,
                     emit_event=self.emit_event,
                     pc_mode=self.pc_mode,
+                    vision_enabled=self.vision_enabled,
                 )
 
             return f"Bilinmeyen araç: {name}"

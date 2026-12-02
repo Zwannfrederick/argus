@@ -30,8 +30,8 @@ struct ArgusConfig {
     bool madv_random = false;        // ARGUS_MADV_RANDOM=1: apply POSIX_MADV_RANDOM to host MoE expert tensors
     bool hetero_sched = false;       // ARGUS_HETERO_SCHED=1: adaptive VRAM/ubatch reservation + async split DMA (or auto_mode)
     bool hetero_overlap = false;     // ARGUS_HETERO_OVERLAP=1: parallel GPU shared-expert & CPU routed-expert execution (or auto_mode)
-    int64_t p3_min_tokens = 128;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (64/128/256/512 or "auto")
-    bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto" (residency-aware 64..128)
+    int64_t p3_min_tokens = 256;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (64/128/256/512 or "auto")
+    bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto" (residency-aware 64..256)
     bool p3_log = false;             // ARGUS_P3_LOG=1: log every P3 sub-batch engagement to stderr for benchmarking
     int mmap_policy = 0;             // ARGUS_MMAP_POLICY: 0=default(madv_random), 1=normal, 2=sequential
     bool dynamic_ram = true;         // ARGUS_DYNAMIC_RAM=1: elastic host MoE RAM window expanding/shrinking with MemAvailable
@@ -54,6 +54,10 @@ inline bool & has_override_slot() {
     return flag;
 }
 
+inline bool str_eq(const char * a, const char * b) {
+    return a && std::strcmp(a, b) == 0;
+}
+
 inline size_t parse_bytes(const char * name, const char * text) {
     size_t value = 0;
     const char * end = text + std::strlen(text);
@@ -62,10 +66,10 @@ inline size_t parse_bytes(const char * name, const char * text) {
         throw std::invalid_argument(std::string(name) + " must be a byte count");
     }
     if (*parsed.ptr) {
-        const std::string suffix(parsed.ptr);
-        if (suffix == "K" || suffix == "k" || suffix == "KiB") { value <<= 10; }
-        else if (suffix == "M" || suffix == "m" || suffix == "MiB") { value <<= 20; }
-        else if (suffix == "G" || suffix == "g" || suffix == "GiB") { value <<= 30; }
+        const char * suffix = parsed.ptr;
+        if (str_eq(suffix, "K") || str_eq(suffix, "k") || str_eq(suffix, "KiB")) { value <<= 10; }
+        else if (str_eq(suffix, "M") || str_eq(suffix, "m") || str_eq(suffix, "MiB")) { value <<= 20; }
+        else if (str_eq(suffix, "G") || str_eq(suffix, "g") || str_eq(suffix, "GiB")) { value <<= 30; }
         else { throw std::invalid_argument(std::string(name) + " must be a byte count"); }
     }
     return value;
@@ -73,8 +77,8 @@ inline size_t parse_bytes(const char * name, const char * text) {
 
 inline bool parse_auto_flag() {
     const char * text = std::getenv("ARGUS_AUTO");
-    if (!text || !*text || std::string(text) == "0" || std::string(text) == "off") { return false; }
-    if (std::string(text) == "1" || std::string(text) == "on") { return true; }
+    if (!text || !*text || str_eq(text, "0") || str_eq(text, "off")) { return false; }
+    if (str_eq(text, "1") || str_eq(text, "on")) { return true; }
     throw std::invalid_argument("ARGUS_AUTO must be 0, 1, off, or on");
 }
 } // namespace argus_detail
@@ -92,6 +96,7 @@ inline void argus_reset_config() {
 }
 
 inline ArgusConfig argus_get_config() {
+    using argus_detail::str_eq;
     {
         std::lock_guard<std::mutex> guard(argus_detail::config_mutex());
         if (argus_detail::has_override_slot()) { return argus_detail::override_slot(); }
@@ -100,8 +105,8 @@ inline ArgusConfig argus_get_config() {
     cfg.auto_mode = argus_detail::parse_auto_flag();
 
     if (const char * k1 = std::getenv("ARGUS_KV_CPU_ATTENTION"); k1 && *k1) {
-        if (std::string(k1) == "k1") { cfg.k1_enabled = true; }
-        else if (std::string(k1) == "stock") { cfg.k1_enabled = false; }
+        if (str_eq(k1, "k1")) { cfg.k1_enabled = true; }
+        else if (str_eq(k1, "stock")) { cfg.k1_enabled = false; }
         else { throw std::runtime_error("ARGUS_KV_CPU_ATTENTION must be stock or k1"); }
     } else {
         cfg.k1_enabled = cfg.auto_mode;
@@ -117,7 +122,7 @@ inline ArgusConfig argus_get_config() {
     }
 
     if (const char * vb = std::getenv("ARGUS_KV_VRAM_BYTES"); vb && *vb) {
-        if (std::string(vb) == "auto") { cfg.vram_auto = true; }
+        if (str_eq(vb, "auto")) { cfg.vram_auto = true; }
         else { cfg.vram_bytes = argus_detail::parse_bytes("ARGUS_KV_VRAM_BYTES", vb); }
     } else if (cfg.auto_mode) {
         cfg.vram_auto = true;
@@ -129,16 +134,16 @@ inline ArgusConfig argus_get_config() {
     }
 
     if (const char * pf = std::getenv("ARGUS_KV_PREFILL"); pf && *pf) {
-        if (std::string(pf) == "gpu") { cfg.prefill_on_gpu = true; }
-        else if (std::string(pf) == "cpu") { cfg.prefill_on_gpu = false; }
+        if (str_eq(pf, "gpu")) { cfg.prefill_on_gpu = true; }
+        else if (str_eq(pf, "cpu")) { cfg.prefill_on_gpu = false; }
         else { throw std::runtime_error("ARGUS_KV_PREFILL must be cpu or gpu"); }
     } else {
         cfg.prefill_on_gpu = cfg.auto_mode;
     }
 
     if (const char * lp = std::getenv("ARGUS_PREFILL"); lp && *lp) {
-        if (std::string(lp) == "layers") { cfg.layer_prefill = true; }
-        else if (std::string(lp) == "batches") { cfg.layer_prefill = false; }
+        if (str_eq(lp, "layers")) { cfg.layer_prefill = true; }
+        else if (str_eq(lp, "batches")) { cfg.layer_prefill = false; }
         else { throw std::runtime_error("ARGUS_PREFILL must be batches or layers"); }
     } else {
         cfg.layer_prefill = cfg.auto_mode;
@@ -154,33 +159,33 @@ inline ArgusConfig argus_get_config() {
     }
 
     if (const char * mr = std::getenv("ARGUS_MADV_RANDOM"); mr && *mr) {
-        if (std::string(mr) == "1" || std::string(mr) == "on") { cfg.madv_random = true; }
-        else if (std::string(mr) == "0" || std::string(mr) == "off") { cfg.madv_random = false; }
+        if (str_eq(mr, "1") || str_eq(mr, "on")) { cfg.madv_random = true; }
+        else if (str_eq(mr, "0") || str_eq(mr, "off")) { cfg.madv_random = false; }
         else { throw std::runtime_error("ARGUS_MADV_RANDOM must be 0, 1, off, or on"); }
     } else {
         cfg.madv_random = cfg.auto_mode || cfg.k1_enabled;
     }
 
     if (const char * hs = std::getenv("ARGUS_HETERO_SCHED"); hs && *hs) {
-        if (std::string(hs) == "1" || std::string(hs) == "on") { cfg.hetero_sched = true; }
-        else if (std::string(hs) == "0" || std::string(hs) == "off") { cfg.hetero_sched = false; }
+        if (str_eq(hs, "1") || str_eq(hs, "on")) { cfg.hetero_sched = true; }
+        else if (str_eq(hs, "0") || str_eq(hs, "off")) { cfg.hetero_sched = false; }
         else { throw std::runtime_error("ARGUS_HETERO_SCHED must be 0, 1, off, or on"); }
     } else {
         cfg.hetero_sched = cfg.auto_mode;
     }
 
     if (const char * ho = std::getenv("ARGUS_HETERO_OVERLAP"); ho && *ho) {
-        if (std::string(ho) == "1" || std::string(ho) == "on") { cfg.hetero_overlap = true; }
-        else if (std::string(ho) == "0" || std::string(ho) == "off") { cfg.hetero_overlap = false; }
+        if (str_eq(ho, "1") || str_eq(ho, "on")) { cfg.hetero_overlap = true; }
+        else if (str_eq(ho, "0") || str_eq(ho, "off")) { cfg.hetero_overlap = false; }
         else { throw std::runtime_error("ARGUS_HETERO_OVERLAP must be 0, 1, off, or on"); }
     } else {
         cfg.hetero_overlap = cfg.auto_mode || cfg.hetero_sched;
     }
 
     if (const char * pm = std::getenv("ARGUS_P3_MIN_TOKENS"); pm && *pm) {
-        if (std::string(pm) == "auto") {
+        if (str_eq(pm, "auto")) {
             cfg.p3_adaptive = true;
-            cfg.p3_min_tokens = 128;
+            cfg.p3_min_tokens = 256;
         } else {
             char * end = nullptr;
             const long val = std::strtol(pm, &end, 10);
@@ -193,22 +198,21 @@ inline ArgusConfig argus_get_config() {
     }
 
     if (const char * pl = std::getenv("ARGUS_P3_LOG"); pl && *pl) {
-        if (std::string(pl) == "1" || std::string(pl) == "on") { cfg.p3_log = true; }
-        else if (std::string(pl) == "0" || std::string(pl) == "off") { cfg.p3_log = false; }
+        if (str_eq(pl, "1") || str_eq(pl, "on")) { cfg.p3_log = true; }
+        else if (str_eq(pl, "0") || str_eq(pl, "off")) { cfg.p3_log = false; }
         else { throw std::runtime_error("ARGUS_P3_LOG must be 0, 1, off, or on"); }
     }
 
     if (const char * pol = std::getenv("ARGUS_MMAP_POLICY"); pol && *pol) {
-        const std::string s(pol);
-        if (s == "random")          { cfg.madv_random = true;  cfg.mmap_policy = 0; }
-        else if (s == "normal")     { cfg.madv_random = false; cfg.mmap_policy = 1; }
-        else if (s == "sequential") { cfg.madv_random = false; cfg.mmap_policy = 2; }
+        if (str_eq(pol, "random"))          { cfg.madv_random = true;  cfg.mmap_policy = 0; }
+        else if (str_eq(pol, "normal"))     { cfg.madv_random = false; cfg.mmap_policy = 1; }
+        else if (str_eq(pol, "sequential")) { cfg.madv_random = false; cfg.mmap_policy = 2; }
         else { throw std::runtime_error("ARGUS_MMAP_POLICY must be random, normal, or sequential"); }
     }
 
     if (const char * dr = std::getenv("ARGUS_DYNAMIC_RAM"); dr && *dr) {
-        if (std::string(dr) == "1" || std::string(dr) == "on") { cfg.dynamic_ram = true; }
-        else if (std::string(dr) == "0" || std::string(dr) == "off") { cfg.dynamic_ram = false; }
+        if (str_eq(dr, "1") || str_eq(dr, "on")) { cfg.dynamic_ram = true; }
+        else if (str_eq(dr, "0") || str_eq(dr, "off")) { cfg.dynamic_ram = false; }
         else { throw std::runtime_error("ARGUS_DYNAMIC_RAM must be 0, 1, off, or on"); }
     }
 

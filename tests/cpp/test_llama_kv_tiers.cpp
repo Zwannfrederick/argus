@@ -55,8 +55,20 @@ int main(int argc, char ** argv) try {
     std::FILE * out = std::fopen(argv[3], "wb");
     require(out, "open output");
     int steps = 0;
+    auto * batch = llama_batch_ext_init(ctx);
+    require(batch, "batch_ext_init");
     auto decode = [&](std::vector<llama_token> tokens) {
-        require(llama_decode(ctx, llama_batch_get_one(tokens.data(), tokens.size())) == 0, "decode");
+        llama_batch_ext_clear(batch);
+        llama_pos pos = llama_memory_seq_pos_max(llama_get_memory(ctx), 0) + 1;
+        int32_t last_idx = -1;
+        for (llama_token tok : tokens) {
+            last_idx = llama_batch_ext_add_token(batch, 0, tok);
+            require(last_idx >= 0, "batch_ext_add_token");
+            require(llama_batch_ext_set_pos(batch, last_idx, &pos), "batch_ext_set_pos");
+            ++pos;
+        }
+        require(last_idx >= 0 && llama_batch_ext_set_output_logits(batch, last_idx, true), "set_output_logits");
+        require(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0, "decode");
         const float * logits = llama_get_logits_ith(ctx, -1);
         require(std::fwrite(logits, sizeof(float), vocabulary, out) == static_cast<size_t>(vocabulary), "write");
         ++steps;
@@ -96,7 +108,22 @@ int main(int argc, char ** argv) try {
     require(llama_state_set_data(ctx, saved.data(), written) == written, "state restore");
     for (int step = 0; step < 4; ++step) { decode({token(step)}); }
 
+    // File-backed slot restore (POST /slots/0?action=save|restore path via llama_io_read_file):
+    // dirty the GPU mirror with unrelated tokens, drop only sequence metadata (seq_rm), and
+    // restore from file without zeroing tensor data — ~llama_io_read_file must refresh the mirror.
+    const std::string slot_path = std::string(argv[3]) + ".slot";
+    require(llama_state_seq_save_file(ctx, slot_path.c_str(), 0, nullptr, 0) > 0, "seq save file");
+    require(llama_memory_seq_rm(llama_get_memory(ctx), 0, -1, -1), "seq_rm dirty");
+    decode(std::vector<llama_token>(text_tokens.begin() + 200, text_tokens.begin() + 550));
+    require(llama_memory_seq_rm(llama_get_memory(ctx), 0, -1, -1), "seq_rm restore");
+    llama_token dummy_tok = 0;
+    size_t n_tok_out = 0;
+    require(llama_state_seq_load_file(ctx, slot_path.c_str(), 0, &dummy_tok, 1, &n_tok_out) > 0, "seq load file");
+    std::remove(slot_path.c_str());
+    for (int step = 0; step < 2; ++step) { decode({token(step)}); }
+
     std::fclose(out);
+    llama_batch_ext_free(batch);
     llama_free(ctx);
     llama_model_free(model);
     llama_backend_free();

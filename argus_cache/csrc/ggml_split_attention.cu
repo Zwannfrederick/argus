@@ -45,6 +45,14 @@ void reset_gpu_stats() {
     for (auto & ns : gpu_kernel_ns) { ns.store(0, std::memory_order_relaxed); }
 }
 
+bool profile_kernels_enabled() {
+    static const bool enabled = [] {
+        const char * prof = std::getenv("ARGUS_PROFILE_KERNELS");
+        return prof && std::strcmp(prof, "1") == 0;
+    }();
+    return enabled;
+}
+
 struct Problem {
     const char * q; size_t q_head, q_token;
     const char * k; size_t k_head, k_cell;
@@ -136,14 +144,15 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
         q_shared[rr][d] = reinterpret_cast<const float *>(p.q + head * p.q_head + t * p.q_token)[d];
     }
 
+    const int c0 = chunk * chunk_cells, c_end = min(c0 + chunk_cells, p.cells);
     if (r == 0) {
-        int found = 0;
+        int found = c0 - 1;
         const int min_tok = row0 / p.group;
         const int max_tok = (row0 + rows - 1) / p.group;
-        for (int c_base = p.cells - 1; c_base >= 0; c_base -= 32) {
+        for (int c_base = c_end - 1; c_base >= c0; c_base -= 32) {
             const int c_idx = c_base - lane;
             bool ok = false;
-            if (c_idx >= 0) {
+            if (c_idx >= c0) {
                 for (int tk = min_tok; tk <= max_tok; ++tk) {
                     if (bias_at(p, tk, c_idx) != -INFINITY) { ok = true; break; }
                 }
@@ -157,12 +166,11 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
         if (lane == 0) { shared_last_valid_cell = found; }
     }
     __syncthreads();
-    const int last_valid_cell = shared_last_valid_cell;
 
     float m = -INFINITY, l = 0.0f, acc[E];
     #pragma unroll
     for (int e = 0; e < E; ++e) { acc[e] = 0.0f; }
-    const int c0 = chunk * chunk_cells, c1 = min(min(c0 + chunk_cells, p.cells), last_valid_cell + 1);
+    const int c1 = shared_last_valid_cell + 1;
     const int cell = lane / lanes_per_cell, part = lane % lanes_per_cell;
 
     for (int t0 = c0; t0 < c1; t0 += T) {
@@ -228,8 +236,8 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
 // grid (rows total), block 256: merge the chunks of one row in chunk order. With group > 0
 // the row is normalized and written to its (head, token) place in [dv, n_head, n_tokens];
 // otherwise it stays a partial in [rows][dv + 2].
-__global__ void reduce_partials(const float * partials, float * out, int chunks, int rows_total, int dv,
-                                int group, int n_head, int rows_per_head) {
+__global__ void reduce_partials(const float * partials, const float * sinks, float * out, int chunks, int rows_total,
+                                int dv, int group, int n_head, int rows_per_head) {
     const int row = blockIdx.x, stride = dv + 2;
     float max = -INFINITY, sum = 0.0f;
     float acc[2] = {0.0f, 0.0f};  // dv <= 512 over 256 threads
@@ -249,6 +257,14 @@ __global__ void reduce_partials(const float * partials, float * out, int chunks,
     if (group > 0) {
         const int head_kv = row / rows_per_head, r = row % rows_per_head;
         const int token = r / group, head = head_kv * group + r % group;
+        if (sinks) {
+            const float s = sinks[head];
+            const float merged = fmaxf(max, s);
+            const float keep = max == -INFINITY ? 0.0f : expf(max - merged);
+            #pragma unroll
+            for (int i = 0; i < 2; ++i) { acc[i] *= keep; }
+            sum = sum * keep + expf(s - merged);
+        }
         const float inverse = sum == 0.0f ? 0.0f : 1.0f / sum;
         float * result = out + (static_cast<size_t>(token) * n_head + head) * dv;
         #pragma unroll
@@ -362,12 +378,14 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
     if (argus_cuda_external_kind(dst) == argus_kind_partials_reduce) {
         // extra holds the query group of a final (normalized) result, 0 for a partial.
         const ggml_tensor * partials = dst->src[0];
+        const float * sinks = (argus_cuda_external_extra(dst) && dst->src[1])
+            ? static_cast<const float *>(dst->src[1]->data)
+            : nullptr;
         const int group = static_cast<int>(argus_cuda_external_extra(dst));
         const int rows_total = static_cast<int>(partials->ne[1]), dv = static_cast<int>(partials->ne[0] - 2);
         const int n_head = group ? static_cast<int>(dst->ne[1]) : 0;
         const int rows_per_head = group ? rows_total / (n_head / group) : 0;
-        const char * prof = std::getenv("ARGUS_PROFILE_KERNELS");
-        const bool do_prof = prof && std::strcmp(prof, "1") == 0;
+        const bool do_prof = profile_kernels_enabled();
         cudaEvent_t ev0 = nullptr, ev1 = nullptr;
         if (do_prof) {
             cudaEventCreate(&ev0);
@@ -375,7 +393,7 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
             cudaEventRecord(ev0, stream);
         }
         reduce_partials<<<static_cast<unsigned>(rows_total), 256, 0, stream>>>(
-            static_cast<const float *>(partials->data), static_cast<float *>(dst->data),
+            static_cast<const float *>(partials->data), sinks, static_cast<float *>(dst->data),
             static_cast<int>(partials->ne[2]), rows_total, dv, group, n_head, rows_per_head);
         check(cudaGetLastError());
         if (do_prof) {
@@ -394,8 +412,7 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
     }
     const Problem p = problem_of(dst);
     auto * partials = static_cast<float *>(dst->data);
-    const char * prof = std::getenv("ARGUS_PROFILE_KERNELS");
-    const bool do_prof = prof && std::strcmp(prof, "1") == 0;
+    const bool do_prof = profile_kernels_enabled();
     cudaEvent_t ev0 = nullptr, ev1 = nullptr;
     if (do_prof) {
         cudaEventCreate(&ev0);
@@ -425,7 +442,7 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
 
 namespace {
 ggml_tensor * decode_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
-                           int64_t mask_cell0, float scale, bool final) {
+                           int64_t mask_cell0, float scale, bool final, ggml_tensor * sinks = nullptr) {
     const int64_t d = k->ne[0];
     // F16 rows take 16-byte loads; Q8_0 / Q4_0 rows are read in 1- and 2-byte units.
     const auto kv_ok = [](const ggml_tensor * t) {
@@ -441,16 +458,18 @@ ggml_tensor * decode_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
         q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 && k->ne[1] == v->ne[1] && k->ne[2] == v->ne[2] &&
         k->ne[2] > 0 && q->ne[1] % k->ne[1] == 0 &&
         (mask->type == GGML_TYPE_F16 || mask->type == GGML_TYPE_F32) && mask->ne[1] >= q->ne[2] &&
-        mask_cell0 >= 0 && mask->ne[0] >= mask_cell0 + k->ne[2] && mask->ne[2] == 1 && mask->ne[3] == 1;
+        mask_cell0 >= 0 && mask->ne[0] >= mask_cell0 + k->ne[2] && mask->ne[2] == 1 && mask->ne[3] == 1 &&
+        (!sinks || (sinks->type == GGML_TYPE_F32 && sinks->ne[0] == q->ne[1] && ggml_is_contiguous(sinks)));
     if (!supported) { return nullptr; }
     const int64_t rows_total = q->ne[1] * q->ne[2], group = q->ne[1] / k->ne[1];
     const int64_t chunks = (k->ne[2] + chunk_cells - 1) / chunk_cells;
     ggml_tensor * inputs[] = {q, k, v, mask};
     ggml_tensor * partials = argus_cuda_external_op(ctx, d + 2, rows_total, chunks, inputs, 4,
                                                     argus_kind_decode_partials, scale, mask_cell0);
-    ggml_tensor * reduce_inputs[] = {partials};
+    ggml_tensor * reduce_inputs[] = {partials, sinks};
     if (final) {
-        return argus_cuda_external_op(ctx, d, q->ne[1], q->ne[2], reduce_inputs, 1, argus_kind_partials_reduce, 0.0f, group);
+        return argus_cuda_external_op(ctx, d, q->ne[1], q->ne[2], reduce_inputs, sinks ? 2 : 1,
+                                      argus_kind_partials_reduce, 0.0f, group);
     }
     return argus_cuda_external_op(ctx, d + 2, rows_total, 1, reduce_inputs, 1, argus_kind_partials_reduce, 0.0f, 0);
 }
@@ -458,12 +477,12 @@ ggml_tensor * decode_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k,
 
 ggml_tensor * argus_ggml_cuda_decode_partials(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
                                               ggml_tensor * mask, int64_t mask_cell0, float scale) {
-    return decode_graph(ctx, q, k, v, mask, mask_cell0, scale, false);
+    return decode_graph(ctx, q, k, v, mask, mask_cell0, scale, false, nullptr);
 }
 
 ggml_tensor * argus_ggml_cuda_decode_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
-                                               ggml_tensor * mask, float scale) {
-    return decode_graph(ctx, q, k, v, mask, 0, scale, true);
+                                               ggml_tensor * mask, float scale, ggml_tensor * sinks) {
+    return decode_graph(ctx, q, k, v, mask, 0, scale, true, sinks);
 }
 
 ggml_tensor * argus_ggml_cuda_tier_append(ggml_context * ctx, ggml_tensor * mirror, ggml_tensor * rows,

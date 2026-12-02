@@ -804,3 +804,11 @@ def test_composer_placeholder_is_told_apart_from_a_typed_draft():
     from argus_cache.webui.hermes_vision import COMPOSER_EMPTY_LABEL, annotate_chat_lines
 
     assert annotate_chat_lines(["[Siz] Abo", COMPOSER_EMPTY_LABEL]) == ["[Siz] Abo", COMPOSER_EMPTY_LABEL]
+
+
+def test_scientific_python_sandbox_blocks_webbrowser():
+    """Leading-space typo in _BANNED_PY_MODULES used to let `import webbrowser` bypass the sandbox."""
+    from argus_cache.webui.research_tools import run_scientific_python
+
+    out = run_scientific_python("import webbrowser\nprint('escaped')")
+    assert "Güvenlik sınırı" in out and "webbrowser" in out

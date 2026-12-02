@@ -34,9 +34,11 @@ class StudioStore:
         self.docs_dir = self.base_dir / "docs"
         self.notes_dir = self.base_dir / "notes"
         self.screenshots_dir = self.base_dir / "screenshots"
+        self.images_dir = self.base_dir / "images"
         self.research_dir = self.base_dir / "research"
+        self.memory_path = self.base_dir / "memory.md"
         self.db_path = self.base_dir / "studio.db"
-        for d in (self.docs_dir, self.notes_dir, self.screenshots_dir, self.research_dir):
+        for d in (self.docs_dir, self.notes_dir, self.screenshots_dir, self.images_dir, self.research_dir):
             d.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -105,6 +107,7 @@ class StudioStore:
                 ("research_phase", "TEXT NOT NULL DEFAULT ''"),
                 ("study_quiz_json", "TEXT NOT NULL DEFAULT ''"),
                 ("study_flashcards_json", "TEXT NOT NULL DEFAULT ''"),
+                ("study_progress_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("custom_title", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for col_name, col_def in migrations:
@@ -115,6 +118,75 @@ class StudioStore:
             }
             if "timeline_json" not in msg_cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN timeline_json TEXT NOT NULL DEFAULT '[]'")
+            if "prompt_suffix" not in msg_cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN prompt_suffix TEXT NOT NULL DEFAULT ''")
+            self._init_fts(conn)
+
+    def _init_fts(self, conn: sqlite3.Connection) -> None:
+        try:
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                    msg_id UNINDEXED,
+                    session_id UNINDEXED,
+                    body,
+                    tokenize = 'unicode61 remove_diacritics 2'
+                )
+                """
+            )
+            indexed = conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0]
+            total = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            if indexed == 0 and total > 0:
+                rows = conn.execute(
+                    "SELECT id, session_id, content, tool_events_json, attachments_json FROM messages"
+                ).fetchall()
+                for r in rows:
+                    self._fts_insert(
+                        conn,
+                        int(r["id"]),
+                        str(r["session_id"]),
+                        str(r["content"] or ""),
+                        json.loads(r["tool_events_json"] or "[]"),
+                        json.loads(r["attachments_json"] or "[]"),
+                    )
+        except sqlite3.OperationalError:
+            pass
+
+    @staticmethod
+    def _fold_tr(text: str) -> str:
+        return (
+            (text or "")
+            .replace("İ", "i")
+            .replace("I", "ı")
+            .lower()
+            .translate(str.maketrans("çğıöşü", "cgiosu"))
+        )
+
+    @classmethod
+    def _fts_body(cls, content: str, tool_events: List[Dict[str, Any]], attachments: List[Dict[str, Any]]) -> str:
+        tool_blob = " ".join(
+            f"{t.get('name', '')} {t.get('arguments', '')} {t.get('preview', '')}"
+            for t in (tool_events or [])
+        )
+        att_blob = " ".join(a.get("filename", "") for a in (attachments or []))
+        return cls._fold_tr(f"{content or ''} {tool_blob} {att_blob}".strip())
+
+    def _fts_insert(
+        self,
+        conn: sqlite3.Connection,
+        msg_id: int,
+        session_id: str,
+        content: str,
+        tool_events: List[Dict[str, Any]],
+        attachments: List[Dict[str, Any]],
+    ) -> None:
+        try:
+            conn.execute(
+                "INSERT INTO messages_fts(msg_id, session_id, body) VALUES (?, ?, ?)",
+                (int(msg_id), session_id, self._fts_body(content, tool_events, attachments)),
+            )
+        except sqlite3.OperationalError:
+            pass
 
     def create_session(
         self,
@@ -170,11 +242,13 @@ class StudioStore:
         session["research_state_path"] = str(r_file)
         session["study_quiz"] = json.loads(session.pop("study_quiz_json", "") or "null")
         session["study_flashcards"] = json.loads(session.pop("study_flashcards_json", "") or "null")
+        session["study_progress"] = json.loads(session.pop("study_progress_json", "") or "{}")
         session["messages"] = [
             {
                 "id": m["id"],
                 "role": m["role"],
                 "content": m["content"],
+                "prompt_suffix": m["prompt_suffix"] if "prompt_suffix" in m.keys() else "",
                 "reasoning": m["reasoning"],
                 "citations": json.loads(m["citations_json"] or "[]"),
                 "tool_events": json.loads(m["tool_events_json"] or "[]"),
@@ -218,6 +292,7 @@ class StudioStore:
         research_phase: Optional[str] = None,
         study_quiz: Optional[Dict[str, Any]] = None,
         study_flashcards: Optional[Dict[str, Any]] = None,
+        study_progress: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         if research_state_md is not None:
             r_file = self.research_state_file(session_id)
@@ -242,6 +317,10 @@ class StudioStore:
                 "study_flashcards_json",
                 json.dumps(study_flashcards, ensure_ascii=False) if study_flashcards is not None else None,
             ),
+            (
+                "study_progress_json",
+                json.dumps(study_progress, ensure_ascii=False) if study_progress is not None else None,
+            ),
         ):
             if val is not None:
                 fields.append(f"{col} = ?")
@@ -254,10 +333,33 @@ class StudioStore:
     def delete_session(self, session_id: str) -> None:
         with self._connect() as conn:
             docs = conn.execute("SELECT md_path FROM documents WHERE session_id = ?", (session_id,)).fetchall()
+            msg_blobs = conn.execute(
+                "SELECT timeline_json, attachments_json FROM messages WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
             conn.execute("DELETE FROM documents WHERE session_id = ?", (session_id,))
+            try:
+                conn.execute("DELETE FROM messages_fts WHERE session_id = ?", (session_id,))
+            except sqlite3.OperationalError:
+                pass
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         for d in docs:
             Path(d["md_path"]).unlink(missing_ok=True)
+        for row in msg_blobs:
+            try:
+                for item in json.loads(row["timeline_json"] or "[]"):
+                    url = str(item.get("url") or "")
+                    if url.startswith("/screenshots/"):
+                        (self.screenshots_dir / Path(url).name).unlink(missing_ok=True)
+            except (TypeError, json.JSONDecodeError):
+                pass
+            try:
+                for att in json.loads(row["attachments_json"] or "[]"):
+                    url = str(att.get("url") or "")
+                    if url.startswith("/images/"):
+                        (self.images_dir / Path(url).name).unlink(missing_ok=True)
+            except (TypeError, json.JSONDecodeError):
+                pass
         r_file = self.research_state_file(session_id)
         if r_file.is_file():
             r_file.unlink(missing_ok=True)
@@ -266,32 +368,89 @@ class StudioStore:
             except OSError:
                 pass
 
+    def delete_messages_from(self, session_id: str, msg_id: int) -> int:
+        """Delete messages with id >= msg_id (for edit/regenerate) and clamp compaction pointer."""
+        now = time.time()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM messages WHERE session_id = ? AND id >= ?",
+                (session_id, int(msg_id)),
+            )
+            deleted = int(cur.rowcount or 0)
+            try:
+                conn.execute(
+                    "DELETE FROM messages_fts WHERE session_id = ? AND CAST(msg_id AS INTEGER) >= ?",
+                    (session_id, int(msg_id)),
+                )
+            except sqlite3.OperationalError:
+                pass
+            row = conn.execute(
+                "SELECT compacted_until_msg_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row and int(row["compacted_until_msg_id"] or 0) >= int(msg_id):
+                conn.execute(
+                    "UPDATE sessions SET compacted_summary = '', compacted_until_msg_id = 0, updated_at = ? WHERE id = ?",
+                    (now, session_id),
+                )
+            else:
+                conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+        return deleted
+
+    def get_memory(self) -> str:
+        if not self.memory_path.is_file():
+            return ""
+        try:
+            return self.memory_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+
+    def save_memory(self, markdown: str) -> str:
+        text = (markdown or "").strip()
+        self.memory_path.parent.mkdir(parents=True, exist_ok=True)
+        self.memory_path.write_text((text + "\n") if text else "", encoding="utf-8")
+        return text
+
+    def append_memory(self, note: str, *, section: str = "") -> str:
+        clean = (note or "").strip()
+        if not clean:
+            return self.get_memory()
+        existing = self.get_memory()
+        bullet = clean if clean.startswith(("-", "*")) else f"- {clean}"
+        if bullet.lower() in existing.lower():
+            return existing
+        prefix = f"### {section.strip()}\n" if section.strip() and f"### {section.strip()}" not in existing else ""
+        parts = [p for p in (existing, f"{prefix}{bullet}".strip()) if p]
+        return self.save_memory("\n".join(parts))
+
     def add_message(
         self,
         session_id: str,
         *,
         role: str,
         content: str,
+        prompt_suffix: str = "",
         reasoning: str = "",
         citations: Optional[List[Dict[str, Any]]] = None,
         tool_events: Optional[List[Dict[str, Any]]] = None,
         timeline: Optional[List[Dict[str, Any]]] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
         timings: Optional[Dict[str, Any]] = None,
-    ) -> None:
+    ) -> int:
         now = time.time()
         with self._connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO messages(
-                    session_id, role, content, reasoning,
+                    session_id, role, content, prompt_suffix, reasoning,
                     citations_json, tool_events_json, timeline_json, attachments_json, timings_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
                     role,
                     content,
+                    prompt_suffix,
                     reasoning,
                     json.dumps(citations or [], ensure_ascii=False),
                     json.dumps(tool_events or [], ensure_ascii=False),
@@ -301,7 +460,10 @@ class StudioStore:
                     now,
                 ),
             )
+            msg_id = int(cur.lastrowid or 0)
+            self._fts_insert(conn, msg_id, session_id, content, tool_events or [], attachments or [])
             conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+        return msg_id
 
     def save_document(
         self,
@@ -380,13 +542,30 @@ class StudioStore:
             hi = int(end_id) if end_id is not None else 10**12
             return [m for m in msgs if lo <= int(m["id"]) <= hi][:cap]
 
-        def _norm(s: str) -> str:
-            return s.replace("İ", "i").replace("I", "ı").lower()
-
-        q_clean = _norm(query.strip())
+        q_clean = self._fold_tr(query.strip())
         if not q_clean:
             return msgs[-cap:]
 
+        # 1. Fast SQLite FTS5 BM25 lookup (Turkish-folded + prefix match)
+        import re as _re
+
+        fts_terms = [t for t in _re.findall(r"[0-9a-z_]{2,}", q_clean) if t]
+        if fts_terms:
+            fts_q = " OR ".join(f'"{t}"*' for t in fts_terms[:8])
+            try:
+                with self._connect() as conn:
+                    rows = conn.execute(
+                        "SELECT CAST(msg_id AS INTEGER) AS mid FROM messages_fts "
+                        "WHERE session_id = ? AND body MATCH ? ORDER BY bm25(messages_fts) LIMIT ?",
+                        (session_id, fts_q, cap),
+                    ).fetchall()
+                hit_ids = {int(r["mid"]) for r in rows}
+                if hit_ids:
+                    return [m for m in msgs if int(m["id"]) in hit_ids][:cap]
+            except sqlite3.OperationalError:
+                pass
+
+        # 2. Fallback diacritic-folded scoring for punctuation/code tokens
         terms = [t for t in q_clean.split() if len(t) >= 2] or [q_clean]
         scored: List[tuple[int, Dict[str, Any]]] = []
         for m in msgs:
@@ -395,7 +574,7 @@ class StudioStore:
                 for t in (m.get("tool_events") or [])
             )
             att_blob = " ".join(a.get("filename", "") for a in (m.get("attachments") or []))
-            hay = _norm(f"{m['content']} {tool_blob} {att_blob}")
+            hay = self._fold_tr(f"{m['content']} {tool_blob} {att_blob}")
             score = (6 if q_clean in hay else 0) + sum(hay.count(t) for t in terms)
             if score > 0:
                 scored.append((score, m))
@@ -403,4 +582,32 @@ class StudioStore:
         scored.sort(key=lambda item: (item[0], item[1]["id"]), reverse=True)
         picked = sorted((m for _, m in scored[:cap]), key=lambda m: m["id"])
         return picked
+
+    def search_all_sessions(self, query: str, *, limit: int = 8) -> List[Dict[str, Any]]:
+        """BM25 full-text search across ALL preserved Studio sessions (Turkish-folded)."""
+        import re as _re
+
+        cap = max(1, min(20, int(limit)))
+        q_clean = self._fold_tr((query or "").strip())
+        fts_terms = [t for t in _re.findall(r"[0-9a-z_]{2,}", q_clean) if t]
+        if not fts_terms:
+            return []
+        fts_q = " OR ".join(f'"{t}"*' for t in fts_terms[:8])
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT m.id, m.session_id, m.role, m.content, s.title AS session_title
+                    FROM messages_fts f
+                    JOIN messages m ON m.id = CAST(f.msg_id AS INTEGER)
+                    JOIN sessions s ON s.id = m.session_id
+                    WHERE f.body MATCH ?
+                    ORDER BY bm25(messages_fts)
+                    LIMIT ?
+                    """,
+                    (fts_q, cap),
+                ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []
 

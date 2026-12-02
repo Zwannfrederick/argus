@@ -150,3 +150,138 @@ def test_argus_launch_coalesces_p3_prefill_passes(monkeypatch, tmp_path):
     _, env, _, _ = argus_service.plan_llama_server_launch(args)
 
     assert env["ARGUS_P3_COALESCE"] == "1"
+
+
+def test_plan_llama_server_launch_uses_loop_core_pinning_for_inkling2(monkeypatch, tmp_path):
+    """Looped MoE (inkling2_loop) gets loop-core GPU pinning via -ot when spare VRAM fits."""
+    from tests.test_adapters import _write_gguf_with_kv
+
+    gguf = tmp_path / "inkling2-mini.gguf"
+    swa_pattern = [True, True, True, True, True, False] * 2
+    tensors = [("token_embd.weight", 0), ("blk.0.attn_q.weight", 200 * 1048576)]
+    off = 600 * 1048576
+    for il in range(12):
+        tensors.append((f"blk.{il}.ffn_gate_exps.weight", off))
+        off += 500 * 1048576
+    _write_gguf_with_kv(
+        gguf,
+        kv_entries=[
+            ("general.architecture", 8, "inkling2_loop"),
+            ("inkling2_loop.block_count", 4, 12),
+            ("inkling2_loop.loop.start", 4, 3),
+            ("inkling2_loop.loop.end", 4, 9),
+            ("inkling2_loop.loop.count", 4, 3),
+            ("inkling2_loop.attention.head_count_kv", 4, 8),
+            ("inkling2_loop.attention.key_length", 4, 128),
+            ("inkling2_loop.attention.value_length", 4, 128),
+            ("inkling2_loop.attention.sliding_window", 4, 1024),
+            ("inkling2_loop.attention.sliding_window_pattern", 9, (7, swa_pattern)),
+        ],
+        tensors=tensors,
+        file_size_mib=off // 1048576 + 10,
+    )
+    binary = tmp_path / "llama-server"
+    binary.write_text("")
+    monkeypatch.setattr(argus_service, "ARGUS_LLAMA_SERVER", str(binary))
+    monkeypatch.setattr(argus_service, "resolve_llama_server_binary", lambda _: str(binary))
+    monkeypatch.setattr(
+        argus_service,
+        "get_vram_metrics",
+        lambda **kw: {"available": True, "free_mib": 3200.0, "total_mib": 4096.0, "used_mib": 896.0, "utilization_pct": 21.9, "gpu_name": "RTX 3050 Ti"},
+    )
+    args = argus_service.apply_config(
+        _Args(llama_server_model=str(gguf), num_ctx=32768),
+        config_path=tmp_path / "absent.json",
+    )
+
+    cmd, _, _, summary = argus_service.plan_llama_server_launch(args)
+
+    assert "-ot" in cmd
+    assert "--cpu-moe" not in cmd
+    assert "loop-core-gpu" in summary
+
+
+def test_stop_uses_configured_backend_port(monkeypatch, tmp_path):
+    """Non-systemd stop must target args.llama_server_port rather than hardcoded 8080."""
+    monkeypatch.setattr(argus_service, "_systemd_managed", lambda: False)
+    monkeypatch.setattr(argus_service, "PID_FILE", tmp_path / "gw.pid")
+    monkeypatch.setattr(argus_service, "BACKEND_PID_FILE", tmp_path / "be.pid")
+    probed = []
+
+    def _answering(port):
+        probed.append(port)
+        return len(probed) == 1
+
+    fuser_cmds = []
+    monkeypatch.setattr(argus_service, "_llama_server_answering", _answering)
+    monkeypatch.setattr(argus_service.subprocess, "run", lambda cmd, **kw: fuser_cmds.append(cmd))
+
+    argus_service.cmd_stop(_Args(port=8090, llama_server_port=8085))
+
+    assert probed[0] == 8085
+    assert ["fuser", "-k", "-TERM", "8085/tcp"] in fuser_cmds
+
+
+def test_plan_llama_server_launch_routes_inkling2_to_next_engine_and_accounts_mmproj(monkeypatch, tmp_path):
+    """inkling2_loop GGUFs auto-route to ARGUS_NEXT_LLAMA_SERVER with LD_LIBRARY_PATH and mmproj VRAM accounting."""
+    from tests.test_adapters import _write_gguf_with_kv
+
+    gguf = tmp_path / "inkling2-mini.gguf"
+    swa_pattern = [True, True, True, True, True, False] * 2
+    tensors = [("token_embd.weight", 0), ("blk.0.attn_q.weight", 200 * 1048576)]
+    off = 600 * 1048576
+    for il in range(12):
+        tensors.append((f"blk.{il}.ffn_gate_exps.weight", off))
+        off += 500 * 1048576
+    _write_gguf_with_kv(
+        gguf,
+        kv_entries=[
+            ("general.architecture", 8, "inkling2_loop"),
+            ("inkling2_loop.block_count", 4, 12),
+            ("inkling2_loop.loop.start", 4, 3),
+            ("inkling2_loop.loop.end", 4, 9),
+            ("inkling2_loop.loop.count", 4, 3),
+            ("inkling2_loop.attention.head_count_kv", 4, 8),
+            ("inkling2_loop.attention.key_length", 4, 128),
+            ("inkling2_loop.attention.value_length", 4, 128),
+            ("inkling2_loop.attention.sliding_window", 4, 1024),
+            ("inkling2_loop.attention.sliding_window_pattern", 9, (7, swa_pattern)),
+        ],
+        tensors=tensors,
+        file_size_mib=off // 1048576 + 10,
+    )
+    mmproj = tmp_path / "mmproj.gguf"
+    mmproj.write_bytes(b"\0" * (320 * 1048576 // 320))  # 1 MiB placeholder
+    v050_bin = tmp_path / "v050" / "llama-server"
+    v050_bin.parent.mkdir()
+    v050_bin.write_text("")
+    v050_bin.chmod(0o755)
+    next_bin = tmp_path / "next" / "llama-server"
+    next_bin.parent.mkdir()
+    next_bin.write_text("")
+    next_bin.chmod(0o755)
+
+    monkeypatch.setattr(argus_service, "ARGUS_LLAMA_SERVER", str(v050_bin))
+    monkeypatch.setattr(argus_service, "ARGUS_NEXT_LLAMA_SERVER", str(next_bin))
+    monkeypatch.setattr(argus_service, "resolve_llama_server_binary", lambda _: str(v050_bin))
+    monkeypatch.setattr(
+        argus_service,
+        "get_vram_metrics",
+        lambda **kw: {"available": True, "free_mib": 3500.0, "total_mib": 4096.0, "used_mib": 596.0, "utilization_pct": 14.6, "gpu_name": "RTX 3050 Ti"},
+    )
+    args = argus_service.apply_config(
+        _Args(llama_server_model=str(gguf), num_ctx=32768, mmproj=str(mmproj)),
+        config_path=tmp_path / "absent.json",
+    )
+
+    cmd, env, load_mode, summary = argus_service.plan_llama_server_launch(args)
+
+    assert cmd[0] == str(next_bin)
+    assert str(next_bin.parent) in env["LD_LIBRARY_PATH"]
+    assert env["ARGUS_P3_COALESCE"] == "1"
+    assert load_mode == "mmap"
+    assert "--no-op-offload" in cmd
+    assert "-ub" in cmd
+    assert "-ot" in cmd
+    assert "ARGUS-next CUDA" in summary
+    assert "loop-core-gpu" in summary

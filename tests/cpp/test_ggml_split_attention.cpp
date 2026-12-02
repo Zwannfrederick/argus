@@ -31,27 +31,29 @@ float mask_value(const Case & c, int64_t token, int64_t cell) {
     return cell < c.used - c.n_tokens + 1 + token ? 0.0f : -std::numeric_limits<float>::infinity();
 }
 
-double run(const Case & c) {
+double run(const Case & c, bool with_sinks = false) {
     ggml_backend_t gpu = ggml_backend_cuda_init(0), cpu = ggml_backend_cpu_init();
     require(gpu && cpu, "backends");
     ggml_backend_cpu_set_n_threads(cpu, 4);
-    ggml_context * host_ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
-    ggml_context * dev_ctx = ggml_init({ggml_tensor_overhead() * 8, nullptr, true});
+    ggml_context * host_ctx = ggml_init({ggml_tensor_overhead() * 10, nullptr, true});
+    ggml_context * dev_ctx = ggml_init({ggml_tensor_overhead() * 10, nullptr, true});
     auto * q = ggml_new_tensor_3d(host_ctx, GGML_TYPE_F32, c.d, c.n_head, c.n_tokens);
     auto * k = ggml_new_tensor_3d(host_ctx, GGML_TYPE_F16, c.d, c.n_head_kv, c.n_kv);
     auto * v = ggml_new_tensor_3d(host_ctx, GGML_TYPE_F16, c.d, c.n_head_kv, c.n_kv);
     auto * mask = ggml_new_tensor_2d(host_ctx, GGML_TYPE_F16, c.n_kv, c.n_tokens);
     auto * k_dev = ggml_new_tensor_3d(dev_ctx, GGML_TYPE_F16, c.d, c.n_head_kv, c.gpu_cells);
     auto * v_dev = ggml_new_tensor_3d(dev_ctx, GGML_TYPE_F16, c.d, c.n_head_kv, c.gpu_cells);
+    auto * sinks = with_sinks ? ggml_new_tensor_1d(dev_ctx, GGML_TYPE_F32, c.n_head) : nullptr;
     ggml_backend_buffer_t host_buf = ggml_backend_alloc_ctx_tensors(host_ctx, cpu);
     ggml_backend_buffer_t dev_buf = ggml_backend_alloc_ctx_tensors(dev_ctx, gpu);
 
     std::mt19937 rng(7);
     std::normal_distribution<float> normal(0.0f, 1.0f);
-    std::vector<float> qv(ggml_nelements(q)), kf(ggml_nelements(k)), vf(ggml_nelements(v));
+    std::vector<float> qv(ggml_nelements(q)), kf(ggml_nelements(k)), vf(ggml_nelements(v)), sv(with_sinks ? c.n_head : 0);
     for (auto & x : qv) { x = 2.0f * normal(rng); }
     for (auto & x : kf) { x = normal(rng); }
     for (auto & x : vf) { x = normal(rng); }
+    for (auto & x : sv) { x = 3.0f * normal(rng); }
     std::vector<ggml_fp16_t> kh(kf.size()), vh(vf.size()), mh(c.n_kv * c.n_tokens);
     ggml_fp32_to_fp16_row(kf.data(), kh.data(), kf.size());
     ggml_fp32_to_fp16_row(vf.data(), vh.data(), vf.size());
@@ -65,19 +67,20 @@ double run(const Case & c) {
     ggml_backend_tensor_set(mask, mh.data(), 0, ggml_nbytes(mask));
     ggml_backend_tensor_set(k_dev, kh.data(), 0, ggml_nbytes(k_dev));  // the mirror: first gpu_cells cells
     ggml_backend_tensor_set(v_dev, vh.data(), 0, ggml_nbytes(v_dev));
+    if (sinks) { ggml_backend_tensor_set(sinks, sv.data(), 0, ggml_nbytes(sinks)); }
 
     const float scale = 1.0f / std::sqrt(float(c.d));
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 64 + ggml_graph_overhead(), nullptr, true});
     ggml_tensor * out;
     if (c.gpu_cells == c.n_kv) {
-        out = argus_ggml_cuda_decode_attention(ctx, q, k_dev, v_dev, mask, scale);
+        out = argus_ggml_cuda_decode_attention(ctx, q, k_dev, v_dev, mask, scale, sinks);
     } else {
         ggml_tensor * prior = argus_ggml_cuda_decode_partials(ctx, q, k_dev, v_dev, mask, 0, scale);
         require(prior != nullptr, "GPU partials declined");
         const int64_t rest = c.n_kv - c.gpu_cells;
         ggml_tensor * k_host = ggml_view_3d(ctx, k, c.d, c.n_head_kv, rest, k->nb[1], k->nb[2], c.gpu_cells * k->nb[2]);
         ggml_tensor * v_host = ggml_view_3d(ctx, v, c.d, c.n_head_kv, rest, v->nb[1], v->nb[2], c.gpu_cells * v->nb[2]);
-        out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, c.gpu_cells, prior, scale);
+        out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, c.gpu_cells, prior, scale, sinks);
     }
     require(out != nullptr, "split attention declined");
     ggml_cgraph * graph = ggml_new_graph(ctx);
@@ -99,7 +102,7 @@ double run(const Case & c) {
     for (int64_t t = 0; t < c.n_tokens; ++t) {
         for (int64_t h = 0; h < c.n_head; ++h) {
             const int64_t hk = h / group;
-            double best = -INFINITY;
+            double best = with_sinks ? double(sv[h]) : -INFINITY;
             for (int64_t cell = 0; cell < c.n_kv; ++cell) {
                 double dot = 0.0;
                 for (int64_t i = 0; i < c.d; ++i) { dot += double(qv[(t * c.n_head + h) * c.d + i]) * kf[(cell * c.n_head_kv + hk) * c.d + i]; }
@@ -107,7 +110,7 @@ double run(const Case & c) {
                 best = std::max(best, scores[cell]);
             }
             std::fill(mixed.begin(), mixed.end(), 0.0);
-            double total = 0.0;
+            double total = with_sinks ? std::exp(double(sv[h]) - best) : 0.0;
             for (int64_t cell = 0; best != -INFINITY && cell < c.n_kv; ++cell) {
                 const double w = std::exp(scores[cell] - best);
                 total += w;
@@ -317,6 +320,13 @@ int main() try {
                     (long long) c.n_head, (long long) c.n_head_kv, (long long) c.n_kv, (long long) c.n_tokens,
                     (long long) c.gpu_cells, error);
         require(error < 2e-6, "split attention is not within fp32 rounding of the float64 reference");
+    }
+    // Inkling 2 Mini geometry (d=128, 24 Q / 8 KV) with attention sinks: full GPU mirror and GPU+CPU split.
+    for (const Case & sc : {Case{128, 24, 8, 1024, 2, 900, 1024}, Case{128, 24, 8, 2048, 2, 1800, 1024}}) {
+        const double serr = run(sc, true);
+        std::printf("sinks_split gpu_cells=%lld n_kv=%lld err=%.3g\n",
+                    (long long) sc.gpu_cells, (long long) sc.n_kv, serr);
+        require(serr < 2e-6, "split attention with sinks is not within fp32 rounding of float64 reference");
     }
     for (ggml_type ht : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
         std::vector<float> f16_mirror, quant_mirror;

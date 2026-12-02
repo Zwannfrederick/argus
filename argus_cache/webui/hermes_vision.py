@@ -301,7 +301,7 @@ def transient_target_focus(
                     target["at"] = active["at"]
                 break
             time.sleep(0.04)
-        time.sleep(0.16)
+        time.sleep(0.28)
         yield target
         if post_delay > 0:
             time.sleep(post_delay)
@@ -311,11 +311,20 @@ def transient_target_focus(
 
 
 def fast_click(wayland_ui: Any, x: int, y: int, button: str = "left", double: bool = False) -> Dict[str, Any]:
-    """Teleport Wayland cursor via Hyprland `movecursor` when available, avoiding 6-step relative drift."""
+    """Teleport Wayland cursor via Hyprland `movecursor`, emit a 1px uinput motion nudge so QtWebEngine/Electron
+    registers pointer focus on the target row, then press+release via `ydotool`."""
     if hypr_dispatch("movecursor", str(int(x)), str(int(y))):
-        time.sleep(0.04)
+        time.sleep(0.06)
         cur = wayland_ui.get_cursor_pos()
         if cur and abs(cur[0] - int(x)) <= 4 and abs(cur[1] - int(y)) <= 4:
+            # Force a real uinput motion event after IPC teleport so WebEngine clients accept the click.
+            env = {**os.environ, "YDOTOOL_SOCKET": getattr(wayland_ui, "YDOTOOL_SOCKET", "/tmp/.ydotool_socket")}
+            ydo = getattr(wayland_ui, "YDOTOOL_BIN", "/usr/bin/ydotool")
+            if os.path.exists(ydo):
+                subprocess.run([ydo, "mousemove", "-x", "1", "-y", "0"], capture_output=True, timeout=3, env=env)
+                time.sleep(0.04)
+                subprocess.run([ydo, "mousemove", "-x", "-1", "-y", "0"], capture_output=True, timeout=3, env=env)
+                time.sleep(0.05)
             return wayland_ui.click_at(int(x), int(y), button=button, double=double)
     return wayland_ui.click_at(int(x), int(y), button=button, double=double)
 
@@ -785,4 +794,33 @@ def fast_find_text(wayland_ui: Any, image_path: str, needle: str) -> List[Dict[s
     lines = fast_ocr_lines(wayland_ui, image_path)
     hits = wayland_ui._match_lines(lines, needle, wayland_ui._fold)
     return hits if hits else wayland_ui._match_lines(lines, needle, wayland_ui._fold_loose)
+
+
+def frame_content_sparse(image_path: str) -> bool:
+    """True when the main content region (right 65%, middle 78%) is still blank/loading (std < 5.0)."""
+    try:
+        from PIL import Image, ImageStat
+
+        with Image.open(image_path) as im:
+            w, h = im.size
+            if w < 16 or h < 16:
+                return True
+            crop = im.crop((int(w * 0.35), int(h * 0.12), w, int(h * 0.90))).convert("L")
+            thumb = crop.resize((120, 70), Image.Resampling.BILINEAR)
+            return float(ImageStat.Stat(thumb).stddev[0]) < 5.0
+    except Exception:
+        return False
+
+
+def frames_diff_score(path_a: str, path_b: str) -> float:
+    """Mean grayscale pixel delta (0..255) on a 160x90 thumbnail; <= 1.2 indicates an unchanged frame."""
+    try:
+        from PIL import Image, ImageChops, ImageStat
+
+        with Image.open(path_a) as ia, Image.open(path_b) as ib:
+            ta = ia.convert("L").resize((160, 90), Image.Resampling.BILINEAR)
+            tb = ib.convert("L").resize((160, 90), Image.Resampling.BILINEAR)
+            return float(ImageStat.Stat(ImageChops.difference(ta, tb)).mean[0])
+    except Exception:
+        return 99.0
 

@@ -1,0 +1,143 @@
+{
+  "timestamp": "2026-11-24T18:36:23+0300",
+  "model": "Inkling-2-Mini-Unbound-v2-Q4_K_M",
+  "hermes_os_ms": {
+    "active_ms": 8.84,
+    "clipboard_ms": 0.94,
+    "active_preview": "Aktif Pencere: [WS 2] antigravity — Argus AI İyileştirme Plan... (PID 2678)\n\nSeçili Metin (Primary):\nPlanlanan tüm 5 süt"
+  },
+  "props_argus_before": {
+    "enabled": true,
+    "auto": true,
+    "k1": true,
+    "p3_ready": false,
+    "p3_calls": 0,
+    "p3_tokens": 0,
+    "p3_arena_mib": 0.0,
+    "kv_mirror_cells": 0,
+    "kv_total_cells": 0,
+    "kv_mirror_mib": 0.0,
+    "kv_budget_mib": 0.0,
+    "s1_gpu_calls": 0,
+    "s1_split_calls": 0,
+    "k1_cpu_calls": 0,
+    "ram_pinned_layers": 24,
+    "ram_total_layers": 24,
+    "ram_pinned_mib": 15552.0,
+    "ram_total_mib": 15552.0,
+    "ram_reclaimed_mib": 784.3,
+    "ram_loop_prioritized": true,
+    "dynamic_ram": true,
+    "hetero_overlap": true
+  },
+  "s1_cold_turn1": {
+    "wall_s": 138.717,
+    "ttft_s": 138.308,
+    "slot_events": [
+      {
+        "status": "saved",
+        "filename": "sess_fb9d82a748e6_9e8a5b6f29.bin",
+        "n_saved": 2677,
+        "ms": 66.7
+      }
+    ],
+    "timings": {
+      "decode_tps": 8.8,
+      "prefill_tps": 19.9,
+      "cache_n": 0,
+      "prompt_n": 2620,
+      "predicted_n": 58
+    },
+    "reply": "4"
+  },
+  "s2_warm_base_restore_turn1": {
+    "wall_s": 38.941,
+    "ttft_s": 38.56,
+    "slot_events": [
+      {
+        "status": "base_restored",
+        "filename": "base_assistant_v1_wauto_pask_5ba96a_9e8a5b6f29.bin",
+        "n_restored": 2677,
+        "ms": 56.4
+      },
+      {
+        "status": "saved",
+        "filename": "sess_ee89ac9816b5_9e8a5b6f29.bin",
+        "n_saved": 2696,
+        "ms": 78.8
+      }
+    ],
+    "timings": {
+      "decode_tps": 8.8,
+      "prefill_tps": 19.0,
+      "cache_n": 2048,
+      "prompt_n": 572,
+      "predicted_n": 77
+    },
+    "reply": "8"
+  },
+  "s1_session_restore_turn2": {
+    "wall_s": 19.215,
+    "ttft_s": 17.275,
+    "slot_events": [
+      {
+        "status": "session_restored",
+        "filename": "sess_fb9d82a748e6_9e8a5b6f29.bin",
+        "n_restored": 2677,
+        "ms": 58.6
+      },
+      {
+        "status": "saved",
+        "filename": "sess_fb9d82a748e6_9e8a5b6f29.bin",
+        "n_saved": 2790,
+        "ms": 354.1
+      }
+    ],
+    "timings": {
+      "decode_tps": 8.8,
+      "prefill_tps": 13.7,
+      "cache_n": 2616,
+      "prompt_n": 27,
+      "predicted_n": 148
+    },
+    "reply": "Toplama işlemini (2+2) sordum."
+  },
+  "props_argus_after": {
+    "enabled": true,
+    "auto": true,
+    "k1": true,
+    "p3_ready": false,
+    "p3_calls": 0,
+    "p3_tokens": 0,
+    "p3_arena_mib": 0.0,
+    "kv_mirror_cells": 0,
+    "kv_total_cells": 0,
+    "kv_mirror_mib": 0.0,
+    "kv_budget_mib": 0.0,
+    "s1_gpu_calls": 0,
+    "s1_split_calls": 0,
+    "k1_cpu_calls": 0,
+    "ram_pinned_layers": 24,
+    "ram_total_layers": 24,
+    "ram_pinned_mib": 15552.0,
+    "ram_total_mib": 15552.0,
+    "ram_reclaimed_mib": 784.3,
+    "ram_loop_prioritized": true,
+    "dynamic_ram": true,
+    "hetero_overlap": true
+  },
+  "slot_cache_summary": {
+    "enabled": true,
+    "supported": true,
+    "saved_files": 3,
+    "total_mib": 558.6,
+    "max_gib": 4.0,
+    "active_session_id": "fb9d82a748e6",
+    "last_event": {
+      "status": "saved",
+      "filename": "sess_fb9d82a748e6_9e8a5b6f29.bin",
+      "n_saved": 2790,
+      "ms": 354.1
+    }
+  }
+}

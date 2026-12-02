@@ -65,7 +65,7 @@ void argus_kv_mirror_refresh(const ggml_tensor * host);
 // `cpu` (GGML would otherwise spread the CPU from K1 to its GPU neighbours).
 ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t sched, ggml_backend_t cpu,
                                         ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
-                                        bool unsupported_features, float scale);
+                                        bool unsupported_features, float scale, ggml_tensor * sinks = nullptr);
 
 // ARGUS manages the KV cache (ARGUS_KV_CPU_ATTENTION=k1 or ARGUS_KV_VRAM_BYTES set). Then
 // state of fixed size that every token reads in full (recurrent state, sliding-window

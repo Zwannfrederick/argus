@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 CTL_SCRIPT="$PROJECT_ROOT/scripts/argus_ctl.sh"
 TELEMETRY_SCRIPT="$PROJECT_ROOT/scripts/argus_telemetry_ui.py"
+QUICK_ASK_SCRIPT="$PROJECT_ROOT/scripts/argus_quick_ask.py"
 PYTHON_BIN="$PROJECT_ROOT/.venv/bin/python"
 ROFI_THEME="$HOME/.config/rofi/launchers/type-1/style-1.rasi"
 WAYBAR_SIGNAL=8
@@ -46,7 +47,7 @@ wait_and_notify_ready() {
         st=$("$CTL_SCRIPT" status --json 2>/dev/null | grep -o '"state": *"[^"]*"' | cut -d'"' -f4)
         if [ "$st" = "READY" ]; then
             refresh_waybar
-            notify-send -u normal -i "system-run" "ARGUS AI" "Hazır (128K) — ARGUS Studio :8090 aktif" 2>/dev/null || true
+            notify-send -u normal -i "system-run" "ARGUS AI" "Hazır — ARGUS Studio :8090 aktif" 2>/dev/null || true
             return 0
         fi
     done
@@ -55,7 +56,7 @@ wait_and_notify_ready() {
 }
 
 start_bg() {
-    notify-send -u normal -i "system-run" "ARGUS AI" "Başlatılıyor... (Qwen3.6 128K yükleniyor)" 2>/dev/null || true
+    notify-send -u normal -i "system-run" "ARGUS AI" "Başlatılıyor... (Yerel model yükleniyor)" 2>/dev/null || true
     "$CTL_SCRIPT" start >/dev/null 2>&1 &
     refresh_waybar
     (wait_and_notify_ready) >/dev/null 2>&1 &
@@ -89,6 +90,10 @@ open_web() {
     "$CTL_SCRIPT" web >/dev/null 2>&1 &
 }
 
+open_quick_ask() {
+    "$PYTHON_BIN" "$QUICK_ASK_SCRIPT" --popup >/dev/null 2>&1 &
+}
+
 open_menu() {
     if pgrep -x rofi >/dev/null 2>&1; then
         pkill -x rofi
@@ -102,7 +107,8 @@ open_menu() {
 
     if [ "$current_state" = "READY" ]; then
         prompt="󱚣 ARGUS (AKTİF${ctx_tag:+ · $ctx_tag})"
-        options="󰖟  ARGUS Studio Web Arayüzü (:8090)
+        options="⚡  Hızlı Sor (Pano + Aktif Pencere)
+󰖟  ARGUS Studio Web Arayüzü (:8090)
 󰭹  Hızlı Terminal Sohbeti
 󰄨  Canlı Telemetri & Loglar
 󰜉  Yeniden Başlat
@@ -114,7 +120,7 @@ open_menu() {
 󰐥  Başlatmayı İptal Et / Durdur"
     else
         prompt="󱚢 ARGUS (KAPALI)"
-        options="󰐊  ARGUS Başlat (128K Arka Plan)
+        options="󰐊  ARGUS Başlat (Arka Plan)
 󰖟  Başlat + ARGUS Studio (:8090)
 󰭹  Başlat + Terminal Sohbet
 󰄨  Canlı Telemetri & Loglar"
@@ -127,6 +133,9 @@ open_menu() {
     fi
 
     case "$chosen" in
+        *'Hızlı Sor'*)
+            open_quick_ask
+            ;;
         *'ARGUS Başlat'*)
             start_bg
             ;;
@@ -200,6 +209,9 @@ case "$action" in
         ;;
     web)
         open_web
+        ;;
+    quick-ask|ask)
+        open_quick_ask
         ;;
     status|*)
         get_status_json

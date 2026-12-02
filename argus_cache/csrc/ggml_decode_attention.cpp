@@ -7,6 +7,7 @@
 #include "ggml_decode_attention.h"
 #include "ggml_decode_simd.h"
 #include "argus_config.h"
+#include "argus_telemetry.h"
 
 #include "ggml-backend.h"
 
@@ -292,9 +293,9 @@ std::pair<int64_t, int64_t> block_bias(const ArgusK1Problem & p, int64_t b0, int
     return {first, last};
 }
 
-int64_t find_last_valid_cell(const ArgusK1Problem & p) {
-    if (!p.mask || p.n_kv <= 0) { return p.n_kv - 1; }
-    for (int64_t cell = p.n_kv - 1; cell >= 0; --cell) {
+int64_t find_last_valid_cell(const ArgusK1Problem & p, int64_t c0, int64_t c1) {
+    if (!p.mask || c1 <= c0) { return c1 - 1; }
+    for (int64_t cell = c1 - 1; cell >= c0; --cell) {
         for (int64_t token = 0; token < p.n_tokens; ++token) {
             const char * row = p.mask + token * p.mask_token_stride;
             const float b = p.mask_type == GGML_TYPE_F16
@@ -303,7 +304,7 @@ int64_t find_last_valid_cell(const ArgusK1Problem & p) {
             if (b != minus_inf) { return cell; }
         }
     }
-    return 0;
+    return c0 - 1;
 }
 
 void attend_chunk(const ArgusK1Problem & p, int64_t c0, int64_t c1, float * partials) {
@@ -321,7 +322,7 @@ void attend_chunk(const ArgusK1Problem & p, int64_t c0, int64_t c1, float * part
         std::memcpy(s.q.data() + row * p.dk, p.q + head * p.q_head_stride + token * p.q_token_stride, p.dk * sizeof(float));
     }
     const bool in_place = with_row_type(p.k_type, [](auto) {}) && with_row_type(p.v_type, [](auto) {});
-    const int64_t c1_valid = std::min(c1, find_last_valid_cell(p) + 1);
+    const int64_t c1_valid = std::min(c1, find_last_valid_cell(p, c0, c1) + 1);
     const auto for_block = [&](int64_t first, int64_t n) {
         for (int64_t head_kv = 0; head_kv < p.n_head_kv; ++head_kv) {
             const char * k = p.k + head_kv * p.k_head_stride + first * p.k_cell_stride;
@@ -375,7 +376,12 @@ int64_t max_tokens() {
 struct Call {
     float scale;
     int64_t mask_cell0;  // cell c of k/v reads mask column mask_cell0 + c
-    bool operator==(const Call & other) const { return scale == other.scale && mask_cell0 == other.mask_cell0; }
+    bool has_prior = false;
+    bool has_sinks = false;
+    bool operator==(const Call & other) const {
+        return scale == other.scale && mask_cell0 == other.mask_cell0 &&
+               has_prior == other.has_prior && has_sinks == other.has_sinks;
+    }
 };
 
 const Call * intern(Call call) {
@@ -390,7 +396,7 @@ const Call * intern(Call call) {
 }
 
 ArgusK1Problem problem_of(const Call & call, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v,
-                          const ggml_tensor * mask) {
+                          const ggml_tensor * mask, const ggml_tensor * sinks = nullptr) {
     ArgusK1Problem p{};
     p.dk = k->ne[0]; p.dv = v->ne[0]; p.n_head = q->ne[1]; p.n_head_kv = k->ne[1]; p.n_tokens = q->ne[2]; p.n_kv = k->ne[2];
     p.k_type = k->type; p.v_type = v->type;
@@ -404,11 +410,12 @@ ArgusK1Problem problem_of(const Call & call, const ggml_tensor * q, const ggml_t
         p.mask_cell0 = call.mask_cell0;
     }
     p.layer_il = argus_parse_layer_il(k);
+    p.sinks = sinks ? static_cast<const float *>(sinks->data) : nullptr;
     return p;
 }
 
-ArgusK1Problem problem_of(const ggml_tensor * dst, void * userdata) {
-    return problem_of(*static_cast<const Call *>(userdata), dst->src[0], dst->src[1], dst->src[2], dst->src[3]);
+ArgusK1Problem problem_of(const ggml_tensor * dst, void * userdata, const ggml_tensor * sinks = nullptr) {
+    return problem_of(*static_cast<const Call *>(userdata), dst->src[0], dst->src[1], dst->src[2], dst->src[3], sinks);
 }
 
 void partials_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
@@ -434,14 +441,17 @@ void partials_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     }
 }
 
-// src[4] holds K1's partials; src[5], when present, partials of the cells before them
-// (the GPU side of a split call), merged first.
+// src[4] holds K1's partials; optional prior (GPU side of a split call) and sinks follow in order.
 void reduce_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     const auto t0 = ith == 0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const ArgusK1Problem p = problem_of(dst, userdata);
+    const auto & call = *static_cast<const Call *>(userdata);
+    const ggml_tensor * prior = call.has_prior ? dst->src[5] : nullptr;
+    const ggml_tensor * sinks = call.has_sinks ? dst->src[call.has_prior ? 6 : 5] : nullptr;
+    const ArgusK1Problem p = problem_of(dst, userdata, sinks);
     ArgusK1Partials parts[2];
     int count = 0;
-    for (const ggml_tensor * source : {dst->src[5], dst->src[4]}) {
+    const ggml_tensor * const sources[] = {prior, dst->src[4]};
+    for (const ggml_tensor * source : sources) {
         if (source) { parts[count++] = {static_cast<const float *>(source->data), source->ne[2]}; }
     }
     const int64_t rows = p.n_head_kv * p.rows();
@@ -516,6 +526,14 @@ void argus_k1_reduce(const ArgusK1Problem & p, const ArgusK1Partials * parts, in
                 max = merged;
             }
         }
+        if (p.sinks) {
+            const float s = p.sinks[head];
+            const float merged = std::max(max, s);
+            const float keep = max == minus_inf ? 0.0f : std::exp(max - merged);
+            if (keep != 1.0f) { scale_row(result, keep, p.dv); }
+            sum = sum * keep + std::exp(s - merged);
+            max = merged;
+        }
         const float inverse = sum == 0.0f ? 0.0f : 1.0f / sum;
         scale_row(result, inverse, p.dv);
     }
@@ -523,7 +541,7 @@ void argus_k1_reduce(const ArgusK1Problem & p, const ArgusK1Partials * parts, in
 
 namespace {
 bool k1_supports(const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask,
-                 int64_t mask_cell0) {
+                 int64_t mask_cell0, const ggml_tensor * sinks) {
     return q->type == GGML_TYPE_F32 && q->nb[0] == sizeof(float) && q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 &&
         q->ne[0] == k->ne[0] && k->ne[1] == v->ne[1] && k->ne[2] == v->ne[2] && k->ne[2] > 0 && q->ne[1] % k->ne[1] == 0 &&
         v->nb[1] <= v->nb[2] && k->nb[0] == ggml_type_size(k->type) && v->nb[0] == ggml_type_size(v->type) &&
@@ -532,19 +550,23 @@ bool k1_supports(const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor
         (v->type == GGML_TYPE_F32 || ggml_get_type_traits(v->type)->to_float) &&
         (mask->type == GGML_TYPE_F16 || mask->type == GGML_TYPE_F32) && mask_cell0 >= 0 &&
         mask->ne[0] >= mask_cell0 + k->ne[2] && mask->ne[1] >= q->ne[2] && mask->ne[2] == 1 && mask->ne[3] == 1 &&
+        (!sinks || (sinks->type == GGML_TYPE_F32 && sinks->ne[0] == q->ne[1] && ggml_is_contiguous(sinks))) &&
         host_resident(k) && host_resident(v);
 }
 
 ggml_tensor * k1_graph(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
-                       int64_t mask_cell0, ggml_tensor * prior, float scale) {
-    auto * userdata = const_cast<Call *>(intern({scale, mask_cell0}));
+                       int64_t mask_cell0, ggml_tensor * prior, float scale, ggml_tensor * sinks) {
+    auto * userdata = const_cast<Call *>(intern({scale, mask_cell0, prior != nullptr, sinks != nullptr}));
     const int64_t rows = q->ne[2] * q->ne[1];
     const int64_t chunk = argus_k1_chunk_cells(k->ne[2]), tasks = (k->ne[2] + chunk - 1) / chunk;
     ggml_tensor * inputs[] = {q, k, v, mask};
     ggml_tensor * partials = ggml_custom_4d(ctx, GGML_TYPE_F32, v->ne[0] + 2, rows, tasks, 1, inputs, 4,
                                             partials_op, GGML_N_TASKS_MAX, userdata);
-    ggml_tensor * reduce_inputs[] = {q, k, v, mask, partials, prior};
-    return ggml_custom_4d(ctx, GGML_TYPE_F32, v->ne[0], q->ne[1], q->ne[2], 1, reduce_inputs, prior ? 6 : 5,
+    ggml_tensor * reduce_inputs[7] = {q, k, v, mask, partials, nullptr, nullptr};
+    int n_reduce_in = 5;
+    if (prior) { reduce_inputs[n_reduce_in++] = prior; }
+    if (sinks) { reduce_inputs[n_reduce_in++] = sinks; }
+    return ggml_custom_4d(ctx, GGML_TYPE_F32, v->ne[0], q->ne[1], q->ne[2], 1, reduce_inputs, n_reduce_in,
                           reduce_op, GGML_N_TASKS_MAX, userdata);
 }
 } // namespace
@@ -587,18 +609,22 @@ void argus_k1_reset_stats() {
 }
 
 ggml_tensor * argus_ggml_decode_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
-                                          ggml_tensor * mask, bool unsupported_features, float scale) {
-    if (!k1_enabled() || unsupported_features || !mask || q->ne[2] > max_tokens() || !k1_supports(q, k, v, mask, 0)) {
+                                          ggml_tensor * mask, bool unsupported_features, float scale,
+                                          ggml_tensor * sinks) {
+    if (!k1_enabled() || unsupported_features || !mask || q->ne[2] > max_tokens() ||
+        !k1_supports(q, k, v, mask, 0, sinks)) {
         return nullptr;
     }
-    return k1_graph(ctx, q, k, v, mask, 0, nullptr, scale);
+    argus_telemetry_state().k1_cpu_calls.fetch_add(1, std::memory_order_relaxed);
+    return k1_graph(ctx, q, k, v, mask, 0, nullptr, scale, sinks);
 }
 
 ggml_tensor * argus_ggml_decode_attention_after(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
-                                                ggml_tensor * mask, int64_t mask_cell0, ggml_tensor * prior, float scale) {
-    if (!k1_supports(q, k, v, mask, mask_cell0) ||
+                                                ggml_tensor * mask, int64_t mask_cell0, ggml_tensor * prior, float scale,
+                                                ggml_tensor * sinks) {
+    if (!k1_supports(q, k, v, mask, mask_cell0, sinks) ||
         (prior && (prior->ne[0] != v->ne[0] + 2 || prior->ne[1] != q->ne[1] * q->ne[2] || prior->type != GGML_TYPE_F32))) {
         return nullptr;
     }
-    return k1_graph(ctx, q, k, v, mask, mask_cell0, prior, scale);
+    return k1_graph(ctx, q, k, v, mask, mask_cell0, prior, scale, sinks);
 }

@@ -3,6 +3,7 @@
 #include "ggml_kv_tiers.h"
 #include "ggml_decode_attention.h"
 #include "argus_config.h"
+#include "argus_telemetry.h"
 #ifdef ARGUS_CUDA
 #include "ggml_split_attention.h"
 #include "ggml-cuda.h"
@@ -186,13 +187,28 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
         else { pending[entry.dev].emplace_back(host, &entry); }
     }
     for (auto & [dev, entries] : pending) {
+        ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+        const size_t alignment = ggml_backend_buft_get_alignment(buft);
+        ggml_context * probe_ctx = ggml_init({ggml_tensor_overhead() * entries.size(), nullptr, true});
         size_t bytes_per_cell = 0;
+        size_t fixed_overhead = 0;
         int64_t longest = 0;
         for (const auto & [host, entry] : entries) {
-            bytes_per_cell += ggml_row_size(mirror_type_for(host), host->ne[0]);
+            const ggml_type mtype = mirror_type_for(host);
+            const size_t row_bytes = ggml_row_size(mtype, host->ne[0]);
+            bytes_per_cell += row_bytes;
+            size_t trailing_pad = 0;
+            if (probe_ctx) {
+                ggml_tensor * probe = ggml_new_tensor_2d(probe_ctx, mtype, host->ne[0], 1);
+                const size_t alloc_1 = ggml_backend_buft_get_alloc_size(buft, probe);
+                if (alloc_1 > row_bytes) { trailing_pad = alloc_1 - row_bytes; }
+            }
+            // One scratch row + device trailing padding (e.g. CUDA 512-elem quant pad) + alignment slack.
+            fixed_overhead += row_bytes + trailing_pad + alignment;
             longest = std::max(longest, host->ne[1]);
         }
-        const size_t full_kv_bytes = static_cast<size_t>(longest + 1) * bytes_per_cell;
+        if (probe_ctx) { ggml_free(probe_ctx); }
+        const size_t full_kv_bytes = static_cast<size_t>(longest) * bytes_per_cell + fixed_overhead;
         size_t budget = 0;
         if (cfg.vram_auto) {
             size_t free = 0, total = 0;
@@ -202,16 +218,23 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
             const size_t limit = cfg.vram_bytes;
             budget = limit > mirrored[dev] ? limit - mirrored[dev] : 0;
         }
-        // One scratch row per mirror is part of the cost of a cell range.
-        const int64_t fit = static_cast<int64_t>(budget / bytes_per_cell) - 1;
+        const size_t usable_for_cells = budget > fixed_overhead ? budget - fixed_overhead : 0;
+        const int64_t fit = static_cast<int64_t>(usable_for_cells / bytes_per_cell);
         const int64_t cells = fit >= longest ? longest : std::max<int64_t>(0, fit / 256 * 256);
         const size_t shared = shared_bytes <= budget ? shared_bytes : 0;
         // On stderr whatever the log level: runs can prove which tiers exist.
+        auto & tel = argus_telemetry_state();
+        tel.kv_total_cells.store(static_cast<uint64_t>(longest), std::memory_order_relaxed);
+        tel.kv_budget_bytes.store(budget, std::memory_order_relaxed);
         if (cells <= 0 || !allocate(dev, entries, cells, shared)) {
+            tel.kv_mirror_cells.store(0, std::memory_order_relaxed);
+            tel.kv_mirror_bytes.store(0, std::memory_order_relaxed);
             std::fprintf(stderr, "ARGUS KV tiers: no device mirror (budget %.1f MiB): host KV and K1 only\n",
                          budget / 1048576.0);
             continue;
         }
+        tel.kv_mirror_cells.store(static_cast<uint64_t>(cells), std::memory_order_relaxed);
+        tel.kv_mirror_bytes.store(static_cast<uint64_t>(cells) * bytes_per_cell, std::memory_order_relaxed);
         std::fprintf(stderr, "ARGUS KV tiers: cells [0, %lld) of %lld mirrored in device memory (%.1f MiB, budget %.1f MiB%s)\n",
                      (long long) cells, (long long) longest, cells * double(bytes_per_cell) / 1048576.0,
                      budget / 1048576.0, cfg.vram_auto ? ", auto" : "");
@@ -328,7 +351,7 @@ void assign_gpu(ggml_backend_sched_t sched, ggml_tensor * reduce) {
 
 ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t sched, ggml_backend_t cpu,
                                         ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
-                                        bool unsupported_features, float scale) {
+                                        bool unsupported_features, float scale, ggml_tensor * sinks) {
 #ifdef ARGUS_CUDA
     Mirror keys, values;
     if (unsupported_features || !mask || !k->view_src || !v->view_src || q->ne[2] > argus_k1_max_tokens() ||
@@ -341,12 +364,12 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
     const size_t v_nb1 = ggml_row_size(values.device->type, v->ne[0]), v_nb2 = values.device->nb[1];
     ggml_tensor * k_gpu = ggml_view_3d(ctx, keys.device, k->ne[0], k->ne[1], cells, k_nb1, k_nb2, 0);
     ggml_tensor * v_gpu = ggml_view_3d(ctx, values.device, v->ne[0], v->ne[1], cells, v_nb1, v_nb2, 0);
-    ggml_tensor * gpu_part = cells == n_kv ? argus_ggml_cuda_decode_attention(ctx, q, k_gpu, v_gpu, mask, scale)
+    ggml_tensor * gpu_part = cells == n_kv ? argus_ggml_cuda_decode_attention(ctx, q, k_gpu, v_gpu, mask, scale, sinks)
                                            : argus_ggml_cuda_decode_partials(ctx, q, k_gpu, v_gpu, mask, 0, scale);
     if (!gpu_part) {
         // Shapes the GPU kernels do not cover: K1 over the whole host view, which (unlike a
         // GPU read of the host view) runs after the decode batch's GPU appends.
-        ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k, v, mask, 0, nullptr, scale);
+        ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k, v, mask, 0, nullptr, scale, sinks);
         if (out) {
             ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
             ggml_backend_sched_set_tensor_backend(sched, out, cpu);
@@ -356,6 +379,7 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
     if (cells == n_kv) {
         static std::once_flag announced;
         std::call_once(announced, [] { std::fprintf(stderr, "ARGUS S1: decode attention on the GPU mirror\n"); });
+        argus_telemetry_state().s1_gpu_calls.fetch_add(1, std::memory_order_relaxed);
         assign_gpu(sched, gpu_part);
         return gpu_part;
     }
@@ -364,16 +388,17 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
                                         k->view_offs + cells * k->nb[2]);
     ggml_tensor * v_host = ggml_view_3d(ctx, v->view_src, v->ne[0], v->ne[1], n_kv - cells, v->nb[1], v->nb[2],
                                         v->view_offs + cells * v->nb[2]);
-    ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, cells, prior, scale);
+    ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, cells, prior, scale, sinks);
     if (!out) { return nullptr; }
     static std::once_flag announced;
     std::call_once(announced, [] { std::fprintf(stderr, "ARGUS S1: split decode attention (GPU mirror + K1 on host)\n"); });
+    argus_telemetry_state().s1_split_calls.fetch_add(1, std::memory_order_relaxed);
     assign_gpu(sched, prior);
     ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
     ggml_backend_sched_set_tensor_backend(sched, out, cpu);
     return out;
 #else
-    (void) ctx; (void) sched; (void) cpu; (void) q; (void) k; (void) v; (void) mask; (void) unsupported_features; (void) scale;
+    (void) ctx; (void) sched; (void) cpu; (void) q; (void) k; (void) v; (void) mask; (void) unsupported_features; (void) scale; (void) sinks;
     return nullptr;
 #endif
 }

@@ -2,6 +2,30 @@
   "use strict";
 
   const el = (id) => document.getElementById(id);
+  let canvasIsDocPreview = false;
+
+  function safeCopy(text, onDone) {
+    const str = String(text || "");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(str).then(onDone).catch(() => fallbackCopy(str, onDone));
+    } else {
+      fallbackCopy(str, onDone);
+    }
+  }
+
+  function fallbackCopy(str, onDone) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = str;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      if (onDone) onDone();
+    } catch (_) {}
+  }
 
   function switchDockTab(tabName, openPanel = false) {
     const valid = ["notes", "quiz", "flashcards", "research"];
@@ -22,11 +46,16 @@
     }
   }
 
-  function setCanvasContent(title, markdown, openPanel = false) {
+  function setCanvasContent(title, markdown, openPanel = false, opts = {}) {
     const { renderMarkdown } = window.ArgusMarkdown;
+    canvasIsDocPreview = Boolean(opts.isDocPreview);
     el("canvas-title-input").value = title || "Çalışma Taslağı";
     el("canvas-textarea").value = markdown || "";
-    el("canvas-stats").textContent = `${(markdown || "").length} karakter`;
+    const saveBtn = el("btn-canvas-save");
+    if (saveBtn) {
+      saveBtn.textContent = canvasIsDocPreview ? "Oturum Notuna Kopyala" : "Taslağı Kaydet";
+    }
+    el("canvas-stats").textContent = `${(markdown || "").length} karakter${canvasIsDocPreview ? " · Belge Önizleme" : ""}`;
     el("canvas-preview").innerHTML = markdown
       ? renderMarkdown(markdown)
       : `<p class="empty-hint">Henüz içerik yok.</p>`;
@@ -38,9 +67,11 @@
   function renderCitationsInto(container, items) {
     container.innerHTML = "";
     (items || []).forEach((it) => {
+      const rawUrl = String((it && it.url) || "").trim();
+      if (!/^https?:\/\//i.test(rawUrl)) return;
       const a = document.createElement("a");
       a.className = "citation-chip";
-      a.href = it.url;
+      a.href = rawUrl;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.textContent = `🔗 ${it.domain || "kaynak"} — ${(it.title || "").slice(0, 42)}`;
@@ -99,7 +130,7 @@
     });
 
     container.appendChild(card);
-    scrollToBottom();
+    scrollToBottom(true);
   }
 
   function renderCompactionBanner(sess) {
@@ -117,7 +148,7 @@
     box.innerHTML =
       `<details class="compaction-banner">` +
       `<summary>📦 <strong>Sıkıştırılmış Bağlam Özeti</strong> ` +
-      `<span class="tabular">(Mesaj #1–#${untilId} özetlendi · Tüm geçmiş mesajlar silinmeden korunuyor, sorgulanabilir)</span></summary>` +
+      `<span class="tabular">(Mesaj #1–#${untilId} özetlendi · Tüm geçmiş mesajlar silinmeden korunuyor)</span></summary>` +
       `<div class="compaction-body md-prose">${renderMarkdown(summary)}</div>` +
       `</details>`;
   }
@@ -150,20 +181,38 @@
       el("canvas-stats").textContent = `${el("canvas-textarea").value.length} karakter`;
     });
     el("btn-canvas-save").addEventListener("click", async () => {
+      const btn = el("btn-canvas-save");
       const title = el("canvas-title-input").value.trim() || "Çalışma Taslağı";
       const md = el("canvas-textarea").value;
       el("canvas-preview").innerHTML = renderMarkdown(md);
       const sess = getActiveSession();
       if (sess) {
-        await fetchJson(`/api/sessions/${sess.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ canvas_title: title, canvas_md: md }),
-        });
+        try {
+          await fetchJson(`/api/sessions/${sess.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ canvas_title: title, canvas_md: md }),
+          });
+          sess.canvas_title = title;
+          sess.canvas_md = md;
+          canvasIsDocPreview = false;
+          const prev = btn.textContent;
+          btn.textContent = "✓ Kaydedildi";
+          setTimeout(() => { btn.textContent = "Taslağı Kaydet"; }, 1400);
+          void prev;
+        } catch (err) {
+          if (window.ArgusControls && window.ArgusControls.showToast) {
+            window.ArgusControls.showToast(`Kaydetme hatası: ${err.message}`, "error");
+          }
+        }
       }
     });
     el("btn-canvas-copy").addEventListener("click", () => {
-      navigator.clipboard.writeText(el("canvas-textarea").value);
+      const btn = el("btn-canvas-copy");
+      safeCopy(el("canvas-textarea").value, () => {
+        btn.textContent = "✓";
+        setTimeout(() => { btn.textContent = "⧉"; }, 1200);
+      });
     });
     el("btn-canvas-download").addEventListener("click", () => {
       const rawTitle = (el("canvas-title-input").value || "taslak").replace(/[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ_-]+/g, "-");
@@ -187,17 +236,20 @@
     write_local_file: "✍️ Yerel Dosya Yazma",
     edit_local_file: "🛠️ Yerel Dosya Düzenleme",
     update_canvas: "📝 Ders Notu / Canvas Güncelleme",
+    save_user_memory: "🧠 Kalıcı Kullanıcı & PC Hafızası Kaydı",
     verify_with_python: "⚗️ Python / SymPy Bağımsız Doğrulama",
     audit_citations: "🛡️ Kaynak & URL Doğrulama Denetimi",
     update_research_state: "🔬 Kalıcı research_state.md Kaydı",
     read_research_state: "📖 research_state.md Okuma",
     publish_quiz: "🧪 İnteraktif Test (Quiz) Yayınlama",
     publish_flashcards: "🃏 İnteraktif Flashcards Oluşturma",
+    pc_system_context: "⚡ Hızlı Sistem / Pano / Medya (<50ms)",
     pc_list_windows: "🖥️ Masaüstü Pencerelerini Listeleme",
-    pc_focus_or_launch: "🚀 Uygulama Odaklama / Başlatma (Arka Plan + OCR)",
+    pc_focus_or_launch: "🚀 Uygulama Odaklama / Başlatma (Vision)",
     pc_shortcut: "⌨️ Masaüstü Kısayolu Çalıştırma",
-    pc_capture_screen: "📸 Ekran Görüntüsü & OCR Okuma",
+    pc_capture_screen: "📸 Ekran Görüntüsü (Vision)",
     pc_click: "🖱️ Ekranda Öğeye Tıklama",
+    pc_scroll: "📜 Pencereyi Kaydırma (Scroll)",
     pc_type_text: "⌨️ Odaklı Uygulamaya Metin Yazma",
     pc_press_key: "⏎ Tuş / Kısayol Gönderme",
     pc_terminal_command: "💻 Terminal Komutu Yürütme",
@@ -211,7 +263,7 @@
     const estTok = Math.max(1, Math.round((text || "").length / 4));
     const stepPrefix = roundNo && roundNo > 1 ? `Adım ${roundNo} · ` : "";
     box.innerHTML = `<summary></summary><div class="trace-body"></div>`;
-    box.querySelector("summary").textContent = `🧠 ${stepPrefix}Düşünce Süreci (~${estTok} tok · Sınırsız)`;
+    box.querySelector("summary").textContent = `🧠 ${stepPrefix}Düşünce Süreci (~${estTok} tok)`;
     box.querySelector(".trace-body").textContent = text || "";
     return box;
   }
@@ -242,10 +294,14 @@
     return box;
   }
 
-  function createAssistantDom(initial = {}, onSaveToCanvas = null) {
+  function createAssistantDom(initial = {}, callbacks = {}) {
     const { renderMarkdown } = window.ArgusMarkdown;
+    const onSaveToCanvas = typeof callbacks === "function" ? callbacks : callbacks.onSaveToCanvas;
+    const onRegenerate = typeof callbacks === "object" && callbacks ? callbacks.onRegenerate : null;
+
     const row = document.createElement("div");
     row.className = "msg-row assistant";
+    if (initial.id) row.dataset.msgId = String(initial.id);
 
     const timelineEl = document.createElement("div");
     timelineEl.className = "assistant-timeline";
@@ -287,6 +343,8 @@
     const roundContentText = {};
     const roundCardEls = {};
     const toolElsById = {};
+    const dirtyContentRounds = new Set();
+    let renderRafId = null;
     let phaseTimerId = null;
     let phaseStartedAt = 0;
     let stoppedMarked = false;
@@ -295,25 +353,67 @@
       const keys = Object.keys(roundContentText)
         .map((k) => Number(k))
         .sort((a, b) => a - b);
-      const joined = keys
-        .map((k) => (roundContentText[k] || "").trim())
-        .filter(Boolean)
-        .join("\n\n");
-      if (joined) rawMarkdown = joined;
+      if (keys.length > 0) {
+        rawMarkdown = keys
+          .map((k) => (roundContentText[k] || "").trim())
+          .filter(Boolean)
+          .join("\n\n");
+      }
       actionsRow.hidden = !rawMarkdown.trim();
     }
 
+    function cleanStreamingText(raw) {
+      return String(raw || "")
+        .replace(/<think>[\s\S]*?<\/think>/g, "")
+        .replace(/<think>[\s\S]*$/, "")
+        .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
+        .replace(/<tool_call>[\s\S]*$/, "")
+        .trimStart();
+    }
+
+    function flushContentRender() {
+      if (renderRafId) {
+        cancelAnimationFrame(renderRafId);
+        renderRafId = null;
+      }
+      if (dirtyContentRounds.size === 0) return;
+      dirtyContentRounds.forEach((rKey) => {
+        const cleanVisible = cleanStreamingText(roundContentText[rKey]);
+        if (!cleanVisible) return;
+        let card = roundCardEls[rKey];
+        if (!card) {
+          card = document.createElement("div");
+          card.className = "assistant-card md-prose";
+          roundCardEls[rKey] = card;
+          timelineEl.appendChild(card);
+        }
+        card.innerHTML = renderMarkdown(cleanVisible);
+      });
+      dirtyContentRounds.clear();
+      syncRawMarkdown();
+    }
+
     copyBtn.addEventListener("click", () => {
-      navigator.clipboard.writeText(rawMarkdown);
-      copyBtn.textContent = "✓ Kopyalandı";
-      setTimeout(() => { copyBtn.textContent = "⧉ Kopyala"; }, 1400);
+      safeCopy(rawMarkdown, () => {
+        copyBtn.textContent = "✓ Kopyalandı";
+        setTimeout(() => { copyBtn.textContent = "⧉ Kopyala"; }, 1400);
+      });
     });
     toCanvasBtn.addEventListener("click", () => {
       const title = el("active-session-title").textContent || "Çalışma Notu";
-      setCanvasContent(title, rawMarkdown, true);
+      setCanvasContent(title, rawMarkdown, true, { isDocPreview: false });
       if (typeof onSaveToCanvas === "function") onSaveToCanvas(title, rawMarkdown);
     });
     actionsRow.append(copyBtn, toCanvasBtn);
+
+    if (typeof onRegenerate === "function" && initial.id) {
+      const regenBtn = document.createElement("button");
+      regenBtn.type = "button";
+      regenBtn.className = "mini-action-btn";
+      regenBtn.textContent = "🔄 Yeniden Üret";
+      regenBtn.addEventListener("click", () => onRegenerate(initial.id));
+      actionsRow.appendChild(regenBtn);
+    }
 
     // Hydrate saved message strictly in chronological order when `timeline` is present
     const savedTimeline = Array.isArray(initial.timeline) ? initial.timeline : [];
@@ -330,6 +430,9 @@
         } else if (item.type === "tool") {
           timelineEl.appendChild(buildToolPillEl(item, false));
         } else if (item.type === "screenshot" && item.url) {
+          timelineEl.querySelectorAll(".pc-shot-card[open]").forEach((prev) => {
+            prev.open = false;
+          });
           timelineEl.appendChild(buildScreenshotEl(item));
         } else if (item.type === "stopped") {
           const sp = document.createElement("div");
@@ -339,7 +442,6 @@
         }
       });
     } else {
-      // Legacy fallback for older database messages without timeline_json
       if (initial.reasoning) {
         timelineEl.appendChild(buildReasoningEl(1, initial.reasoning, false));
       }
@@ -375,6 +477,7 @@
     }
 
     function clearPhase() {
+      flushContentRender();
       if (phaseTimerId) {
         clearInterval(phaseTimerId);
         phaseTimerId = null;
@@ -393,7 +496,7 @@
       } else {
         const estTok = Math.max(1, Math.round(roundReasoningText[rKey].length / 4));
         const stepPrefix = rKey > 1 ? `Adım ${rKey} · ` : "";
-        box.querySelector("summary").textContent = `🧠 ${stepPrefix}Düşünce Süreci (~${estTok} tok · Sınırsız)`;
+        box.querySelector("summary").textContent = `🧠 ${stepPrefix}Düşünce Süreci (~${estTok} tok)`;
         const tb = box.querySelector(".trace-body");
         tb.textContent = roundReasoningText[rKey];
         tb.scrollTop = tb.scrollHeight;
@@ -405,32 +508,19 @@
     function appendContentDelta(roundNo, deltaText) {
       const rKey = roundNo || 1;
       roundContentText[rKey] = (roundContentText[rKey] || "") + (deltaText || "");
-      // Collapse current round's reasoning box once visible answer starts streaming
       if (roundReasoningEls[rKey] && roundReasoningEls[rKey].open) {
         roundReasoningEls[rKey].open = false;
       }
-      const cleanVisible = roundContentText[rKey]
-        .replace(/<think>[\s\S]*?<\/think>/g, "")
-        .replace(/<think>[\s\S]*$/, "")
-        .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
-        .replace(/<tool_call>[\s\S]*$/, "")
-        .trimStart();
-      if (!cleanVisible) return;
-
-      let card = roundCardEls[rKey];
-      if (!card) {
-        card = document.createElement("div");
-        card.className = "assistant-card md-prose";
-        roundCardEls[rKey] = card;
-        timelineEl.appendChild(card);
+      dirtyContentRounds.add(rKey);
+      if (!renderRafId) {
+        renderRafId = requestAnimationFrame(() => flushContentRender());
       }
-      card.innerHTML = renderMarkdown(cleanVisible);
-      syncRawMarkdown();
       setPhase("✍️ Yanıt yazılıyor…", "writing");
     }
 
     function replaceRoundContent(roundNo, fullRoundText) {
       const rKey = roundNo || 1;
+      dirtyContentRounds.delete(rKey);
       roundContentText[rKey] = fullRoundText || "";
       const card = roundCardEls[rKey];
       if (!fullRoundText || !fullRoundText.trim()) {
@@ -452,6 +542,7 @@
     }
 
     function appendToolStart(payload) {
+      flushContentRender();
       if (roundReasoningEls[payload.round || 1]) {
         roundReasoningEls[payload.round || 1].open = false;
       }
@@ -479,6 +570,9 @@
 
     function appendScreenshot(payload) {
       if (!payload || !payload.url) return;
+      timelineEl.querySelectorAll(".pc-shot-card[open]").forEach((prev) => {
+        prev.open = false;
+      });
       timelineEl.appendChild(buildScreenshotEl(payload));
     }
 
@@ -520,6 +614,7 @@
       actionsRow,
       setPhase,
       clearPhase,
+      flushContentRender,
       appendReasoningDelta,
       appendContentDelta,
       replaceRoundContent,
@@ -535,24 +630,63 @@
     };
   }
 
-  function appendUserMessageDom(content, attachments = [], msgId = null) {
+  function appendUserMessageDom(content, attachments = [], msgId = null, onEditMessage = null) {
     const { escapeHtml } = window.ArgusMarkdown;
     const row = document.createElement("div");
     row.className = "msg-row user";
-    let attachHtml = "";
-    if (attachments && attachments.length) {
-      attachHtml =
-        `<div class="pending-attachments">` +
-        attachments.map((a) => `<span class="meta-pill">📄 ${escapeHtml(a.filename)} (.md)</span>`).join("") +
-        `</div>`;
+    if (msgId) row.dataset.msgId = String(msgId);
+
+    const imgs = (attachments || []).filter((a) => a && a.is_image && a.url);
+    const docs = (attachments || []).filter((a) => a && !a.is_image);
+
+    if (imgs.length > 0) {
+      const strip = document.createElement("div");
+      strip.className = "user-image-strip";
+      imgs.forEach((img) => {
+        const a = document.createElement("a");
+        a.href = img.url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = "user-img-thumb";
+        a.title = img.filename || "Görsel";
+        a.innerHTML = `<img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.filename || "Ekli görsel")}" loading="lazy" />`;
+        strip.appendChild(a);
+      });
+      row.appendChild(strip);
     }
-    const idTitle = msgId ? ` title="Mesaj #${msgId}"` : "";
-    row.innerHTML = `${attachHtml}<div class="user-bubble"${idTitle}>${escapeHtml(content)}</div>`;
+
+    if (docs.length > 0) {
+      const docWrap = document.createElement("div");
+      docWrap.className = "pending-attachments";
+      docWrap.innerHTML = docs.map((a) => `<span class="meta-pill">📄 ${escapeHtml(a.filename)} (.md)</span>`).join("");
+      row.appendChild(docWrap);
+    }
+
+    const bubble = document.createElement("div");
+    bubble.className = "user-bubble";
+    if (msgId) bubble.title = `Mesaj #${msgId}`;
+    bubble.textContent = content || "";
+    row.appendChild(bubble);
+
+    if (msgId && typeof onEditMessage === "function") {
+      const uAct = document.createElement("div");
+      uAct.className = "user-msg-actions";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "mini-action-btn";
+      editBtn.textContent = "✏️ Düzenle";
+      editBtn.addEventListener("click", () => onEditMessage(msgId, content, attachments));
+      uAct.appendChild(editBtn);
+      row.appendChild(uAct);
+    }
+
     el("messages-list").appendChild(row);
+    return row;
   }
 
   window.ArgusPanels = {
     TOOL_LABELS,
+    safeCopy,
     switchDockTab,
     setCanvasContent,
     renderCitationsInto,

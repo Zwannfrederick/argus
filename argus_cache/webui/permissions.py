@@ -11,7 +11,8 @@ from typing import Callable, Dict, Optional, Set
 
 _SENSITIVE_DIR_NAMES = {".ssh", ".gnupg", ".aws", ".kube"}
 _SENSITIVE_FILE_NAMES = {
-    ".env", ".env.local", ".env.production", "id_rsa", "id_ed25519",
+    ".env", ".env.local", ".env.production", ".npmrc", ".pypirc", ".git-credentials",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
     "shadow", "gshadow", "credentials", "credentials.json", ".netrc",
 }
 _SENSITIVE_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
@@ -23,9 +24,16 @@ def is_sensitive_path(path: Path) -> bool:
     if parts & _SENSITIVE_DIR_NAMES:
         return True
     name = resolved.name.lower()
-    if name in _SENSITIVE_FILE_NAMES or resolved.suffix.lower() in _SENSITIVE_SUFFIXES:
+    if (
+        name in _SENSITIVE_FILE_NAMES
+        or name.startswith(".env.")
+        or resolved.suffix.lower() in _SENSITIVE_SUFFIXES
+    ):
         return True
-    if str(resolved).startswith(("/etc/shadow", "/etc/gshadow", "/etc/sudoers")):
+    resolved_str = str(resolved)
+    if resolved_str.startswith(("/etc/shadow", "/etc/gshadow", "/etc/sudoers")):
+        return True
+    if resolved_str.startswith("/proc/") and name == "environ":
         return True
     return False
 
@@ -188,5 +196,11 @@ class PermissionBroker:
                 self._pending.pop(req_id, None)
                 cancelled += 1
         return cancelled
+
+    def clear_session(self, session_id: str) -> None:
+        self.cancel_session_pending(session_id)
+        self._trusted_read.pop(session_id, None)
+        self._trusted_write.pop(session_id, None)
+        self._trusted_exec.pop(session_id, None)
 
 

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, Dict, List, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from argus_cache.webui.store import StudioStore
 
@@ -24,9 +26,16 @@ RESEARCH_PHASES = {
 _URL_RE = re.compile(r"https?://[^\s\)\]>\"'`]+", re.IGNORECASE)
 _BANNED_PY_MODULES = frozenset({
     "socket", "urllib", "http", "httpx", "requests", "aiohttp",
-    "subprocess", "shutil", "ctypes", "multiprocessing", "pty", " webbrowser",
+    "subprocess", "shutil", "ctypes", "multiprocessing", "pty", "webbrowser",
+    "os", "posix", "nt", "pathlib", "io", "importlib", "builtins", "sys",
+    "glob", "signal", "tempfile", "fcntl", "resource", "gc", "inspect",
+    "code", "runpy", "pickle", "marshal", "shelve", "sqlite3",
 })
 _BANNED_PY_CALLS = frozenset({"system", "popen", "remove", "unlink", "rmdir", "removedirs", "kill", "fork", "execv"})
+_BANNED_PY_BUILTINS = frozenset({
+    "open", "exec", "eval", "compile", "__import__",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars", "breakpoint",
+})
 
 PYTHON_HINT_RE = re.compile(
     r"(hesapla|doğrula|dogrula|denklem|integral|türev|turev|matris|olasılık|olasilik|istatistik|"
@@ -46,7 +55,7 @@ def build_research_schemas() -> List[Dict[str, Any]]:
     return [
         _fn(
             "verify_with_python",
-            "Bilimsel, matematiksel, fiziksel ve kimyasal iddiaları Python (`math`, `numpy`, `sympy`, `statistics`, `decimal`, `fractions`) ile bağımsız olarak hesaplar ve doğrular. Son ifadeyi otomatik yazdırır.",
+            "Bilimsel, matematiksel, istatistiksel ve tablo/veri analizlerini Python (`math`, `numpy`, `sympy`, `statistics`, `csv`, `json`) ile doğrular. Oturumdaki yüklü belgeleri salt-okunur okumak için `list_session_files()` ve `read_session_file(name)` kullanılabilir. Son ifadeyi otomatik yazdırır.",
             {
                 "code": {"type": "string", "description": "Çalıştırılacak saf hesaplama/doğrulama Python kodu."},
                 "purpose": {"type": "string", "description": "Hangi hipotezin veya denklemin test edildiği."},
@@ -144,7 +153,7 @@ def _prepare_safe_scientific_code(code: str) -> str:
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute) and node.func.attr in _BANNED_PY_CALLS:
                 raise ValueError(f"Güvenlik sınırı: `{node.func.attr}` çağrısı bilimsel kum havuzunda kapalıdır.")
-            if isinstance(node.func, ast.Name) and node.func.id in ("open", "exec", "eval", "compile", "__import__"):
+            if isinstance(node.func, ast.Name) and node.func.id in _BANNED_PY_BUILTINS:
                 raise ValueError(f"Güvenlik sınırı: `{node.func.id}` çağrısı bilimsel kum havuzunda kapalıdır.")
 
     if tree.body and isinstance(tree.body[-1], ast.Expr):
@@ -162,7 +171,41 @@ def _prepare_safe_scientific_code(code: str) -> str:
     return code
 
 
-def run_scientific_python(code: str, timeout_s: float = 15.0) -> str:
+_MAX_SESSION_FILE_CHARS = 256_000
+_MAX_SESSION_TOTAL_CHARS = 1_500_000
+
+_SANDBOX_RUNNER_SCRIPT = """import json as _json, types as _types
+with open("session_files.json", "r", encoding="utf-8") as _f:
+    _raw_files = _json.load(_f)
+with open("user_code.py", "r", encoding="utf-8") as _f:
+    _user_src = _f.read()
+_files = _types.MappingProxyType(_raw_files)
+def _list_session_files():
+    return list(_files.keys())
+def _read_session_file(name):
+    if name in _files:
+        return _files[name]
+    low = str(name).strip().lower()
+    for k, v in _files.items():
+        if k.lower() == low or k.lower().endswith(low):
+            return v
+    raise KeyError(f"Oturum dosyası bulunamadı: {name}. Mevcut: {list(_files.keys())}")
+_ns = {
+    "__name__": "__main__",
+    "SESSION_FILES": _files,
+    "list_session_files": _list_session_files,
+    "read_session_file": _read_session_file,
+}
+exec(compile(_user_src, "<verify_with_python>", "exec"), _ns)
+"""
+
+
+def run_scientific_python(
+    code: str,
+    timeout_s: float = 15.0,
+    *,
+    session_files: Optional[Dict[str, str]] = None,
+) -> str:
     try:
         prepared = _prepare_safe_scientific_code(code)
     except SyntaxError as exc:
@@ -177,9 +220,30 @@ def run_scientific_python(code: str, timeout_s: float = 15.0) -> str:
             "MPLCONFIGDIR": tmpdir,
             "HOME": tmpdir,
         }
+        if session_files:
+            bounded: Dict[str, str] = {}
+            total = 0
+            for fname, text in session_files.items():
+                if not isinstance(fname, str) or not isinstance(text, str):
+                    continue
+                chunk = text[:_MAX_SESSION_FILE_CHARS]
+                if total + len(chunk) > _MAX_SESSION_TOTAL_CHARS:
+                    chunk = chunk[: max(0, _MAX_SESSION_TOTAL_CHARS - total)]
+                if not chunk:
+                    continue
+                bounded[fname] = chunk
+                total += len(chunk)
+            Path(tmpdir, "session_files.json").write_text(
+                json.dumps(bounded, ensure_ascii=False), encoding="utf-8"
+            )
+            Path(tmpdir, "user_code.py").write_text(prepared, encoding="utf-8")
+            cmd = [sys.executable, "-I", "-c", _SANDBOX_RUNNER_SCRIPT]
+        else:
+            cmd = [sys.executable, "-I", "-c", prepared]
+
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", "-c", prepared],
+                cmd,
                 cwd=tmpdir,
                 env=env,
                 capture_output=True,
@@ -275,7 +339,21 @@ async def execute_research_tool(
         code = str(args.get("code") or "").strip()
         if not code:
             return "Hata: `code` alanı boş."
-        return await asyncio.to_thread(run_scientific_python, code)
+        session_files: Dict[str, str] = {}
+        sess = store.get_session(session_id)
+        for doc_row in (sess or {}).get("documents") or []:
+            doc = store.get_document(str(doc_row.get("id") or ""))
+            if not doc:
+                continue
+            md_path = Path(str(doc.get("md_path") or ""))
+            if md_path.is_file():
+                try:
+                    session_files[str(doc["filename"])] = md_path.read_text(encoding="utf-8", errors="replace")[:_MAX_SESSION_FILE_CHARS]
+                except OSError:
+                    continue
+            if len(session_files) >= 8:
+                break
+        return await asyncio.to_thread(run_scientific_python, code, session_files=session_files or None)
 
     if name == "read_research_state":
         sess = store.get_session(session_id)

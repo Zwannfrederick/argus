@@ -3,18 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ARGUS Studio — Yerel Yapay Zeka, AR-GE ve Etüt Çalışma Alanı</title>
+  <title>ARGUS Studio — Yerel Yapay Zeka, Vision &amp; Hermes Çalışma Alanı</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2310b981'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
-  <link rel="stylesheet" href="/static/chat.css?v=7" />
-  <link rel="stylesheet" href="/static/study_research.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/chat.css?v=10" />
+  <link rel="stylesheet" href="/static/study_research.css?v=10" />
 </head>
 <body>
   <div id="drop-overlay" class="drop-overlay" hidden>
     <div class="drop-card">
-      <div class="drop-badge">OTOMATİK MARKDOWN DÖNÜŞÜMÜ</div>
-      <h2>Dosyaları Bırakın</h2>
-      <p>PDF, Word (.docx/.doc/.odt), Sunum (.pptx), Tablo (.xlsx/.csv), HTML ve Kod dosyaları ham yığın yerine yapılandırılmış <code>.md</code> bölümlerine çevrilir.</p>
+      <div class="drop-badge">GÖRSEL &amp; MARKDOWN DÖNÜŞÜMÜ</div>
+      <h2>Dosya veya Görsel Bırakın</h2>
+      <p>PNG/JPG/WebP görseller Vision motoruna gönderilir; PDF, Word, Sunum, Tablo ve Kod dosyaları yapılandırılmış <code>.md</code> bölümlerine çevrilir.</p>
     </div>
   </div>
 
@@ -22,27 +22,38 @@
     <!-- Left Sidebar -->
     <aside id="sidebar" class="sidebar" aria-label="Sohbetler ve Belgeler">
       <div class="brand-bar">
-        <div class="brand-id">
-          <span id="status-dot" class="status-dot offline" title="Motor durumu"></span>
-          <div>
-            <div class="brand-title">ARGUS STUDIO</div>
-            <div id="model-subtitle" class="brand-sub">Bağlanıyor…</div>
-          </div>
+        <div class="brand-mark">
+          <span class="brand-emblem" aria-hidden="true"></span>
+          <div class="brand-title">ARGUS STUDIO</div>
         </div>
         <button id="btn-theme" class="icon-btn" type="button" title="Koyu / Kağıt Etüt Teması" aria-label="Tema değiştir">
           ◐
         </button>
       </div>
 
+      <!-- Clickable Engine & Model Switcher Card -->
+      <button id="btn-model-switcher" class="engine-card" type="button" title="Modeli, Vision ayarını ve bağlam boyutunu değiştir">
+        <div class="engine-card-top">
+          <span class="engine-id">
+            <span id="status-dot" class="status-dot offline" title="Motor durumu"></span>
+            <span id="model-subtitle" class="brand-sub">Bağlanıyor…</span>
+          </span>
+          <span class="engine-swap-tag">⇄ Değiştir</span>
+        </div>
+        <div class="engine-card-badges">
+          <span id="sidebar-engine-badge" class="badge-engine" hidden>ARGUS</span>
+          <span id="sidebar-vision-badge" class="badge-vision" hidden>👁️ Vision Aktif</span>
+        </div>
+        <div id="hw-telemetry-mini" class="hw-telemetry-mini" hidden></div>
+      </button>
+
       <button id="btn-new-chat" class="primary-btn full-btn" type="button">
         <span>＋ Yeni Çalışma / Sohbet</span>
       </button>
 
       <div class="mode-switcher" role="tablist" aria-label="Çalışma Modu">
-        <button class="mode-tab active" data-mode="assistant" type="button" role="tab">⚡ Asistan &amp; PC</button>
-        <button class="mode-tab" data-mode="research" type="button" role="tab">🔬 Araştırma</button>
-        <button class="mode-tab" data-mode="study" type="button" role="tab">🎓 Ders Çalışma</button>
-        <button class="mode-tab" data-mode="draft" type="button" role="tab">📐 Fikir Taslağı</button>
+        <button class="mode-tab active" data-mode="assistant" type="button" role="tab">⚡ Operatör &amp; Asistan</button>
+        <button class="mode-tab" data-mode="research" type="button" role="tab">🔬 Araştırma &amp; Çalışma</button>
       </div>
 
       <div class="sidebar-search">
@@ -67,26 +78,30 @@
           <button id="btn-toggle-sidebar" class="icon-btn" type="button" title="Kenar çubuğunu aç/kapat" aria-label="Kenar çubuğu">
             ☰
           </button>
-          <div>
+          <div class="stage-title-wrap">
             <h1 id="active-session-title" class="stage-title">Yeni Sohbet</h1>
             <div class="stage-meta">
-              <span id="active-mode-badge" class="meta-pill">Asistan &amp; PC</span>
-              <span id="ctx-badge" class="meta-pill tabular">128K Bağlam</span>
-              <span id="speed-badge" class="meta-pill tabular" hidden>⚡ -- tok/s</span>
+              <span id="active-mode-badge" class="meta-pill">Operatör &amp; Asistan</span>
+              <span id="ctx-badge" class="meta-pill tabular">64K Bağlam</span>
+              <span id="vision-badge" class="meta-pill pill-vision" hidden>👁️ Vision</span>
+              <span id="slot-badge" class="meta-pill tabular" hidden>🔥 KV</span>
+              <span id="speed-badge" class="meta-pill pill-speed tabular" hidden>⚡ -- tok/s</span>
             </div>
           </div>
         </div>
 
         <div class="stage-header-right">
-          <button id="btn-compact-now" class="ghost-btn" type="button" title="Mesajları silmeden eski bağlamı Sohbet Özeti + Yapılanlar olarak sıkıştır">
-            <span>🗜️ Bağlamı Sıkıştır</span>
+          <button id="btn-memory" class="ghost-btn compact-hdr-btn" type="button" title="Kalıcı Kullanıcı &amp; PC Hafızasını (ZapZap, tercihler, donanım) düzenle">
+            <span>🧠</span><span>Hafıza</span>
           </button>
-          <button id="btn-workspace" class="ghost-btn" type="button" title="Yerel dosya erişimi için çalışma klasörü belirle">
-            <span>📁</span>
-            <span id="workspace-label">Klasör Seçilmedi (İzin Sorulur)</span>
+          <button id="btn-compact-now" class="ghost-btn compact-hdr-btn" type="button" title="Mesajları silmeden eski bağlamı özetleyerek sıkıştır">
+            <span>🗜️</span><span>Sıkıştır</span>
           </button>
-          <button id="btn-toggle-canvas" class="ghost-btn" type="button" title="Sağdaki Stüdyo panelini (Not, Test, Flashcard, AR-GE Durumu) aç">
-            <span>🎛️ Stüdyo Paneli</span>
+          <button id="btn-workspace" class="ghost-btn compact-hdr-btn" type="button" title="Yerel dosya erişimi için çalışma klasörü belirle">
+            <span>📁</span><span id="workspace-label">Klasör</span>
+          </button>
+          <button id="btn-toggle-canvas" class="ghost-btn compact-hdr-btn" type="button" title="Sağdaki Stüdyo panelini aç">
+            <span>🎛️</span><span>Stüdyo</span>
           </button>
         </div>
       </header>
@@ -95,9 +110,9 @@
 
       <section id="messages-scroll" class="messages-scroll" aria-live="polite">
         <div id="empty-state" class="empty-state">
-          <div class="empty-kicker">YEREL · ÜCRETSİZ · DOĞRULANMIŞ ZEKÂ</div>
+          <div class="empty-kicker">YEREL · VISION · HERMES MASAÜSTÜ KONTROLÜ</div>
           <h2 id="empty-heading">Bugün ne üzerinde çalışıyoruz?</h2>
-          <p id="empty-desc">Hermes ile masaüstünü kontrol edebilir, 5 adımlı bilimsel AR-GE döngüsüyle doğrulanmış araştırma yapabilir veya interaktif sınav ve flashcard oluşturabilirsin.</p>
+          <p id="empty-desc">Hermes ile masaüstünü arka planda görerek kontrol edebilir, görsel veya belge analiz edebilir, bilimsel AR-GE ve interaktif etüt yapabilirsin.</p>
           <div id="starter-grid" class="starter-grid"></div>
         </div>
 
@@ -114,6 +129,7 @@
             <button id="btn-save-workspace" class="primary-btn" type="button">Uygula</button>
             <button id="btn-clear-workspace" class="ghost-btn" type="button">Temizle</button>
           </div>
+          <div id="workspace-bookmarks" class="workspace-bookmarks" hidden></div>
         </div>
 
         <div class="composer-box">
@@ -122,7 +138,7 @@
           <textarea
             id="chat-input"
             rows="2"
-            placeholder="Mesaj yaz, PDF/Word bırak, bilimsel hipotez doğrulat, test/flashcard iste veya PC'de işlem yaptır… (Enter gönderir)"
+            placeholder="Mesaj yaz, Ctrl+V ile ekran görüntüsü yapıştır, PDF bırak veya PC'de işlem yaptır… (Enter gönderir)"
           ></textarea>
 
           <div class="composer-toolbar">
@@ -131,23 +147,30 @@
                 id="file-input"
                 type="file"
                 multiple
-                accept=".pdf,.docx,.doc,.odt,.pptx,.xlsx,.csv,.tsv,.rtf,.html,.htm,.md,.txt,.py,.js,.ts,.cpp,.c,.h,.rs,.go,.java,.json,.yaml,.yml,.sh,.sql"
+                accept=".pdf,.docx,.doc,.odt,.pptx,.xlsx,.csv,.tsv,.rtf,.html,.htm,.md,.txt,.py,.js,.ts,.cpp,.c,.h,.rs,.go,.java,.json,.yaml,.yml,.sh,.sql,.png,.jpg,.jpeg,.webp,.gif"
                 hidden
               />
+              <input id="image-input" type="file" multiple accept="image/*" hidden />
               <button id="btn-attach" class="tool-pill" type="button" title="PDF, Word, Sunum, Tablo veya Kod ekle (.md'ye çevrilir)">
-                📎 Belge Ekle (.md)
+                📎 Belge
               </button>
-              <button id="btn-web-toggle" class="tool-pill active" type="button" aria-pressed="true" title="Otomatik (gerektiğinde paralel arar) / Her Zaman / Kapalı">
-                🌐 Web: Otomatik
+              <button id="btn-attach-image" class="tool-pill" type="button" title="Vision için görsel ekle (veya doğrudan Ctrl+V yapıştır)">
+                🖼️ Görsel
               </button>
-              <button id="btn-pc-toggle" class="tool-pill active" type="button" aria-pressed="true" title="Hermes Masaüstü &amp; PC Kontrolü: Arka Plan Sanal Ekran (Oto / Hep) · Ön Plan · Kapalı">
-                👻 PC: Arka Plan (Oto)
+              <button id="btn-web-toggle" class="tool-pill active" type="button" aria-pressed="true" title="Web araması: Otomatik / Her Zaman / Kapalı">
+                🌐 Web: Oto
               </button>
-              <button id="btn-autocompact-toggle" class="tool-pill active" type="button" aria-pressed="true" title="Uzun sohbetlerde geçmiş mesajları silmeden otomatik özetler ve arşiv aramasını açar">
-                🔄 Oto Sıkıştırma: Açık
+              <button id="btn-pc-toggle" class="tool-pill active" type="button" aria-pressed="true" title="Hermes Masaüstü &amp; PC Kontrolü: Arka Plan / Ön Plan / Kapalı">
+                👻 PC: Arka Plan
               </button>
-              <button id="btn-think-toggle" class="tool-pill" type="button" aria-pressed="false" title="Açıkken düşünmeye (thinking) hiçbir token sınırı koyulmaz (n_predict=-1, reasoning_budget=-1); kapalıyken düşünme anında atlanır">
+              <button id="btn-autocompact-toggle" class="tool-pill active" type="button" aria-pressed="true" title="Uzun sohbetlerde geçmiş mesajları silmeden otomatik özetler">
+                🔄 Oto: Açık
+              </button>
+              <button id="btn-think-toggle" class="tool-pill" type="button" aria-pressed="false" title="Açıkken düşünmeye (thinking) token sınırı koyulmaz; kapalıyken hızlı yanıt verir">
                 🧠 Düşünme: Kapalı
+              </button>
+              <button id="btn-temp-pill" class="tool-pill tabular" type="button" title="Sıcaklık (temperature) ve model ayarlarını aç">
+                🌡️ 0.6
               </button>
             </div>
 
@@ -160,7 +183,7 @@
       </footer>
     </main>
 
-    <!-- Right Studio Multi-Pane Panel (Notes, Interactive Quiz, Flashcards, Research State) -->
+    <!-- Right Studio Multi-Pane Panel -->
     <aside id="canvas-panel" class="canvas-panel" hidden aria-label="Stüdyo Paneli">
       <div class="canvas-header">
         <input id="canvas-title-input" class="canvas-title-input" type="text" value="Çalışma Stüdyosu" aria-label="Taslak başlığı" />
@@ -200,9 +223,77 @@
     </aside>
   </div>
 
-  <script src="/static/markdown.js?v=7"></script>
-  <script src="/static/studio_panels.js?v=7"></script>
-  <script src="/static/study_deck.js?v=7"></script>
-  <script src="/static/app.js?v=8"></script>
+  <!-- Model Switcher Modal -->
+  <div id="modal-models" class="studio-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-models-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker">YEREL MOTOR &amp; VISION YÖNETİCİSİ</div>
+          <h2 id="modal-models-title" class="modal-title">Model Değiştir</h2>
+        </div>
+        <button type="button" class="icon-btn modal-close-btn" aria-label="Kapat">✕</button>
+      </div>
+      <div id="models-list" class="models-list"></div>
+      <div class="modal-controls-grid">
+        <div class="modal-field">
+          <span class="modal-field-label">Bağlam Penceresi (KV)</span>
+          <div class="ctx-seg-group">
+            <button type="button" class="ctx-opt-btn" data-ctx="32768">32K</button>
+            <button type="button" class="ctx-opt-btn active" data-ctx="65536">64K</button>
+            <button type="button" class="ctx-opt-btn" data-ctx="131072">128K</button>
+          </div>
+        </div>
+        <div class="modal-field">
+          <span class="modal-field-label">Vision (mmproj)</span>
+          <label class="toggle-inline">
+            <input id="chk-model-vision" type="checkbox" checked />
+            <span>Görsel &amp; Hermes Ekran Görme Aktif</span>
+          </label>
+        </div>
+        <div class="modal-field modal-field-wide">
+          <div class="modal-field-row">
+            <span class="modal-field-label">Sıcaklık (Temperature)</span>
+            <span id="model-temp-val" class="meta-pill tabular">0.6</span>
+          </div>
+          <input id="model-temp-slider" type="range" min="0" max="1.2" step="0.1" value="0.6" />
+        </div>
+      </div>
+      <div id="model-switch-status" class="modal-status-line"></div>
+      <div class="modal-footer">
+        <button type="button" class="ghost-btn modal-close-btn">Vazgeç</button>
+        <button id="btn-apply-model" type="button" class="primary-btn">Modeli Yükle &amp; Değiştir</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Persistent User & PC Memory Modal -->
+  <div id="modal-memory" class="studio-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-memory-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker">KALICI HAFIZA · TÜM OTURUMLARDA AKTİF</div>
+          <h2 id="modal-memory-title" class="modal-title">Kullanıcı &amp; Bilgisayar Notları</h2>
+        </div>
+        <button type="button" class="icon-btn modal-close-btn" aria-label="Kapat">✕</button>
+      </div>
+      <p class="modal-sub">
+        Buraya yazdığın bilgiler (ör. WhatsApp = ZapZap, sık kullandığın klasörler, tercihlerin) her sohbetin başında modele otomatik verilir; model de sohbet sırasında öğrendiklerini <code>save_user_memory</code> ile buraya ekleyebilir.
+      </p>
+      <div id="memory-path-label" class="perm-path">~/.argus_runtime/studio/memory.md</div>
+      <textarea id="memory-textarea" class="memory-textarea" rows="12" spellcheck="false" placeholder="# Kullanıcı &amp; Bilgisayar Hafızası&#10;- WhatsApp istemcisi: ZapZap"></textarea>
+      <div class="modal-footer">
+        <button type="button" class="ghost-btn modal-close-btn">Kapat</button>
+        <button id="btn-save-memory" type="button" class="primary-btn">Hafızayı Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/markdown.js?v=10"></script>
+  <script src="/static/studio_controls.js?v=10"></script>
+  <script src="/static/studio_panels.js?v=10"></script>
+  <script src="/static/study_deck.js?v=10"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
