@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1.0 — 2026-12-02
+
+### Added
+- **`P0.5` GPU-Resident Hadamard `Q4_0` KV-Rotation (`llama-kv-cache.cpp`):** keeps `k_rot` / `v_rot` (`5.08 MiB`) on `CUDA0` when ARGUS GPU mirrors are active under `-nkvo`, reducing Gemma 4 26B decode graph splits from **`87 → 62`** (`31` CPU / `31` GPU) and restoring **`30/30`** heterogeneous overlap launches (`ggml-backend.cpp`).
+- **`P0.6` `CPU_REPACK` (`Q4_0_8x8` AVX-512 VNNI / AVX2) + `ARGUS_HETERO_OVERLAP` & P3 Compatibility:**
+  - Exported `ggml_cpu_repack_is_q4_0_8x8()` (`ggml-cpu.h`, `repack.cpp`), enabled `cpu_moe_decode` overlap for CPU-device repacked buffers (`llama-graph.cpp`), and implemented bit-exact streaming `argus_unrepack_q4_0x8_strips()` (`ggml_cuda_external.h`) verified against live `libggml-cpu` `CPU_REPACK` in `tests/cpp/test_ggml_decode_attention.cpp`.
+  - Clean-tree RTX 3050 Ti decode on Gemma 4 26B `Q4_0`: **`22.52 / 35.50 / 48.10 tok/s`** (`K=8/4/2`, `balanced -ncmoe 30`) and **`23.28 / 37.18 / 49.17 tok/s`** (`decode -ncmoe 29`).
+- **`P2` Double-Buffered Async P3 DMA (`ARGUS_P3_BUFFERS=auto|1|2`, `ggml_cuda_external.cu`, `ggml_layer_prefill.cpp`):**
+  - Dedicated low-priority non-blocking `cudaStream_t dma_stream`, `2 × 2 MiB` pinned bounce ring, background staging worker (streaming `memcpy` or on-the-fly `Q4_0_8x8` un-repack), cooperative Copy-Engine yielding (`argus_expert_cache_dma_pause`) to eliminate single-copy-engine input-copy starvation, and strict on-demand `slot[1]` lease freed immediately in `argus_expert_cache_unload()` (`0 MiB` idle VRAM cost).
+  - Clean-tree RTX 3050 Ti prefill at 4,766 tokens: **`450.19 tok/s`** (`mmap`, **`1.33×`**) and **`439.31 tok/s`** (`CPU_REPACK`, **`1.76×`** vs `p3buf=1`, **`+30.0%`** vs `v2.0.1` `mmap p3buf=1`) with **`12/12` greedy parity** across 547 / 2,366 / 4,766 tokens.
+  - Exported `p3_buffers_active` and `p3_dma_overlapped_layers` in `GET /props["argus"]`.
+- **`P1` Adaptive VRAM & RAM Budget Planner (`argus_cache/adapters/vram_planner.py`):**
+  - 4 workload profiles (`balanced`, `decode`, `prefill`, `coexist`), `-nkvo` shared-arena accounting (`max(kv_mib, p3_mib)`), calibrated `+240 MiB` one-time GPU-MoE `MUL_MAT_ID` compute-buffer overhead, and RAM-gated auto `CPU_REPACK` (`--load-mode none --no-host` when `Q4_0` MoE fits with `>= 6 GiB` free RAM headroom).
+
+### Fixed
+- **Tied-embedding VRAM underestimation (`llama_server.py`):** `inspect_gguf_layout()` now tracks `has_output_weight` and only subtracts `token_embd` when a distinct `output.weight` exists (fixing a `577.5 MiB` underestimate on Gemma 4 26B).
+- **CUDA `MATRIX_ROW_PADDING` allocation safety (`ggml_layer_prefill.cpp`):** `argus_expert_cache_bytes()` and P3 slot allocation now size and advance offsets by `ggml_backend_buft_get_alloc_size()` instead of raw `ggml_nbytes()`, preventing `GGML_ASSERT` / adjacent-tensor tail overlap when `ne0 % 512 != 0`.
+
+---
+
 ## 2.0.1 — 2026-12-02
 
 ### Added

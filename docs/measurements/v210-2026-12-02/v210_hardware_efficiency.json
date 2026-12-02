@@ -1,0 +1,542 @@
+{
+  "meta": {
+    "version": "2.1.0",
+    "timestamp_utc": "2026-12-02T16:12:07.546009+00:00",
+    "git_rev": "8c5fd1180f61206df3034ccc0c29e591057c28d4",
+    "git_dirty": false,
+    "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "model": "gemma-4-26B_q4_0-it.gguf",
+    "initial_gpu": {
+      "used_mib": 40,
+      "free_mib": 3754,
+      "total_mib": 4096,
+      "temp_c": 41.28
+    }
+  },
+  "gate_a_decode": {
+    "mmap_ncmoe30": {
+      "vram_idle": {
+        "used_mib": 2565,
+        "free_mib": 1228,
+        "total_mib": 4096,
+        "temp_c": 45.84
+      },
+      "by_k": {
+        "K=8": {
+          "median_tok_s": 21.321,
+          "iqr_tok_s": 0.533,
+          "raw_tok_s": [
+            21.1,
+            20.9,
+            21.53,
+            21.53,
+            21.32
+          ],
+          "short_prompt_median_tok_s": 32.693,
+          "decode_wall_ms_med": 45.939,
+          "cpu_split_ms_med": 33.445,
+          "gpu_pre_hw_ms_med": 2.886,
+          "gpu_post_hw_ms_med": 10.225,
+          "overlap_upper_bound_ms_med": 2.886,
+          "d2h_sync_ms_med": 6.655,
+          "splits_per_tok": 62.0,
+          "cpu_splits_per_tok": 31.0,
+          "gpu_splits_per_tok": 31.0,
+          "overlap_launches_per_tok": 30.0,
+          "event_ring_overflows": 0,
+          "exact_match_vs_mmap": true,
+          "gpu_temp_c": 50.25
+        },
+        "K=4": {
+          "median_tok_s": 33.499,
+          "iqr_tok_s": 2.564,
+          "raw_tok_s": [
+            34.49,
+            33.5,
+            31.89,
+            31.41,
+            33.94
+          ],
+          "short_prompt_median_tok_s": 59.367,
+          "decode_wall_ms_med": 28.829,
+          "cpu_split_ms_med": 17.291,
+          "gpu_pre_hw_ms_med": 2.478,
+          "gpu_post_hw_ms_med": 9.55,
+          "overlap_upper_bound_ms_med": 2.478,
+          "d2h_sync_ms_med": 5.703,
+          "splits_per_tok": 62.0,
+          "cpu_splits_per_tok": 31.0,
+          "gpu_splits_per_tok": 31.0,
+          "overlap_launches_per_tok": 30.0,
+          "event_ring_overflows": 0,
+          "exact_match_vs_mmap": true,
+          "gpu_temp_c": 58.84
+        },
+        "K=2": {
+          "median_tok_s": 44.57,
+          "iqr_tok_s": 2.955,
+          "raw_tok_s": [
+            47.1,
+            42.62,
+            44.03,
+            44.57,
+            45.45
+          ],
+          "short_prompt_median_tok_s": 101.17,
+          "decode_wall_ms_med": 21.36,
+          "cpu_split_ms_med": 9.929,
+          "gpu_pre_hw_ms_med": 2.489,
+          "gpu_post_hw_ms_med": 9.595,
+          "overlap_upper_bound_ms_med": 2.489,
+          "d2h_sync_ms_med": 5.494,
+          "splits_per_tok": 62.0,
+          "cpu_splits_per_tok": 31.0,
+          "gpu_splits_per_tok": 31.0,
+          "overlap_launches_per_tok": 30.0,
+          "event_ring_overflows": 0,
+          "exact_match_vs_mmap": true,
+          "gpu_temp_c": 63.0
+        }
+      }
+    },
+    "repack_ncmoe30": {
+      "vram_idle": {
+        "used_mib": 2565,
+        "free_mib": 1228,
+        "total_mib": 4096,
+        "temp_c": 53.84
+      },
+      "by_k": {
+        "K=8": {
+          "median_tok_s": 22.516,
+          "iqr_tok_s": 1.561,
+          "raw_tok_s": [
+            20.77,
+            22.52,
+            22.77,
+            23.27,
+            22.14
+          ],
+          "short_prompt_median_tok_s": 39.241,
+          "decode_wall_ms_med": 43.355,
+          "cpu_split_ms_med": 30.598,
+          "gpu_pre_hw_ms_med": 2.908,
+          "gpu_post_hw_ms_med": 10.287,
+          "overlap_upper_bound_ms_med": 2.908,
+          "d2h_sync_ms_med": 6.497,
+          "splits_per_tok": 62.0,
+          "cpu_splits_per_tok": 31.0,
+          "gpu_splits_per_tok": 31.0,
+          "overlap_launches_per_tok": 30.0,
+          "event_ring_overflows": 0,
+          "exact_match_vs_mmap": false,
+          "gpu_temp_c": 57.5
+        },
+        "K=4": {
+          "median_tok_s": 35.504,
+          "iqr_tok_s": 2.499,
+          "raw_tok_s": [
+            37.36,
+            36.28,
+            33.99,
+            34.65,
+            35.5
+          ],
+          "short_prompt_median_tok_s": 69.854,
+          "decode_wall_ms_med": 27.149,
+          "cpu_split_ms_med": 15.664,
+          "gpu_pre_hw_ms_med": 2.485,
+          "gpu_post_hw_ms_med": 9.553,
+          "overlap_upper_bound_ms_med": 2.485,
+          "d2h_sync_ms_med": 5.655,
+          "splits_per_tok": 62.0,
+          "cpu_splits_per_tok": 31.0,
+          "gpu_splits_per_tok": 31.0,
+          "overlap_launches_per_tok": 30.0,
+          "event_ring_overflows": 0,
+          "exact_match_vs_mmap": false,
+          "gpu_temp_c": 65.0
+        },
+        "K=2": {
+          "median_tok_s": 48.1,
+          "iqr_tok_s": 3.385,
+          "raw_tok_s": [
+            48.81,
+            43.6,
+            49.21,
+            47.65,
+            48.1
+          ],
+          "short_prompt_median_tok_s": 121.782,
+          "decode_wall_ms_med": 19.715,
+          "cpu_split_ms_med": 8.374,
+          "gpu_pre_hw_ms_med": 2.493,
+          "gpu_post_hw_ms_med": 9.567,
+          "overlap_upper_bound_ms_med": 2.493,
+          "d2h_sync_ms_med": 5.591,
+          "splits_per_tok": 62.0,
+          "cpu_splits_per_tok": 31.0,
+          "gpu_splits_per_tok": 31.0,
+          "overlap_launches_per_tok": 30.0,
+          "event_ring_overflows": 0,
+          "exact_match_vs_mmap": false,
+          "gpu_temp_c": 69.16
+        }
+      }
+    }
+  },
+  "gate_b_vram_and_sota": {
+    "planner_predictions": {
+      "balanced": {
+        "profile": "balanced",
+        "n_cpu_moe": 30,
+        "tensor_overrides": [],
+        "gpu_moe_layers": 0,
+        "total_moe_layers": 30,
+        "kv_offload": false,
+        "p3_buffers": 2,
+        "load_mode": "none",
+        "no_host": true,
+        "vram_reserve_mib": 512.0,
+        "base_vram_mib": 2437.5,
+        "estimated_idle_vram_mib": 2437.5,
+        "estimated_peak_prefill_vram_mib": 2845.8,
+        "remaining_idle_vram_mib": 1316.5,
+        "remaining_prefill_vram_mib": 908.2,
+        "reason": "profile=balanced,p3buf=2,gpu_moe=0,cpu_repack_q4_0"
+      },
+      "decode": {
+        "profile": "decode",
+        "n_cpu_moe": 29,
+        "tensor_overrides": [],
+        "gpu_moe_layers": 1,
+        "total_moe_layers": 30,
+        "kv_offload": false,
+        "p3_buffers": 1,
+        "load_mode": "none",
+        "no_host": true,
+        "vram_reserve_mib": 512.0,
+        "base_vram_mib": 2437.5,
+        "estimated_idle_vram_mib": 3085.8,
+        "estimated_peak_prefill_vram_mib": 3085.8,
+        "remaining_idle_vram_mib": 668.2,
+        "remaining_prefill_vram_mib": 668.2,
+        "reason": "profile=decode,gpu_moe=1,p3buf=1,cpu_repack_q4_0"
+      },
+      "prefill": {
+        "profile": "prefill",
+        "n_cpu_moe": 30,
+        "tensor_overrides": [],
+        "gpu_moe_layers": 0,
+        "total_moe_layers": 30,
+        "kv_offload": false,
+        "p3_buffers": 2,
+        "load_mode": "none",
+        "no_host": true,
+        "vram_reserve_mib": 512.0,
+        "base_vram_mib": 2437.5,
+        "estimated_idle_vram_mib": 2437.5,
+        "estimated_peak_prefill_vram_mib": 2845.8,
+        "remaining_idle_vram_mib": 1316.5,
+        "remaining_prefill_vram_mib": 908.2,
+        "reason": "profile=prefill,p3buf=2,gpu_moe=0,cpu_repack_q4_0"
+      },
+      "coexist": {
+        "profile": "coexist",
+        "n_cpu_moe": 30,
+        "tensor_overrides": [],
+        "gpu_moe_layers": 0,
+        "total_moe_layers": 30,
+        "kv_offload": false,
+        "p3_buffers": 1,
+        "load_mode": "mmap",
+        "no_host": false,
+        "vram_reserve_mib": 1024.0,
+        "base_vram_mib": 2437.5,
+        "estimated_idle_vram_mib": 2437.5,
+        "estimated_peak_prefill_vram_mib": 2437.5,
+        "remaining_idle_vram_mib": 1316.5,
+        "remaining_prefill_vram_mib": 1316.5,
+        "reason": "profile=coexist,coexist-cpu-moe,mmap"
+      }
+    },
+    "repack_ncmoe29": {
+      "vram_idle": {
+        "used_mib": 2995,
+        "free_mib": 798,
+        "total_mib": 4096,
+        "temp_c": 58.0
+      },
+      "by_k": {
+        "K=8": {
+          "median_tok_s": 23.28,
+          "splits_per_tok": 60.0,
+          "cpu_split_ms": 28.786
+        },
+        "K=4": {
+          "median_tok_s": 37.18,
+          "splits_per_tok": 60.0,
+          "cpu_split_ms": 14.02
+        },
+        "K=2": {
+          "median_tok_s": 49.17,
+          "splits_per_tok": 60.0,
+          "cpu_split_ms": 7.585
+        }
+      }
+    },
+    "rejected_moe_cache_512": {
+      "vram_idle": {
+        "used_mib": 3077,
+        "free_mib": 716,
+        "total_mib": 4096,
+        "temp_c": 61.28
+      },
+      "by_k": {
+        "K=8": {
+          "tok_s": 18.9,
+          "decode_wall_ms": 51.943,
+          "splits_per_tok": 152.0,
+          "cpu_splits_per_tok": 61.0,
+          "gpu_splits_per_tok": 91.0
+        },
+        "K=4": {
+          "tok_s": 29.04,
+          "decode_wall_ms": 33.373,
+          "splits_per_tok": 152.0,
+          "cpu_splits_per_tok": 61.0,
+          "gpu_splits_per_tok": 91.0
+        },
+        "K=2": {
+          "tok_s": 40.85,
+          "decode_wall_ms": 23.515,
+          "splits_per_tok": 152.0,
+          "cpu_splits_per_tok": 61.0,
+          "gpu_splits_per_tok": 91.0
+        }
+      }
+    }
+  },
+  "gate_c_p3_dma": {
+    "mmap_p3buf1": {
+      "vram_idle_mib": 2565,
+      "by_len": {
+        "512": {
+          "prompt_tokens": 547,
+          "median_pp_ms": 5623.705,
+          "iqr_pp_ms": 53.279,
+          "median_pp_tok_s": 97.267,
+          "iqr_pp_tok_s": 0.916,
+          "raw_pp_ms": [
+            5666.1,
+            5623.7,
+            5612.9
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 1,
+          "p3_dma_overlapped_layers": 0
+        },
+        "2048": {
+          "prompt_tokens": 2366,
+          "median_pp_ms": 11093.639,
+          "iqr_pp_ms": 200.417,
+          "median_pp_tok_s": 213.275,
+          "iqr_pp_tok_s": 3.82,
+          "raw_pp_ms": [
+            11041.1,
+            11093.6,
+            11241.5
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 1,
+          "p3_dma_overlapped_layers": 0
+        },
+        "4096": {
+          "prompt_tokens": 4766,
+          "median_pp_ms": 14102.552,
+          "iqr_pp_ms": 13.894,
+          "median_pp_tok_s": 337.953,
+          "iqr_pp_tok_s": 0.333,
+          "raw_pp_ms": [
+            14109.5,
+            14095.6
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2615,
+          "p3_buffers_active": 1,
+          "p3_dma_overlapped_layers": 0
+        }
+      }
+    },
+    "mmap_p3buf2": {
+      "vram_idle_mib": 2565,
+      "by_len": {
+        "512": {
+          "prompt_tokens": 547,
+          "median_pp_ms": 5513.297,
+          "iqr_pp_ms": 74.487,
+          "median_pp_tok_s": 99.215,
+          "iqr_pp_tok_s": 1.352,
+          "raw_pp_ms": [
+            5526.5,
+            5513.3,
+            5452.0
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 2,
+          "p3_dma_overlapped_layers": 87
+        },
+        "2048": {
+          "prompt_tokens": 2366,
+          "median_pp_ms": 9399.426,
+          "iqr_pp_ms": 41.097,
+          "median_pp_tok_s": 251.717,
+          "iqr_pp_tok_s": 1.103,
+          "raw_pp_ms": [
+            9368.4,
+            9409.5,
+            9399.4
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 2,
+          "p3_dma_overlapped_layers": 261
+        },
+        "4096": {
+          "prompt_tokens": 4766,
+          "median_pp_ms": 10586.794,
+          "iqr_pp_ms": 60.182,
+          "median_pp_tok_s": 450.187,
+          "iqr_pp_tok_s": 2.559,
+          "raw_pp_ms": [
+            10616.9,
+            10556.7
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2615,
+          "p3_buffers_active": 2,
+          "p3_dma_overlapped_layers": 377
+        }
+      }
+    },
+    "repack_p3buf1": {
+      "vram_idle_mib": 2565,
+      "by_len": {
+        "512": {
+          "prompt_tokens": 547,
+          "median_pp_ms": 7983.067,
+          "iqr_pp_ms": 574.255,
+          "median_pp_tok_s": 68.52,
+          "iqr_pp_tok_s": 4.683,
+          "raw_pp_ms": [
+            8482.6,
+            7908.3,
+            7983.1
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 1,
+          "p3_dma_overlapped_layers": 0
+        },
+        "2048": {
+          "prompt_tokens": 2366,
+          "median_pp_ms": 15963.361,
+          "iqr_pp_ms": 25.443,
+          "median_pp_tok_s": 148.214,
+          "iqr_pp_tok_s": 0.236,
+          "raw_pp_ms": [
+            15970.0,
+            15944.6,
+            15963.4
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 1,
+          "p3_dma_overlapped_layers": 0
+        },
+        "4096": {
+          "prompt_tokens": 4766,
+          "median_pp_ms": 19099.808,
+          "iqr_pp_ms": 25.256,
+          "median_pp_tok_s": 249.531,
+          "iqr_pp_tok_s": 0.33,
+          "raw_pp_ms": [
+            19112.4,
+            19087.2
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2615,
+          "p3_buffers_active": 1,
+          "p3_dma_overlapped_layers": 0
+        }
+      }
+    },
+    "repack_p3buf2": {
+      "vram_idle_mib": 2565,
+      "by_len": {
+        "512": {
+          "prompt_tokens": 547,
+          "median_pp_ms": 5222.208,
+          "iqr_pp_ms": 391.558,
+          "median_pp_tok_s": 104.745,
+          "iqr_pp_tok_s": 7.634,
+          "raw_pp_ms": [
+            5496.1,
+            5222.2,
+            5104.5
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 2,
+          "p3_dma_overlapped_layers": 87
+        },
+        "2048": {
+          "prompt_tokens": 2366,
+          "median_pp_ms": 9567.22,
+          "iqr_pp_ms": 42.26,
+          "median_pp_tok_s": 247.303,
+          "iqr_pp_tok_s": 1.094,
+          "raw_pp_ms": [
+            9536.9,
+            9579.1,
+            9567.2
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2613,
+          "p3_buffers_active": 2,
+          "p3_dma_overlapped_layers": 261
+        },
+        "4096": {
+          "prompt_tokens": 4766,
+          "median_pp_ms": 10849.818,
+          "iqr_pp_ms": 214.758,
+          "median_pp_tok_s": 439.313,
+          "iqr_pp_tok_s": 8.696,
+          "raw_pp_ms": [
+            10957.2,
+            10742.4
+          ],
+          "parity": true,
+          "output": " The capital city of France is Paris.",
+          "vram_after_pp_mib": 2615,
+          "p3_buffers_active": 2,
+          "p3_dma_overlapped_layers": 377
+        }
+      }
+    }
+  }
+}

@@ -3,9 +3,9 @@
 **A hardware-aware adaptive compute & memory optimization runtime for `llama.cpp` on consumer GPUs (4 GB VRAM + 32 GB RAM), paired with a bare Ollama-style local chat UI.**
 
 ARGUS focuses strictly on four optimization axes for local sparse MoE inference:
-- **Compute:** per-request `moe_top_k`, per-layer `moe_top_k_layers`, and reasoning-budget routing.
-- **Memory:** elastic host-RAM pinning (`Dynamic RAM Watchdog`), non-active GGUF page reclaim, and exact `K1`/`S1`/`C1` tiered quantized KV caches.
-- **Bandwidth:** phase-shared `P3` layer-major MoE prefill, `ARGUS_HETERO_OVERLAP` async GPU shared-MLP ↔ CPU routed-MoE overlap (`qwen35moe`, `gemma4`), watermarked mirror re-attach, and `P0` decode roofline profiling (`ARGUS_DECODE_PROFILE=1|2`).
+- **Compute:** per-request `moe_top_k`, per-layer `moe_top_k_layers`, `CPU_REPACK` AVX-512/AVX2 `Q4_0_8x8` MoE decode, and reasoning-budget routing.
+- **Memory:** adaptive VRAM & RAM budget planner (`balanced`/`decode`/`prefill`/`coexist`), elastic host-RAM pinning (`Dynamic RAM Watchdog`), non-active GGUF page reclaim, and exact `K1`/`S1`/`C1` tiered quantized KV caches with GPU-resident Hadamard rotation.
+- **Bandwidth:** double-buffered async `P3` DMA layer-major MoE prefill (`ARGUS_P3_BUFFERS=auto|1|2`) with cooperative Copy-Engine yielding and bit-exact `Q4_0_8x8` streaming un-repack, `ARGUS_HETERO_OVERLAP` (`qwen35moe`, `gemma4`), watermarked mirror re-attach, and `P0` decode roofline profiling (`ARGUS_DECODE_PROFILE=1|2`).
 - **Capability:** single-pass `preserve_kv` VoC routing (`argus_cache/voc.py`) and GGUF-verified multi-LoRA specialist cassette hot-swap (`argus_cache/adapters/lora.py`).
 
 Compatible adaptive-compute adapter & VoC gate: **[ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1](https://huggingface.co/ZwannFrederick/Gemma-4-26B-A4B-QAT-KAT-v1)**.
@@ -22,12 +22,13 @@ Every figure below is backed directly by a recorded JSON/report inside [`docs/me
 
 | Capability | Verified Evidence | Reference |
 |---|---|---|
+| **ARGUS v2.1.0 Hardware Efficiency (`gemma4` 26B `Q4_0`, clean tree `8c5fd11`)** | GPU Hadamard `Q4_0` KV-rot cuts splits **`87 → 62`** (`31` CPU / `31` GPU, **`30/30`** overlap launches); `CPU_REPACK` (`--load-mode none --no-host`) reaches **`22.52 / 35.50 / 48.10 tok/s`** (`K=8/4/2`, `balanced -ncmoe 30`) and **`23.28 / 37.18 / 49.17 tok/s`** (`decode -ncmoe 29`, `2,995 MiB` VRAM); double-buffered async `P3` DMA (`ARGUS_P3_BUFFERS=2`) hits **`450.19 tok/s`** (`mmap`, **`1.33×`**) and **`439.31 tok/s`** (`CPU_REPACK`, **`1.76×`** vs `p3buf=1`, **`+30.0%`** vs `mmap p3buf=1`) at 4,766 tok with **`12/12` greedy parity** and **0 MiB idle VRAM overhead** (`slot[1]` leased on-demand and freed post-prefill) | [v2.1.0 measurements](docs/measurements/v210-2026-12-02/README.md) |
 | **ARGUS v2.0.1 Decode Roofline Profiler & Multi-LoRA (`gemma4` + 3 cassettes)** | `ARGUS_DECODE_PROFILE=1\|2` (`0` ring overflows, mean `+0.14%` interleaved perturbation): at `K=8` CPU MoE is `72.6%` (`41.08/56.60 ms`, `92.4%` `MUL_MAT_ID`, only `2.1%` barriers); at `K=2` GPU sync flips to #1 (`11.33/24.45 ms`, `46.4%`); `overlap=1` realizes `91–95%` of `3.63–3.65 ms` `overlap_upper_bound_ms`; LoRA adds `+2.9 ms` GPU HW (`+1.65–1.81 ms` wall, rest hidden by overlap); 3 shape-verified cassettes in **`2,525 MiB`** VRAM (`7.08 ms` hot-swap, `cache_n=0` cross-LoRA invalidation, `100%` cold `A→B→A` & concurrent isolation parity, `+9.4 MiB` RSS / `+6 MiB` VRAM over 12 switches) | [v2.0.1 measurements](docs/measurements/v201-2026-12-02/README.md) |
 | **ARGUS v2.0 on Gemma 4 26B QAT (`Q4_0`) + KAT-v1** | **`2,445 / 4,096 MiB`** VRAM (`ARGUS_AUTO=1`, `30/30` RAM layers pinned, `923.1 MiB` reclaimed); `gemma4` `ARGUS_HETERO_OVERLAP`: **`+14.6%` at `K=8`** (`16.95→19.43 tok/s`), **`+10.8%` at `K=4`** (`26.23→29.05`), **`+11.4%` at `K=2`** (`34.82→38.78`), **100% greedy exact parity**; single-pass `preserve_kv` VoC reuses **`664/666` KV (`99.7%`)** & cuts 666-tok total wall time **`2.00×`** (`10.83s→5.42s`, `0` KV leak on escalation); hourglass `moe_top_k_layers` (`4/8/4`): **`23.20 tok/s` (`+19.4%` vs `K=8`)**; `P3` under `--embeddings` bit-exact (`cos=1.000000`) | [v2.0 measurements](docs/measurements/v200-2026-12-02/README.md) |
 | **Unified `Qwen3.6-35B-A3B` 64K (`-nkvo -ctk q4_0 -ctv q4_0`)** | `ARGUS_AUTO=1 + ARGUS_P3_COALESCE=1` vs stock `-nkvo`: **`2.89×` prefill** (`305.73` vs `105.78 tok/s`), **`2.45×` decode** (`20.83` vs `8.50 tok/s`), `65,536/65,536` S1 GPU mirror (`360 MiB`), needle preserved across slot restore | [v1.0 measurements](docs/measurements/v100-2026-11-24/README.md) |
 | **Long-Context 64K / 128K Decode (`Qwen3.6-35B-A3B`, `-nkvo`)** | **`6.6×`** at 64K (`12.31` vs `1.86 tok/s`), **`6.0×`** at 128K (`6.18` vs `1.02 tok/s`); `P3` cuts 32K/64K prefill **`1.93× / 1.86×`** | [M1](docs/measurements/v080-m1-2026-09-27/README.md), [P3](docs/measurements/v080-prefill-2026-09-28/README.md) |
-| **Exact `K1` / `S1` / `C1` Kernel & E2E Parity** | `K1` matches `float64` within `< 6e-7` across 10 geometries & `{1,2,3,4,8}` threads; `S1`/`C1` (`f16`/`q8_0`/`q4_0`) pass 22-step E2E decode, `seq_rm`, and file-backed slot restore | [`test_native_libargus.py`](tests/test_native_libargus.py) |
-| **Empirically Rejected / Off-by-Default Paths** | `--moe-cache-mib` on PCIe Gen3 x4 (`Inkling-2-Mini`): **`5.6×` slower** (`1.70` vs `9.5 tok/s`, kept off); `draft-mtp` on `Qwen3.6-35B-A3B`: workload-dependent (**`-6.4%` slower on prose**, `+22%` on code — left opt-in via `--spec-type`) | [v1.0 measurements](docs/measurements/v100-2026-11-24/README.md), [speculative A/B](docs/measurements/speculative-ab-2026-11-09/mtp_ab_results.json) |
+| **Exact `K1` / `S1` / `C1` & `Q4_0_8x8` Un-Repack Parity** | `K1` matches `float64` within `< 6e-7` across 10 geometries & `{1,2,3,4,8}` threads; `argus_unrepack_q4_0x8_strips` matches live `CPU_REPACK` bit-exact; `S1`/`C1` (`f16`/`q8_0`/`q4_0`) pass 22-step E2E decode, `seq_rm`, and file-backed slot restore | [`test_native_libargus.py`](tests/test_native_libargus.py), [`test_ggml_decode_attention.cpp`](tests/cpp/test_ggml_decode_attention.cpp) |
+| **Empirically Rejected / Off-by-Default Paths** | `--moe-cache-mib 512 --moe-cache-cpu-share 1.0` on Gemma 4 (`3,077 MiB`, **`152` splits/tok**, **`-15% to -18%`** slower: `18.9 / 29.04 / 40.85 tok/s`) & on `Inkling-2-Mini` (`5.6×` slower, kept off); `draft-mtp` on `Qwen3.6-35B-A3B`: workload-dependent (**`-6.4%` slower on prose**, `+22%` on code — left opt-in via `--spec-type`) | [v2.1.0](docs/measurements/v210-2026-12-02/README.md), [v1.0](docs/measurements/v100-2026-11-24/README.md), [speculative A/B](docs/measurements/speculative-ab-2026-11-09/mtp_ab_results.json) |
 
 ---
 
@@ -78,6 +79,8 @@ python -m argus_cache.webui.server --upstream http://127.0.0.1:8080/v1 --port 80
 |---|---|---|
 | `ARGUS_AUTO` | `1` / `0` | Autonomous mode: enables `K1`, `S1` (`auto` VRAM mirror), `P2`, `P3`, `ARGUS_HETERO_SCHED`, `ARGUS_HETERO_OVERLAP`, and `Dynamic RAM Watchdog`. |
 | `ARGUS_P3_COALESCE` | `1` / `0` | Keeps only the cheap `end-4` checkpoint split during prefill (1 P3 pass per request). |
+| `ARGUS_P3_BUFFERS` | `auto` / `1` / `2` | Double-buffered async P3 DMA (`2`: dedicated low-priority `dma_stream` + `2×2 MiB` pinned bounce ring + cooperative Copy-Engine yield; leases `slot[1]` on-demand during prefill and frees it immediately in `argus_expert_cache_unload()`). |
+| `vram_profile` (config) | `balanced` / `decode` / `prefill` / `coexist` | Adaptive VRAM & RAM budget planner (`argus_cache/adapters/vram_planner.py`): balances safety reserve (`512` / `1024 MiB`), `-nkvo` shared arena, `P3` double-buffering, GPU MoE layers (including `+240 MiB` compute jump), and RAM-gated `Q4_0` `CPU_REPACK` (`--load-mode none --no-host`). |
 | `ARGUS_DYNAMIC_RAM` / `ARGUS_RAM_RESERVE_MIB` | `1`/`0`, MiB (`3456`) | Elastic host MoE RAM pinning with 512 MiB hysteresis (works under both `MADV_RANDOM` and `MADV_NORMAL`). |
 | `ARGUS_HETERO_OVERLAP` | `1` / `0` | Overlaps GPU shared MLP / shared expert with CPU routed MoE (`qwen35moe`, `gemma4`). |
 | `ARGUS_DECODE_PROFILE` | `0` / `1` / `2` | `1`: zero-perturbation decode host breakdown + async CUDA event timings (`overlap_upper_bound_ms`, `event_ring_overflows`); `2`: adds CPU `MUL_MAT_ID` / `ggml_barrier` breakdown. Reset via `GET /props?reset_profile=1`. |
@@ -91,10 +94,10 @@ python -m argus_cache.webui.server --upstream http://127.0.0.1:8080/v1 --port 80
 ## Verification
 
 ```bash
-# Python runtime, Multi-LoRA compatibility, VoC router, bare WebUI & hygiene (40 tests)
+# Python runtime, P1 adaptive VRAM planner, Multi-LoRA compatibility, VoC router & WebUI (43 tests)
 .venv/bin/python -m pytest -q --ignore=tests/test_native_libargus.py
 
-# Native C++/CUDA kernels, slot-restore, preserve_kv & decode profiler telemetry (16 tests)
+# Native C++/CUDA kernels, Q4_0 GPU KV-rot, slot-restore, preserve_kv & profiler telemetry (17 tests)
 ARGUS_TEST_CUDA=1 \
 ARGUS_LLAMA_CPP_DIR="$PWD/scratch/llama.cpp-next" \
 ARGUS_LLAMA_BUILD=build-cuda \
