@@ -231,7 +231,16 @@ struct ArgusP3Job {
 
 struct ArgusP3Dma {
     static constexpr size_t kChunkBytes = size_t(2) << 20;   // 2 MiB per bounce buffer (4 MiB pinned total, ~0.65ms yield quantum)
+    struct UnrepackSlice {
+        ArgusP3UnrepackKind kind = argus_unrepack_none;
+        void * dst = nullptr;
+        const void * src = nullptr;
+        int64_t nblocks = 0;
+        int64_t nstrips = 0;
+    };
+
     int device = 0;
+    int unrepack_threads = 1;
     cudaStream_t dma_stream = nullptr;
     void * bounce[2] = {nullptr, nullptr};
     cudaEvent_t bounce_done[2] = {nullptr, nullptr};
@@ -248,7 +257,70 @@ struct ArgusP3Dma {
     bool slot_compute_recorded[2] = {false, false};
     bool stop = false;
     std::thread worker;
+
+    std::mutex helper_mtx;
+    std::condition_variable helper_cv;
+    UnrepackSlice helper_slice{};
+    bool helper_has_work = false;
+    bool helper_stop = false;
+    std::thread helper_worker;
 };
+
+static void argus_unrepack_dispatch(const ArgusP3Dma::UnrepackSlice & sl) {
+    if (sl.kind == argus_unrepack_q4_0_8x8) {
+        argus_unrepack_q4_0x8_strips(sl.dst, sl.src, sl.nblocks, sl.nstrips);
+    } else if (sl.kind == argus_unrepack_q4_k_8x8) {
+        argus_unrepack_q4_kx8_strips(sl.dst, sl.src, sl.nblocks, sl.nstrips, 8);
+    } else if (sl.kind == argus_unrepack_q4_k_8x4) {
+        argus_unrepack_q4_kx8_strips(sl.dst, sl.src, sl.nblocks, sl.nstrips, 4);
+    }
+}
+
+static void argus_p3_helper_loop(ArgusP3Dma * dma) {
+    while (true) {
+        ArgusP3Dma::UnrepackSlice sl{};
+        {
+            std::unique_lock<std::mutex> lk(dma->helper_mtx);
+            dma->helper_cv.wait(lk, [&] { return dma->helper_stop || dma->helper_has_work; });
+            if (dma->helper_stop && !dma->helper_has_work) {
+                break;
+            }
+            sl = dma->helper_slice;
+        }
+        argus_unrepack_dispatch(sl);
+        {
+            std::lock_guard<std::mutex> lk(dma->helper_mtx);
+            dma->helper_has_work = false;
+        }
+        dma->helper_cv.notify_one();
+    }
+}
+
+static void argus_unrepack_chunk(
+        ArgusP3Dma * dma, ArgusP3UnrepackKind kind, void * dst, const void * src,
+        int64_t nblocks, size_t strip_bytes, int64_t cur_strips) {
+    if (dma->unrepack_threads >= 2 && cur_strips >= 4 && dma->helper_worker.joinable()) {
+        const int64_t mid = cur_strips / 2;
+        const size_t mid_bytes = static_cast<size_t>(mid) * strip_bytes;
+        {
+            std::lock_guard<std::mutex> lk(dma->helper_mtx);
+            dma->helper_slice = {
+                kind,
+                static_cast<uint8_t *>(dst) + mid_bytes,
+                static_cast<const uint8_t *>(src) + mid_bytes,
+                nblocks,
+                cur_strips - mid,
+            };
+            dma->helper_has_work = true;
+        }
+        dma->helper_cv.notify_one();
+        argus_unrepack_dispatch({kind, dst, src, nblocks, mid});
+        std::unique_lock<std::mutex> lk(dma->helper_mtx);
+        dma->helper_cv.wait(lk, [&] { return !dma->helper_has_work; });
+    } else {
+        argus_unrepack_dispatch({kind, dst, src, nblocks, cur_strips});
+    }
+}
 
 static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
     cudaSetDevice(dma->device);
@@ -289,35 +361,14 @@ static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
             const uint8_t * src_base = static_cast<const uint8_t *>(item.src_host);
             uint8_t * dst_base = static_cast<uint8_t *>(item.dst_dev);
 
-            if (item.unrepack_kind == argus_unrepack_q4_0_8x8 && item.ne0 >= 32 && item.nrows >= 8) {
-                const int64_t nblocks = item.ne0 / 32;
-                const size_t strip_bytes = static_cast<size_t>(nblocks) * 144u;
-                const int64_t total_strips = item.nrows / 8;
-                const int64_t max_strips = std::max<int64_t>(1, static_cast<int64_t>(ArgusP3Dma::kChunkBytes / strip_bytes));
-                for (int64_t s = 0; s < total_strips; s += max_strips) {
-                    while (dma->yield_requested.load(std::memory_order_acquire)) {
-                        std::this_thread::yield();
-                    }
-                    const int64_t cur_strips = std::min(max_strips, total_strips - s);
-                    const size_t off = static_cast<size_t>(s) * strip_bytes;
-                    const size_t len = static_cast<size_t>(cur_strips) * strip_bytes;
-                    const int bi = static_cast<int>(chunk_seq++ & 1u);
-                    if (bounce_in_flight[bi]) {
-                        cudaEventSynchronize(dma->bounce_done[bi]);
-                    }
-                    argus_unrepack_q4_0x8_strips(dma->bounce[bi], src_base + off, nblocks, cur_strips);
-                    while (dma->yield_requested.load(std::memory_order_acquire)) {
-                        std::this_thread::yield();
-                    }
-                    cudaMemcpyAsync(dst_base + off, dma->bounce[bi], len, cudaMemcpyHostToDevice, dma->dma_stream);
-                    cudaEventRecord(dma->bounce_done[bi], dma->dma_stream);
-                    bounce_in_flight[bi] = true;
-                }
-            } else if ((item.unrepack_kind == argus_unrepack_q4_k_8x8 || item.unrepack_kind == argus_unrepack_q4_k_8x4) &&
-                       item.ne0 >= 256 && item.nrows >= 8) {
-                const int ib = (item.unrepack_kind == argus_unrepack_q4_k_8x8) ? 8 : 4;
-                const int64_t nblocks = item.ne0 / 256;
-                const size_t strip_bytes = static_cast<size_t>(nblocks) * 1152u;
+            const bool is_q40 = (item.unrepack_kind == argus_unrepack_q4_0_8x8 && item.ne0 >= 32 && item.nrows >= 8);
+            const bool is_q4k = ((item.unrepack_kind == argus_unrepack_q4_k_8x8 ||
+                                  item.unrepack_kind == argus_unrepack_q4_k_8x4) &&
+                                 item.ne0 >= 256 && item.nrows >= 8);
+
+            if (is_q40 || is_q4k) {
+                const int64_t nblocks = is_q40 ? (item.ne0 / 32) : (item.ne0 / 256);
+                const size_t strip_bytes = static_cast<size_t>(nblocks) * (is_q40 ? 144u : 1152u);
                 const int64_t total_strips = item.nrows / 8;
                 GGML_ASSERT(strip_bytes <= ArgusP3Dma::kChunkBytes);
                 const int64_t max_strips = std::max<int64_t>(1, static_cast<int64_t>(ArgusP3Dma::kChunkBytes / strip_bytes));
@@ -332,7 +383,7 @@ static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
                     if (bounce_in_flight[bi]) {
                         cudaEventSynchronize(dma->bounce_done[bi]);
                     }
-                    argus_unrepack_q4_kx8_strips(dma->bounce[bi], src_base + off, nblocks, cur_strips, ib);
+                    argus_unrepack_chunk(dma, item.unrepack_kind, dma->bounce[bi], src_base + off, nblocks, strip_bytes, cur_strips);
                     while (dma->yield_requested.load(std::memory_order_acquire)) {
                         std::this_thread::yield();
                     }
@@ -377,6 +428,11 @@ static void argus_p3_dma_worker_loop(ArgusP3Dma * dma) {
 
 ArgusP3Dma * argus_p3_dma_create() {
     auto * dma = new ArgusP3Dma();
+    dma->unrepack_threads = (std::thread::hardware_concurrency() >= 4u) ? 2 : 1;
+    if (const char * env = std::getenv("ARGUS_P3_UNREPACK_THREADS")) {
+        if (std::strcmp(env, "1") == 0) { dma->unrepack_threads = 1; }
+        else if (std::strcmp(env, "2") == 0) { dma->unrepack_threads = 2; }
+    }
     cudaGetDevice(&dma->device);
     int least_prio = 0, greatest_prio = 0;
     cudaDeviceGetStreamPriorityRange(&least_prio, &greatest_prio);
@@ -394,6 +450,9 @@ ArgusP3Dma * argus_p3_dma_create() {
         argus_p3_dma_destroy(dma);
         return nullptr;
     }
+    if (dma->unrepack_threads >= 2) {
+        dma->helper_worker = std::thread(argus_p3_helper_loop, dma);
+    }
     dma->worker = std::thread(argus_p3_dma_worker_loop, dma);
     return dma;
 }
@@ -408,6 +467,14 @@ void argus_p3_dma_destroy(ArgusP3Dma * dma) {
         }
         dma->cv_work.notify_all();
         dma->worker.join();
+    }
+    if (dma->helper_worker.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(dma->helper_mtx);
+            dma->helper_stop = true;
+        }
+        dma->helper_cv.notify_all();
+        dma->helper_worker.join();
     }
     if (dma->dma_stream) {
         cudaStreamSynchronize(dma->dma_stream);
