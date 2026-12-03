@@ -456,9 +456,16 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
         })
         .unwrap_or_else(|| json!({}));
 
+    let configured_model = cfg
+        .llama_server_model
+        .as_deref()
+        .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
+        .map(|s| s.to_string());
+
     Json(json!({
         "backend_ok": backend_ok,
         "model_name": model_name,
+        "configured_model": configured_model,
         "model_path": model_path,
         "context_length": n_ctx,
         "n_layers": n_layers,

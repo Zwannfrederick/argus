@@ -4,11 +4,14 @@ After=network.target
 
 [Service]
 Type=simple
+# Set ARGUS_REPO_ROOT if llama-server or scratch/models live in a repo checkout:
+# Environment="ARGUS_REPO_ROOT=/path/to/argus"
 ExecStart=%h/.local/bin/argusd --manage-backend
 Restart=on-failure
 RestartSec=3
-TimeoutStopSec=20
+TimeoutStopSec=25
 KillSignal=SIGTERM
+KillMode=control-group
 
 [Install]
 WantedBy=default.target

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, DEFAULT_GATEWAY_PORT};
 use argus_core::telemetry::collect_host_telemetry;
+use argusd::lock::InstanceLock;
 use argusd::supervisor::detect_repo_root;
 use argusd::{build_router, AppState, DaemonOptions};
 use clap::Parser;
@@ -73,6 +74,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     fs::create_dir_all(&rt_dir)?;
+    let _instance_lock = match InstanceLock::acquire(&rt_dir.join("argusd.lock")) {
+        Ok(lock) => lock,
+        Err(msg) => {
+            error!("{msg}");
+            return Err(msg.into());
+        }
+    };
 
     let mut cfg = ArgusConfig::load_or_default(&cfg_path)?;
     cfg.apply_env_overrides()?;
@@ -99,6 +107,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .upstream
         .unwrap_or_else(|| format!("http://127.0.0.1:{}/v1", cfg.llama_server_port));
 
+    let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+
     let pid_path = rt_dir.join("gateway.pid");
     fs::write(&pid_path, format!("{}\n", std::process::id()))?;
 
@@ -122,40 +133,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.spawn_telemetry_poller(shutdown_rx.clone());
 
     if cli.manage_backend && cfg.llama_server_model.is_some() {
-        let initial_tel = tokio::task::spawn_blocking(|| collect_host_telemetry(true))
-            .await
-            .unwrap_or_else(|_| argus_core::telemetry::HostTelemetry {
-                gpu: argus_core::telemetry::GpuTelemetry::cpu_only(),
-                ram: argus_core::telemetry::read_ram_metrics(),
-                cpu: argus_core::telemetry::detect_cpu_features(),
-            });
-        *state.telemetry.write().await = initial_tel.clone();
-        match state
-            .supervisor
-            .launch_from_config(
-                &cfg,
-                &initial_tel.gpu,
-                initial_tel.ram.as_ref().map(|r| r.available_mib),
-                &state.client,
-                &state.upstream_base,
-                Duration::from_secs(120),
-            )
-            .await
-        {
-            Ok(plan) => info!(summary = %plan.summary, "managed llama-server ready"),
-            Err(err) => error!(error = %err, "initial managed llama-server launch failed"),
-        }
-        state.supervisor.spawn_watchdog(
-            state.config.clone(),
-            state.telemetry.clone(),
-            state.client.clone(),
-            state.upstream_base.clone(),
-            state.switch_lock.clone(),
-        );
+        state.supervisor.mark_starting().await;
+        let boot_state = state.clone();
+        let boot_cfg = cfg.clone();
+        let boot_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let _switch_guard = boot_state.switch_lock.lock().await;
+            if *boot_shutdown.borrow() {
+                return;
+            }
+            let initial_tel = tokio::task::spawn_blocking(|| collect_host_telemetry(true))
+                .await
+                .unwrap_or_else(|_| argus_core::telemetry::HostTelemetry {
+                    gpu: argus_core::telemetry::GpuTelemetry::cpu_only(),
+                    ram: argus_core::telemetry::read_ram_metrics(),
+                    cpu: argus_core::telemetry::detect_cpu_features(),
+                });
+            *boot_state.telemetry.write().await = initial_tel.clone();
+            match boot_state
+                .supervisor
+                .launch_from_config(
+                    &boot_cfg,
+                    &initial_tel.gpu,
+                    initial_tel.ram.as_ref().map(|r| r.available_mib),
+                    &boot_state.client,
+                    &boot_state.upstream_base,
+                    Duration::from_secs(120),
+                )
+                .await
+            {
+                Ok(plan) => info!(summary = %plan.summary, "managed llama-server ready"),
+                Err(err) => error!(error = %err, "initial managed llama-server launch failed"),
+            }
+            if !*boot_shutdown.borrow() {
+                boot_state.supervisor.spawn_watchdog(
+                    boot_state.config.clone(),
+                    boot_state.telemetry.clone(),
+                    boot_state.client.clone(),
+                    boot_state.upstream_base.clone(),
+                    boot_state.switch_lock.clone(),
+                );
+            }
+        });
     }
 
-    let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port).parse()?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     info!(%addr, version = argus_core::VERSION, managed = cli.manage_backend, "argusd listening");
 
     let app = build_router(state.clone());

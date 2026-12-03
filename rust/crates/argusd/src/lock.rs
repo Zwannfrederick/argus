@@ -1,0 +1,101 @@
+//! Exclusive process singleton lock (`flock`) preventing concurrent `argusd` instances
+//! from racing over the same runtime directory, gateway port, or `llama-server` backend.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
+
+/// Guard holding an exclusive OS-level advisory lock on `<runtime_dir>/argusd.lock`.
+/// Dropping this guard releases the lock automatically (including on process crash/SIGKILL).
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: File,
+    path: PathBuf,
+}
+
+impl InstanceLock {
+    /// Acquire a non-blocking exclusive lock at `path` and record the current PID inside it.
+    pub fn acquire(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed creating runtime dir {}: {e}", parent.display()))?;
+        }
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| format!("failed opening lock file {}: {e}", path.display()))?;
+
+        #[cfg(unix)]
+        {
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let err = io::Error::last_os_error();
+                let holder = fs::read_to_string(path)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if err.kind() == io::ErrorKind::WouldBlock
+                    || err.raw_os_error() == Some(libc::EWOULDBLOCK)
+                {
+                    let detail = holder
+                        .map(|pid| format!(" (holder pid={pid})"))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "another argusd instance already holds {}{detail}; refusing to start duplicate daemon",
+                        path.display()
+                    ));
+                }
+                return Err(format!("flock failed on {}: {err}", path.display()));
+            }
+        }
+
+        let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = writeln!(file, "{}", std::process::id());
+        let _ = file.sync_data();
+
+        Ok(Self {
+            _file: file,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn exclusive_lock_blocks_second_acquire_until_dropped() {
+        let tmp = TempDir::new().unwrap();
+        let lock_path = tmp.path().join("argusd.lock");
+
+        let first = InstanceLock::acquire(&lock_path).expect("first acquire must succeed");
+        assert_eq!(first.path(), lock_path.as_path());
+
+        let second = InstanceLock::acquire(&lock_path);
+        assert!(second.is_err(), "second concurrent acquire must be rejected");
+        let msg = second.unwrap_err();
+        assert!(
+            msg.contains("already holds"),
+            "unexpected error message: {msg}"
+        );
+
+        drop(first);
+
+        let third = InstanceLock::acquire(&lock_path)
+            .expect("acquire must succeed cleanly after first guard drops");
+        assert_eq!(third.path(), lock_path.as_path());
+    }
+}

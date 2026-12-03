@@ -7,6 +7,7 @@ mod lifecycle;
 mod profile;
 mod replay;
 mod replay_trace;
+mod waybar;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -367,8 +368,16 @@ async fn main() {
             0
         }
 
-        Commands::Status { json: as_json } => {
+        Commands::Status {
+            json: as_json,
+            waybar: as_waybar,
+        } => {
             let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            if as_waybar {
+                let wb = waybar::query_waybar_status(&cfg, &rt_dir).await;
+                println!("{}", serde_json::to_string(&wb).unwrap());
+                std::process::exit(0);
+            }
             let gw_pid = read_live_pid(&rt_dir.join("gateway.pid"));
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
             let url = format!("http://{}:{}/api/status", cfg.host, cfg.port);

@@ -113,6 +113,12 @@ impl ProcessSupervisor {
         self.status.write().await.capabilities = Some(caps);
     }
 
+    pub async fn mark_starting(&self) {
+        let mut st = self.status.write().await;
+        st.state = BackendState::Starting;
+        st.last_error = None;
+    }
+
     pub fn backend_pid_path(&self) -> PathBuf {
         self.runtime_dir.join("backend.pid")
     }
@@ -303,6 +309,9 @@ impl ProcessSupervisor {
     ) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
+            if *self.shutdown_tx.borrow() {
+                return Err("shutdown requested while waiting for backend readiness".into());
+            }
             if self.managed {
                 let mut guard = self.child.lock().await;
                 if let Some(child) = guard.as_mut() {
@@ -333,10 +342,14 @@ impl ProcessSupervisor {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Err(format!(
+        let msg = format!(
             "backend did not become healthy within {}s",
             timeout.as_secs()
-        ))
+        );
+        let mut st = self.status.write().await;
+        st.state = BackendState::Error;
+        st.last_error = Some(msg.clone());
+        Err(msg)
     }
 
     /// Launch (or restart) from a config; used both on startup and during crash recovery.
@@ -349,9 +362,23 @@ impl ProcessSupervisor {
         upstream_base: &str,
         ready_timeout: Duration,
     ) -> Result<LaunchPlan, String> {
-        let plan = plan_llama_server_launch(cfg, gpu, free_ram_mib, self.repo_root.as_deref())
-            .map_err(|e| e.to_string())?;
-        self.spawn_from_plan(&plan, cfg.nice_level).await?;
+        let plan = match plan_llama_server_launch(cfg, gpu, free_ram_mib, self.repo_root.as_deref())
+        {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = e.to_string();
+                let mut st = self.status.write().await;
+                st.state = BackendState::Error;
+                st.last_error = Some(msg.clone());
+                return Err(msg);
+            }
+        };
+        if let Err(msg) = self.spawn_from_plan(&plan, cfg.nice_level).await {
+            let mut st = self.status.write().await;
+            st.state = BackendState::Error;
+            st.last_error = Some(msg.clone());
+            return Err(msg);
+        }
         self.wait_until_healthy(client, upstream_base, ready_timeout)
             .await?;
         Ok(plan)

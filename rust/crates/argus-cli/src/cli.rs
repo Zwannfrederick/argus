@@ -80,6 +80,9 @@ pub enum Commands {
     Status {
         #[arg(long, default_value_t = false)]
         json: bool,
+        /// Emit Waybar custom-module JSON (short timeout, never wakes D3cold GPU).
+        #[arg(long, default_value_t = false)]
+        waybar: bool,
     },
     /// Simulate P1 VRAM/RAM budget and llama-server launch plan without starting GPU processes.
     Plan {

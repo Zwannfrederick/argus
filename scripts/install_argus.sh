@@ -22,8 +22,13 @@ else
 fi
 
 mkdir -p "$BIN_DIR" "$HOME/.argus_runtime"
+# Remove legacy symlink (e.g. old scripts/argus_ctl.sh) cleanly before installing binary
+rm -f "$BIN_DIR/argus" "$BIN_DIR/argusd" "$BIN_DIR/argus-waybar-toggle"
 install -m 0755 "$OUT_DIR/argus" "$BIN_DIR/argus"
 install -m 0755 "$OUT_DIR/argusd" "$BIN_DIR/argusd"
+if [ -f "$SCRIPT_DIR/systemd/argus-waybar-toggle.sh" ]; then
+    install -m 0755 "$SCRIPT_DIR/systemd/argus-waybar-toggle.sh" "$BIN_DIR/argus-waybar-toggle"
+fi
 
 if [ "${ARGUS_INSTALL_SYSTEMD:-0}" = "1" ]; then
     mkdir -p "$USER_UNIT_DIR"
@@ -34,11 +39,13 @@ After=network.target
 
 [Service]
 Type=simple
+Environment="ARGUS_REPO_ROOT=$REPO_ROOT"
 ExecStart=$BIN_DIR/argusd --manage-backend
 Restart=on-failure
 RestartSec=3
-TimeoutStopSec=20
+TimeoutStopSec=25
 KillSignal=SIGTERM
+KillMode=control-group
 
 [Install]
 WantedBy=default.target
