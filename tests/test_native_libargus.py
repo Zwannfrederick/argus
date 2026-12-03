@@ -276,16 +276,27 @@ def test_unsupported_model_falls_back_to_stock_kv_at_load(tmp_path):
     assert "ARGUS KV tiers:" not in text
 
 
+def test_argus_expert_stats_bounds_dedup_trace_and_overflow(tmp_path):
+    """Standalone C++ unit check for argus_expert_stats.h: header magic/endian/fingerprint,
+    per-step dedup, CPU+GPU coverage, OOB/K>32 bounds reporting, and non-blocking ring overflow."""
+    binary = _compile(tmp_path, "tests/cpp/test_argus_expert_stats.cpp", ["-pthread"], [])
+    trace_file = tmp_path / "expert_trace.bin"
+    result = subprocess.run([binary, str(trace_file)], capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "expert_stats_unit_test ok" in result.stdout
+
+
 def test_decode_profiler_props_and_reset(tmp_path):
-    """P0 decode profiler exports non-overlapping host buckets, overlap_upper_bound_ms,
-    event_ring_overflows == 0, and resets cleanly via GET /props?reset_profile=1."""
+    """P0/Phase-4 decode profiler exports non-overlapping host buckets, last_gpu_split_hw_ms,
+    non-double-counted gpu_idle_ms, lm_head/logits_d2h status (never 0.0 when unavailable),
+    pure sample_ms, read-only GET /props, and POST-only /argus/reset."""
     server = BUILD / "llama-server"
     if not server.exists():
         pytest.skip("llama-server was not built")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    env = {**os.environ, "ARGUS_AUTO": "1", "ARGUS_DECODE_PROFILE": "1"}
+    env = {**os.environ, "ARGUS_AUTO": "1", "ARGUS_DECODE_PROFILE": "2"}
     log = tmp_path / "server_prof.log"
     with log.open("w") as sink:
         process = subprocess.Popen(
@@ -316,17 +327,29 @@ def test_decode_profiler_props_and_reset(tmp_path):
                 time.sleep(0.25)
         assert process.poll() is None, log.read_text()[-2000:]
 
-        _get("/props?reset_profile=1")
+        _post("/argus/reset", {"profile": True})
         out = _post("/completion", {"prompt": "Once upon a time", "n_predict": 12, "temperature": 0})
         assert out.get("content") is not None
 
         props = _get("/props")
+        assert props["argus"]["expert_stats_enabled"] is False
         prof = props["argus"]["profile"]
-        assert prof["level"] == 1
+        assert prof["level"] == 2
         assert prof["decode_tokens"] >= 10
         assert prof["decode_wall_ms"] > 0.0
         assert prof["event_ring_overflows"] == 0
         assert "overlap_upper_bound_ms" in prof
+        assert "last_gpu_split_hw_ms" in prof
+        assert "gpu_active_hw_ms" in prof and "gpu_idle_ms" in prof
+        assert prof["gpu_active_hw_ms"] >= 0.0 and prof["gpu_idle_ms"] >= 0.0
+        # lm_head / logits_d2h must NEVER report 0.0 when status != "ok"
+        if prof["lm_head_status"] != "ok":
+            assert prof["lm_head_hw_ms"] is None
+        if prof["logits_d2h_status"] != "ok":
+            assert prof["logits_d2h_hw_ms"] is None
+        assert prof["sample_tokens"] >= 10
+        assert prof["sample_ms"] is not None and prof["sample_ms"] >= 0.0
+
         host_sum = (
             prof["graph_build_ms"] + prof["event_sync_ms"] + prof["h2d_copy_ms"] +
             prof["d2h_copy_ms"] + prof["d2h_sync_ms"] + prof["gpu_pre_submit_ms"] +
@@ -335,9 +358,18 @@ def test_decode_profiler_props_and_reset(tmp_path):
         )
         assert abs(host_sum - prof["decode_wall_ms"]) <= 0.15, f"host_sum={host_sum} vs wall={prof['decode_wall_ms']}"
 
-        # Reset must zero accumulated token count cleanly
-        reset_props = _get("/props?reset_profile=1")
-        assert reset_props["argus"]["profile"]["decode_tokens"] == 0
+        # Read-only GET /argus/expert-stats returns disabled by default
+        estats = _get("/argus/expert-stats")
+        assert estats["enabled"] is False
+
+        # GET /props?reset_profile=1 must NOT mutate state
+        non_reset = _get("/props?reset_profile=1")
+        assert non_reset["argus"]["profile"]["decode_tokens"] >= 10
+
+        # POST /argus/reset must zero accumulated token count cleanly
+        reset_res = _post("/argus/reset", {"profile": True})
+        assert reset_res["ok"] is True
+        assert reset_res["argus"]["profile"]["decode_tokens"] == 0
     finally:
         process.terminate()
         process.wait(timeout=30)
@@ -383,7 +415,7 @@ def test_q4_0_kv_rotation_gpu_placement_and_p3_telemetry_fields(tmp_path):
                 time.sleep(0.25)
         assert process.poll() is None, log.read_text()[-2000:]
 
-        _get("/props?reset_profile=1")
+        _post("/argus/reset", {"profile": True})
         out = _post("/completion", {"prompt": "Once upon a time", "n_predict": 8, "temperature": 0})
         assert out.get("content")
         props = _get("/props")

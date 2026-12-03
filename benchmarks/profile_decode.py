@@ -193,9 +193,12 @@ def _chat(
 
 
 def _get_profile(base_url: str, *, reset: bool = False) -> Dict[str, Any]:
-    url = f"{base_url}/props?reset_profile=1" if reset else f"{base_url}/props"
     with httpx.Client(timeout=5.0) as client:
-        return ((client.get(url).json()).get("argus") or {}).get("profile") or {}
+        if reset:
+            r = client.post(f"{base_url}/argus/reset", json={"profile": True})
+            r.raise_for_status()
+            return (r.json().get("argus") or {}).get("profile") or {}
+        return ((client.get(f"{base_url}/props").json()).get("argus") or {}).get("profile") or {}
 
 
 def _set_global_lora(base_url: str, adapters: List[Dict[str, Any]]) -> None:

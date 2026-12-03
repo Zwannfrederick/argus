@@ -110,16 +110,97 @@ int64_t argus_cuda_external_extra(const ggml_tensor * tensor) {
 }
 
 struct ArgusCudaProfRing {
-    static constexpr int kCapacity = 256;
+    static constexpr int kCapacity = 512;
     cudaEvent_t start[kCapacity]{};
     cudaEvent_t end[kCapacity]{};
-    bool        is_overlap_pre[kCapacity]{};
+    uint8_t     tag[kCapacity]{};
     bool        ended[kCapacity]{};
     uint64_t    paired_cpu_us[kCapacity]{};
+    uint64_t    skipped_cuda_graph[5]{};
     int         count     = 0;
     uint64_t    overflows = 0;
     bool        valid     = false;
 };
+
+namespace {
+thread_local ArgusCudaProfRing * tls_active_prof_ring = nullptr;
+
+bool is_lm_head_node(const ggml_tensor * dst) {
+    if (!dst || dst->op != GGML_OP_MUL_MAT) {
+        return false;
+    }
+    if (std::strcmp(dst->name, "result_output") == 0) {
+        return true;
+    }
+    if (dst->src[1] && std::strcmp(dst->src[1]->name, "result_norm") == 0 &&
+        dst->src[0] &&
+        (std::strcmp(dst->src[0]->name, "output.weight") == 0 ||
+         std::strcmp(dst->src[0]->name, "token_embd.weight") == 0)) {
+        return true;
+    }
+    return false;
+}
+
+int prof_begin_stream(ArgusCudaProfRing * ring, cudaStream_t stream, uint8_t tag) {
+    if (!ring || !ring->valid || !stream) { return -1; }
+    cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(stream, &cap) == cudaSuccess && cap != cudaStreamCaptureStatusNone) {
+        if (tag < 5) {
+            ring->skipped_cuda_graph[tag] += 1;
+        }
+        return -1;
+    }
+    if (ring->count >= ArgusCudaProfRing::kCapacity) {
+        ring->overflows += 1;
+        return -1;
+    }
+    const int slot = ring->count++;
+    ring->tag[slot]           = tag;
+    ring->ended[slot]         = false;
+    ring->paired_cpu_us[slot] = 0;
+    if (cudaEventRecord(ring->start[slot], stream) != cudaSuccess) {
+        ring->count -= 1;
+        return -1;
+    }
+    return slot;
+}
+
+void prof_end_stream(ArgusCudaProfRing * ring, cudaStream_t stream, int slot) {
+    if (!ring || !ring->valid || !stream || slot < 0 || slot >= ring->count) { return; }
+    if (cudaEventRecord(ring->end[slot], stream) == cudaSuccess) {
+        ring->ended[slot] = true;
+    }
+}
+
+int argus_cuda_op_prof_begin_cb(void * raw_stream, const struct ggml_tensor * dst) {
+    ArgusCudaProfRing * ring = tls_active_prof_ring;
+    if (!ring || !raw_stream || !is_lm_head_node(dst)) {
+        return -1;
+    }
+    return prof_begin_stream(ring, static_cast<cudaStream_t>(raw_stream), ARGUS_CUDA_PROF_LM_HEAD);
+}
+
+void argus_cuda_op_prof_end_cb(void * raw_stream, int slot) {
+    ArgusCudaProfRing * ring = tls_active_prof_ring;
+    if (!ring || !raw_stream || slot < 0) {
+        return;
+    }
+    prof_end_stream(ring, static_cast<cudaStream_t>(raw_stream), slot);
+}
+
+void argus_cuda_op_prof_replay_cb(const struct ggml_cgraph * cgraph) {
+    ArgusCudaProfRing * ring = tls_active_prof_ring;
+    if (!ring || !cgraph) {
+        return;
+    }
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        if (is_lm_head_node(cgraph->nodes[i])) {
+            ring->skipped_cuda_graph[ARGUS_CUDA_PROF_LM_HEAD] += 1;
+            return;
+        }
+    }
+}
+} // namespace
 
 ArgusCudaProfRing * argus_cuda_prof_create() {
     auto * ring = new ArgusCudaProfRing();
@@ -140,6 +221,9 @@ ArgusCudaProfRing * argus_cuda_prof_create() {
 
 void argus_cuda_prof_destroy(ArgusCudaProfRing * ring) {
     if (!ring) { return; }
+    if (tls_active_prof_ring == ring) {
+        tls_active_prof_ring = nullptr;
+    }
     for (int i = 0; i < ArgusCudaProfRing::kCapacity; ++i) {
         if (ring->start[i]) { cudaEventDestroy(ring->start[i]); }
         if (ring->end[i]) { cudaEventDestroy(ring->end[i]); }
@@ -147,24 +231,27 @@ void argus_cuda_prof_destroy(ArgusCudaProfRing * ring) {
     delete ring;
 }
 
-int argus_cuda_prof_begin(void * ctx, struct ggml_backend * backend, bool is_overlap_pre) {
+void argus_cuda_prof_set_active_ring(ArgusCudaProfRing * ring) {
+    tls_active_prof_ring = ring;
+}
+
+void argus_cuda_prof_register_op_hooks() {
+    static const bool registered = []() {
+        ggml_backend_cuda_register_argus_op_prof(
+            argus_cuda_op_prof_begin_cb,
+            argus_cuda_op_prof_end_cb,
+            argus_cuda_op_prof_replay_cb);
+        return true;
+    }();
+    (void) registered;
+}
+
+int argus_cuda_prof_begin(void * ctx, struct ggml_backend * backend, uint8_t tag) {
     auto * ring = static_cast<ArgusCudaProfRing *>(ctx);
     if (!ring || !ring->valid || !backend) { return -1; }
     void * raw_stream = ggml_backend_cuda_get_stream(backend);
     if (!raw_stream) { return -1; }
-    if (ring->count >= ArgusCudaProfRing::kCapacity) {
-        ring->overflows += 1;
-        return -1;
-    }
-    const int slot = ring->count++;
-    ring->is_overlap_pre[slot] = is_overlap_pre;
-    ring->ended[slot]          = false;
-    ring->paired_cpu_us[slot]  = 0;
-    if (cudaEventRecord(ring->start[slot], static_cast<cudaStream_t>(raw_stream)) != cudaSuccess) {
-        ring->count -= 1;
-        return -1;
-    }
-    return slot;
+    return prof_begin_stream(ring, static_cast<cudaStream_t>(raw_stream), tag);
 }
 
 void argus_cuda_prof_end(void * ctx, struct ggml_backend * backend, int slot) {
@@ -172,9 +259,7 @@ void argus_cuda_prof_end(void * ctx, struct ggml_backend * backend, int slot) {
     if (!ring || !ring->valid || !backend || slot < 0 || slot >= ring->count) { return; }
     void * raw_stream = ggml_backend_cuda_get_stream(backend);
     if (!raw_stream) { return; }
-    if (cudaEventRecord(ring->end[slot], static_cast<cudaStream_t>(raw_stream)) == cudaSuccess) {
-        ring->ended[slot] = true;
-    }
+    prof_end_stream(ring, static_cast<cudaStream_t>(raw_stream), slot);
 }
 
 void argus_cuda_prof_pair_cpu(void * ctx, int slot, uint64_t cpu_us) {
@@ -183,38 +268,52 @@ void argus_cuda_prof_pair_cpu(void * ctx, int slot, uint64_t cpu_us) {
     ring->paired_cpu_us[slot] = cpu_us;
 }
 
-void argus_cuda_prof_resolve(
-        ArgusCudaProfRing * ring,
-        uint64_t * gpu_pre_hw_us,
-        uint64_t * gpu_post_hw_us,
-        uint64_t * overlap_upper_bound_us,
-        uint64_t * overflows) {
-    uint64_t pre_us  = 0;
-    uint64_t post_us = 0;
-    uint64_t ov_ub   = 0;
-    uint64_t ovf     = 0;
-    if (ring && ring->valid) {
-        ovf = ring->overflows;
-        for (int i = 0; i < ring->count; ++i) {
-            if (!ring->ended[i]) { continue; }
-            float ms = 0.0f;
-            if (cudaEventElapsedTime(&ms, ring->start[i], ring->end[i]) == cudaSuccess && ms >= 0.0f) {
-                const uint64_t hw_us = static_cast<uint64_t>(ms * 1000.0f + 0.5f);
-                if (ring->is_overlap_pre[i]) {
-                    pre_us += hw_us;
-                    ov_ub  += std::min(ring->paired_cpu_us[i], hw_us);
-                } else {
-                    post_us += hw_us;
-                }
+ArgusCudaProfResolved argus_cuda_prof_resolve(ArgusCudaProfRing * ring) {
+    ArgusCudaProfResolved out{};
+    if (!ring || !ring->valid) {
+        return out;
+    }
+    out.overflows                        = ring->overflows;
+    out.lm_head_hw_skipped_cuda_graph    = ring->skipped_cuda_graph[ARGUS_CUDA_PROF_LM_HEAD];
+    out.logits_d2h_hw_skipped_cuda_graph = ring->skipped_cuda_graph[ARGUS_CUDA_PROF_LOGITS_D2H];
+    for (int i = 0; i < ring->count; ++i) {
+        if (!ring->ended[i]) { continue; }
+        float ms = 0.0f;
+        if (cudaEventElapsedTime(&ms, ring->start[i], ring->end[i]) == cudaSuccess && ms >= 0.0f) {
+            const uint64_t hw_us = static_cast<uint64_t>(ms * 1000.0f + 0.5f);
+            switch (ring->tag[i]) {
+                case ARGUS_CUDA_PROF_PRE_OVERLAP:
+                    out.gpu_pre_hw_us += hw_us;
+                    out.overlap_upper_bound_us += std::min(ring->paired_cpu_us[i], hw_us);
+                    break;
+                case ARGUS_CUDA_PROF_POST:
+                    out.gpu_post_hw_us += hw_us;
+                    break;
+                case ARGUS_CUDA_PROF_LAST_GPU_SPLIT:
+                    // Proper subset of gpu_post_hw_us: recorded in both gpu_post_hw_us and last_gpu_split_hw_us
+                    // so gpu_active_hw_us = gpu_pre_hw_us + gpu_post_hw_us + logits_d2h_hw_us never double-counts.
+                    out.gpu_post_hw_us       += hw_us;
+                    out.last_gpu_split_hw_us += hw_us;
+                    break;
+                case ARGUS_CUDA_PROF_LM_HEAD:
+                    // Proper subset of last_gpu_split_hw_us (NOT added to gpu_post_hw_us).
+                    out.lm_head_hw_us      += hw_us;
+                    out.lm_head_hw_samples += 1;
+                    break;
+                case ARGUS_CUDA_PROF_LOGITS_D2H:
+                    // Post-split D2H copy on compute stream (disjoint from gpu_post_hw_us).
+                    out.logits_d2h_hw_us      += hw_us;
+                    out.logits_d2h_hw_samples += 1;
+                    break;
+                default:
+                    break;
             }
         }
-        ring->count     = 0;
-        ring->overflows = 0;
     }
-    if (gpu_pre_hw_us) { *gpu_pre_hw_us = pre_us; }
-    if (gpu_post_hw_us) { *gpu_post_hw_us = post_us; }
-    if (overlap_upper_bound_us) { *overlap_upper_bound_us = ov_ub; }
-    if (overflows) { *overflows = ovf; }
+    ring->count     = 0;
+    ring->overflows = 0;
+    std::memset(ring->skipped_cuda_graph, 0, sizeof(ring->skipped_cuda_graph));
+    return out;
 }
 
 // ---------------------------------------------------------------------------

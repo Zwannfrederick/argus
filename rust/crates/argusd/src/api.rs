@@ -679,7 +679,8 @@ async fn api_set_loras(State(state): State<AppState>, Json(req): Json<LoraScaleR
 async fn api_profile_reset(State(state): State<AppState>) -> Response {
     match state
         .client
-        .get(format!("{}/props?reset_profile=1", state.upstream_base))
+        .post(format!("{}/argus/reset", state.upstream_base))
+        .json(&json!({ "profile": true }))
         .timeout(Duration::from_secs(2))
         .send()
         .await
