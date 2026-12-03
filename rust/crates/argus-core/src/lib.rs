@@ -1,7 +1,10 @@
+pub mod capabilities;
 pub mod command;
 pub mod config;
 pub mod error;
 pub mod gguf;
+mod gguf_reader;
+pub mod hw_discovery;
 pub mod lora;
 pub mod model_registry;
 pub mod npz;

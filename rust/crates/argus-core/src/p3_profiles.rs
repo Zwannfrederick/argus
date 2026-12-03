@@ -259,6 +259,7 @@ mod tests {
             base_model_name: None,
             base_model_repo_url: None,
             tensor_shapes: None,
+            capabilities: Default::default(),
         }
     }
 

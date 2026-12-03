@@ -164,51 +164,16 @@ pub fn read_available_ram_mib() -> Option<f64> {
 }
 
 pub fn detect_cpu_features() -> CpuFeatures {
-    let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let physical_cores_est = (logical_cores / 2).max(2);
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    let (avx2, avx512f, avx512vnni, neon) = (
-        std::arch::is_x86_feature_detected!("avx2"),
-        std::arch::is_x86_feature_detected!("avx512f"),
-        std::arch::is_x86_feature_detected!("avx512vnni"),
-        false,
-    );
-    #[cfg(target_arch = "aarch64")]
-    let (avx2, avx512f, avx512vnni, neon) = (
-        false,
-        false,
-        false,
-        std::arch::is_aarch64_feature_detected!("neon"),
-    );
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
-    let (avx2, avx512f, avx512vnni, neon) = (false, false, false, false);
-
-    let model_name = fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .and_then(|txt| {
-            txt.lines().find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                if k.trim() == "model name" {
-                    Some(v.trim().to_string())
-                } else {
-                    None
-                }
-            })
-        })
-        .unwrap_or_else(|| std::env::consts::ARCH.to_string());
-
+    let topo = crate::hw_discovery::discover_cpu_topology();
     CpuFeatures {
-        logical_cores,
-        physical_cores_est,
-        avx2,
-        avx512f,
-        avx512vnni,
-        neon,
-        supports_repack_q4_0: avx2 || avx512f || neon,
-        model_name,
+        logical_cores: topo.logical_cores,
+        physical_cores_est: topo.physical_cores.max(1),
+        avx2: topo.isa.avx2,
+        avx512f: topo.isa.avx512f,
+        avx512vnni: topo.isa.avx512vnni,
+        neon: topo.isa.neon,
+        supports_repack_q4_0: topo.isa.supports_cpu_repack(),
+        model_name: topo.model_name,
     }
 }
 
