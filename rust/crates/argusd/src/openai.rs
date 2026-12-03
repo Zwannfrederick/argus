@@ -20,8 +20,8 @@ use crate::chat_proxy::{build_layer_k_profile, resolve_lora_isolation, ActiveReq
 pub use crate::openai_validate::openai_error;
 use crate::openai_validate::{
     ensure_usage_object, reject_unknown_keys, validate_argus_routing_and_k,
-    validate_response_format, validate_single_slot_n, validate_stream_options, CHAT_ALLOWED_KEYS,
-    COMPLETIONS_ALLOWED_KEYS, EMBEDDINGS_ALLOWED_KEYS,
+    validate_model_architecture_params, validate_response_format, validate_single_slot_n,
+    validate_stream_options, CHAT_ALLOWED_KEYS, COMPLETIONS_ALLOWED_KEYS, EMBEDDINGS_ALLOWED_KEYS,
 };
 
 async fn apply_argus_extensions_and_isolation(
@@ -50,6 +50,11 @@ async fn apply_argus_extensions_and_isolation(
         .unwrap_or(4);
 
     if let Some(route) = routing.as_deref() {
+        let is_moe = state
+            .active_model_layout()
+            .await
+            .map(|l| l.capabilities.has_routed_moe())
+            .unwrap_or(true);
         let native_voc = state
             .supervisor
             .status()
@@ -57,9 +62,10 @@ async fn apply_argus_extensions_and_isolation(
             .capabilities
             .as_ref()
             .map(|c| c.supports_native_voc)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && is_moe;
         match route {
-            "fast" => {
+            "fast" if is_moe => {
                 payload.entry("moe_top_k").or_insert_with(|| json!(2));
                 if allow_voc && !payload.contains_key("chat_template_kwargs") {
                     payload.insert(
@@ -68,7 +74,7 @@ async fn apply_argus_extensions_and_isolation(
                     );
                 }
             }
-            "balanced" => {
+            "balanced" if is_moe => {
                 payload.entry("moe_top_k").or_insert_with(|| json!(4));
                 if allow_voc && !payload.contains_key("chat_template_kwargs") {
                     payload.insert(
@@ -77,7 +83,7 @@ async fn apply_argus_extensions_and_isolation(
                     );
                 }
             }
-            "deep" => {
+            "deep" if is_moe => {
                 payload.entry("moe_top_k").or_insert_with(|| json!(8));
                 if allow_voc && !payload.contains_key("chat_template_kwargs") {
                     payload.insert(
@@ -86,7 +92,7 @@ async fn apply_argus_extensions_and_isolation(
                     );
                 }
             }
-            "hourglass" => {
+            "hourglass" if is_moe => {
                 let mut n_layers = 30usize;
                 if let Ok(pr) = state
                     .client
@@ -119,7 +125,16 @@ async fn apply_argus_extensions_and_isolation(
                 payload.insert("voc".into(), json!(true));
                 payload.insert("think_k".into(), json!(if think_k == 4 { 4 } else { 8 }));
             }
-            _ => {}
+            _ => {
+                if let Some(et) = explicit_think {
+                    if allow_voc && !payload.contains_key("chat_template_kwargs") {
+                        payload.insert(
+                            "chat_template_kwargs".into(),
+                            json!({"enable_thinking": et}),
+                        );
+                    }
+                }
+            }
         }
     } else if let Some(et) = explicit_think {
         if allow_voc && !payload.contains_key("chat_template_kwargs") {
@@ -582,6 +597,15 @@ pub async fn v1_chat_completions(
     if let Err(resp) = validate_argus_routing_and_k(&obj) {
         return resp;
     }
+    if let Some(layout) = state.active_model_layout().await {
+        if let Err(resp) = validate_model_architecture_params(
+            &obj,
+            layout.capabilities.has_routed_moe(),
+            &layout.capabilities.architecture_class_label(),
+        ) {
+            return resp;
+        }
+    }
     let include_usage = match validate_stream_options(&obj) {
         Ok(u) => u,
         Err(resp) => return resp,
@@ -631,6 +655,15 @@ pub async fn v1_completions(State(state): State<AppState>, Json(body): Json<Valu
     }
     if let Err(resp) = validate_argus_routing_and_k(&obj) {
         return resp;
+    }
+    if let Some(layout) = state.active_model_layout().await {
+        if let Err(resp) = validate_model_architecture_params(
+            &obj,
+            layout.capabilities.has_routed_moe(),
+            &layout.capabilities.architecture_class_label(),
+        ) {
+            return resp;
+        }
     }
     let include_usage = match validate_stream_options(&obj) {
         Ok(u) => u,
@@ -689,6 +722,15 @@ pub async fn v1_embeddings(State(state): State<AppState>, Json(body): Json<Value
     }
     if let Err(resp) = validate_argus_routing_and_k(&obj) {
         return resp;
+    }
+    if let Some(layout) = state.active_model_layout().await {
+        if let Err(resp) = validate_model_architecture_params(
+            &obj,
+            layout.capabilities.has_routed_moe(),
+            &layout.capabilities.architecture_class_label(),
+        ) {
+            return resp;
+        }
     }
     let permit = match acquire_queue_permit(&state) {
         Ok(p) => p,

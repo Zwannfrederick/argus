@@ -49,18 +49,36 @@ pub fn run_inspect(path: &Path, shapes: bool, base_model: Option<&Path>, as_json
                     }
                     println!("{}", serde_json::to_string_pretty(&val).unwrap());
                 } else {
+                    let c = &layout.capabilities;
+                    let rs_mib = c.recurrent.state_bytes_per_seq as f64 / 1_048_576.0;
                     println!("Model: {}", path.display());
                     println!(
-                        "Arch: {} | Layers: {} | MoE: {} (Q4_0={}) | TiedEmbd: {}",
+                        "Class: {} | Arch: {} | Kind: {:?} | Confidence: {:?}",
+                        c.architecture_class_label(),
                         layout.architecture,
+                        c.model_kind,
+                        c.detection_confidence
+                    );
+                    println!(
+                        "Layers: {} (full_attn={}, swa={}, recurrent={}, moe={}) | TiedEmbd: {}",
                         layout.block_count,
-                        layout.moe_layers_mib.len(),
-                        layout.moe_q4_0,
+                        c.attention.full_attn_layers,
+                        c.attention.swa_layers,
+                        c.recurrent.recurrent_layers,
+                        c.experts.routed_moe_layers,
                         !layout.has_output_weight
                     );
                     println!(
-                        "GPU non-MoE: {:.1} MiB | MoE total: {:.1} MiB | P3 arena: {:.1} MiB",
-                        layout.gpu_non_moe_mib, layout.moe_total_mib, layout.p3_arena_mib
+                        "Weights: non-MoE={:.1} MiB | MoE={:.1} MiB | P3 arena={:.1} MiB | Recurrent state={:.2} MiB",
+                        layout.gpu_non_moe_mib, layout.moe_total_mib, layout.p3_arena_mib, rs_mib
+                    );
+                    println!(
+                        "Quants: {} (dense_repack={:.2}, moe_repack={:.2}, embedding_only={}, projector={})",
+                        c.quants.signature(),
+                        c.quants.dense_repackable_ratio(false),
+                        c.quants.moe_exps.repackable_ratio(false),
+                        c.embedding.is_embedding_only,
+                        c.vision.is_projector_file
                     );
                     if let Some(lc) = lora_compat {
                         println!("LoRA uyumluluk: {} ({})", lc.compatible, lc.reason);
@@ -87,6 +105,11 @@ pub struct PlanArgs {
     pub kv_cache_type: Option<String>,
     pub load_mode: Option<String>,
     pub no_host: Option<bool>,
+    pub device: Option<String>,
+    pub ngl: Option<i32>,
+    pub no_vision: bool,
+    pub tuning_mode: Option<String>,
+    pub quality_mode: Option<String>,
     pub as_json: bool,
 }
 
@@ -127,6 +150,22 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
     if let Some(nh) = args.no_host {
         cfg.no_host = Some(nh);
     }
+    if let Some(dev) = args.device {
+        cfg.device_mode = dev;
+    }
+    if let Some(n) = args.ngl {
+        cfg.n_gpu_layers = Some(n);
+    }
+    if args.no_vision {
+        cfg.vision_enabled = false;
+    }
+    if let Some(tm) = args.tuning_mode {
+        cfg.tuning_mode = tm;
+    }
+    if let Some(qm) = args.quality_mode {
+        cfg.quality_mode = qm;
+    }
+
     let Some(model_str) = cfg.llama_server_model.clone() else {
         eprintln!("Plan için --model veya config.json içinde llama_server_model gerekli.");
         return 1;
@@ -182,24 +221,35 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
                     .unwrap()
                 );
             } else {
-                println!("Profil: {} | Özet: {}", bp.profile, lp.summary);
                 println!(
-                    "VRAM: base={:.1} MiB, idle={:.1} MiB, peak_prefill={:.1} MiB, kalan_idle={:.1} MiB",
-                    bp.base_vram_mib,
-                    bp.estimated_idle_vram_mib,
-                    bp.estimated_peak_prefill_vram_mib,
-                    bp.remaining_idle_vram_mib
+                    "Profil: {} | Calibrated: {} | Özet: {}",
+                    bp.profile, lp.calibrated, lp.summary
                 );
-                println!(
-                    "Yerleşim: ncmoe={:?}, gpu_moe={}/{}, kv_offload={}, p3_buffers={}, load_mode={:?}, no_host={}",
-                    bp.n_cpu_moe,
-                    bp.gpu_moe_layers,
-                    bp.total_moe_layers,
-                    bp.kv_offload,
-                    bp.p3_buffers,
-                    bp.load_mode,
-                    bp.no_host
-                );
+                if let Some(ref pl) = lp.placement {
+                    println!(
+                        "Mod: {:?} ({}) | ngl={}/{} | VRAM idle={:.1} MiB, peak={:.1} MiB, kalan={:.1} MiB | RS={:.1} MiB",
+                        pl.mode,
+                        pl.architecture_class,
+                        pl.n_gpu_layers,
+                        pl.total_layers,
+                        pl.estimated_idle_vram_mib,
+                        pl.estimated_peak_prefill_vram_mib,
+                        pl.remaining_idle_vram_mib,
+                        pl.recurrent_state_mib,
+                    );
+                    println!(
+                        "Detay: ncmoe={:?}, kv_offload={}, p3_buf={}, load_mode={:?}, no_host={}, no_mmproj_offload={}",
+                        pl.n_cpu_moe,
+                        pl.kv_offload,
+                        pl.p3_buffers,
+                        pl.load_mode,
+                        pl.no_host,
+                        pl.no_mmproj_offload,
+                    );
+                    if !pl.reason.is_empty() {
+                        println!("  Gerekçe: {}", pl.reason);
+                    }
+                }
             }
             0
         }

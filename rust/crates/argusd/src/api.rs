@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use argus_core::config::{ArgusConfig, LoraScaleEntry, VRAM_PROFILES};
 use argus_core::gguf::GgufLayout;
+use argus_core::hw_discovery::{discover_hardware_profile, HardwareProfile};
 use argus_core::lora::{plan_multi_lora_scales, MultiLoraPlanRequest};
 use argus_core::model_registry::{
     default_model_scan_dirs, list_local_models_with_inspector, match_mmproj_for_model,
@@ -57,6 +58,7 @@ pub struct AppState {
     pub client: reqwest::Client,
     pub supervisor: Arc<ProcessSupervisor>,
     pub telemetry: Arc<RwLock<HostTelemetry>>,
+    pub hardware_profile: Arc<HardwareProfile>,
     pub static_dir: Option<PathBuf>,
     pub queue_permits: Arc<Semaphore>,
     pub active_requests: Arc<AtomicUsize>,
@@ -105,6 +107,7 @@ impl AppState {
             client,
             supervisor,
             telemetry: Arc::new(RwLock::new(initial_tel)),
+            hardware_profile: Arc::new(discover_hardware_profile(false)),
             static_dir: opts.static_dir,
             queue_permits: Arc::new(Semaphore::new(max_q)),
             active_requests: Arc::new(AtomicUsize::new(0)),
@@ -121,6 +124,15 @@ impl AppState {
     pub async fn cached_gguf_layout(&self, path: &Path) -> Option<GgufLayout> {
         let mut cache = self.cache.write().await;
         cache.get_or_inspect_gguf(path)
+    }
+
+    pub async fn active_model_layout(&self) -> Option<GgufLayout> {
+        let mp = self.config.read().await.llama_server_model.clone()?;
+        let p = Path::new(&mp);
+        if !p.is_file() {
+            return None;
+        }
+        self.cached_gguf_layout(p).await
     }
 
     pub async fn cached_loras(&self, model_sig: &str) -> Option<Vec<Value>> {
@@ -307,10 +319,58 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
+fn model_capabilities_summary(layout: &GgufLayout) -> Value {
+    let caps = &layout.capabilities;
+    json!({
+        "architecture": layout.architecture,
+        "architecture_class": caps.architecture_class_label(),
+        "model_kind": format!("{:?}", caps.model_kind),
+        "has_routed_moe": caps.has_routed_moe(),
+        "has_recurrent": caps.has_recurrent(),
+        "has_attention": caps.has_attention(),
+        "is_embedding_only": caps.embedding.is_embedding_only,
+        "has_vision": caps.vision.has_vision_encoder || caps.vision.paired_mmproj_path.is_some(),
+        "detection_confidence": format!("{:?}", caps.detection_confidence),
+        "n_experts": caps.experts.expert_count,
+        "n_experts_used": caps.experts.expert_used_default,
+        "attention_layers": caps.attention.full_attn_layers + caps.attention.swa_layers,
+        "sliding_window_layers": caps.attention.swa_layers,
+        "recurrent_layers": caps.recurrent.recurrent_layers,
+        "recurrent_state_mib": (caps.recurrent.state_bytes_per_seq as f64 / 1_048_576.0 * 10.0).round() / 10.0,
+    })
+}
+
+fn hardware_profile_summary(hw: &HardwareProfile) -> Value {
+    json!({
+        "fingerprint": hw.fingerprint,
+        "primary_backend": format!("{:?}", hw.primary_backend),
+        "cpu_model": hw.cpu.model_name,
+        "physical_cores": hw.cpu.physical_cores,
+        "logical_cores": hw.cpu.logical_cores,
+        "is_hybrid": hw.cpu.is_hybrid_pe,
+        "numa_nodes": hw.cpu.numa_nodes,
+        "gpus": hw.gpus.iter().map(|g| json!({
+            "vendor": g.vendor_name,
+            "name": g.name,
+            "backend": format!("{:?}", g.backend),
+            "vram_total_mib": g.total_vram_mib,
+            "cuda_usable": g.cuda_usable,
+            "pcie_max_bw_gbs": g.pcie_max_bw_gbs,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 async fn api_capabilities(State(state): State<AppState>) -> Json<Value> {
     let sup = state.supervisor.status().await;
+    let active_layout = state.active_model_layout().await;
+    let model_caps = active_layout.as_ref().map(model_capabilities_summary);
     if let Some(caps) = sup.capabilities {
-        return Json(json!({ "ok": true, "capabilities": caps }));
+        return Json(json!({
+            "ok": true,
+            "capabilities": caps,
+            "model_capabilities": model_caps,
+            "calibrated": sup.calibrated,
+        }));
     }
     let props = state
         .client
@@ -337,12 +397,23 @@ async fn api_capabilities(State(state): State<AppState>) -> Json<Value> {
                 .llama_server_bin
                 .clone()
                 .unwrap_or_else(|| "llama-server".into());
-            let caps = probe_capabilities_from_props(bin, &pval, has_loras);
+            let is_moe = active_layout.as_ref().map(|l| l.capabilities.has_routed_moe());
+            let caps = probe_capabilities_from_props(bin, &pval, has_loras, is_moe);
             state.supervisor.set_capabilities(caps.clone()).await;
-            return Json(json!({ "ok": true, "capabilities": caps }));
+            return Json(json!({
+                "ok": true,
+                "capabilities": caps,
+                "model_capabilities": model_caps,
+                "calibrated": sup.calibrated,
+            }));
         }
     }
-    Json(json!({ "ok": false, "capabilities": null }))
+    Json(json!({
+        "ok": false,
+        "capabilities": null,
+        "model_capabilities": model_caps,
+        "calibrated": sup.calibrated,
+    }))
 }
 
 async fn api_status(State(state): State<AppState>) -> Json<Value> {
@@ -354,6 +425,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
     let mut vision_enabled = false;
     let mut argus_tel: Option<Value> = None;
     let mut loras: Vec<Value> = Vec::new();
+    let mut inspected_layout: Option<GgufLayout> = None;
 
     if let Ok(hr) = state
         .client
@@ -407,6 +479,13 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
                         if let Some(layout) = state.cached_gguf_layout(Path::new(&model_path)).await
                         {
                             n_layers = layout.block_count;
+                            inspected_layout = Some(layout);
+                        }
+                    }
+                    if inspected_layout.is_none() {
+                        if let Some(layout) = state.active_model_layout().await {
+                            n_layers = layout.block_count;
+                            inspected_layout = Some(layout);
                         }
                     }
                     let has_loras = if let Some(cached) = state.cached_loras(&model_path).await {
@@ -422,7 +501,10 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
                         .llama_server_bin
                         .clone()
                         .unwrap_or_else(|| "llama-server".into());
-                    let caps = probe_capabilities_from_props(bin, &pdata, has_loras);
+                    let is_moe = inspected_layout
+                        .as_ref()
+                        .map(|l| l.capabilities.has_routed_moe());
+                    let caps = probe_capabilities_from_props(bin, &pdata, has_loras, is_moe);
                     state.supervisor.set_capabilities(caps).await;
                 }
             }
@@ -462,6 +544,12 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
         .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
         .map(|s| s.to_string());
 
+    if inspected_layout.is_none() {
+        inspected_layout = state.active_model_layout().await;
+    }
+    let model_caps_json = inspected_layout.as_ref().map(model_capabilities_summary);
+    let hw_summary = hardware_profile_summary(&state.hardware_profile);
+
     Json(json!({
         "backend_ok": backend_ok,
         "model_name": model_name,
@@ -472,6 +560,9 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
         "vision_enabled": vision_enabled,
         "vram_profile": cfg.vram_profile,
         "argus": argus_tel,
+        "model_capabilities": model_caps_json,
+        "hardware_profile": hw_summary,
+        "calibrated": sup.calibrated,
         "loras": loras,
         "voc": sup.capabilities.as_ref().and_then(|c| c.supports_native_voc.then_some(json!({"native": true}))),
         "vram": vram_json,
@@ -550,6 +641,7 @@ async fn api_switch_model(
         None
     };
     next_cfg.mmproj = mmproj.clone();
+    next_cfg.vision_enabled = req.enable_vision;
     if let Some(ctx) = req.num_ctx.filter(|&c| c >= 4096) {
         next_cfg.num_ctx = ctx;
     }
@@ -591,8 +683,6 @@ async fn api_switch_model(
                 .collect(),
         );
         next_cfg.lora_paths = None;
-        next_cfg.embeddings = true;
-        next_cfg.pooling = "last".into();
     } else {
         next_cfg.lora_scales = None;
         next_cfg.lora_paths = None;

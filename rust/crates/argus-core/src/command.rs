@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::calibration::lookup_calibration_for_config;
 use crate::capabilities::ModelCapabilities;
 use crate::config::{runtime_dir, ArgusConfig, LLAMA_KV_CACHE_TYPES};
 use crate::error::{ArgusError, Result};
@@ -46,6 +47,8 @@ pub struct LaunchPlan {
     pub placement: Option<PlacementPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<ModelCapabilities>,
+    #[serde(default)]
+    pub calibrated: bool,
     pub planned_loras: Vec<(String, f64)>,
 }
 
@@ -559,47 +562,100 @@ pub fn plan_llama_server_launch(
     let explicit_no_mmproj = cfg.no_mmproj_offload.resolve_explicit();
     let raw_load_mode = cfg.load_mode.as_deref();
 
+    // Lookup universal CalibrationStore entry (precedence: config explicit > calibration > Safe fallback).
+    let cal_entry = layout.as_ref().and_then(|lay| {
+        lookup_calibration_for_config(
+            cfg,
+            model_p,
+            lay,
+            bin_p,
+            cfg.vision_enabled && mmproj_eff.is_some(),
+            lora_vram_mib,
+        )
+    });
+    let used_calibration = cal_entry.is_some();
+
+    let eff_ngl_override = cfg
+        .n_gpu_layers
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.n_gpu_layers));
+    let eff_kv_override = explicit_kv_offload.or_else(|| cal_entry.as_ref().and_then(|e| e.kv_offload));
+    let eff_no_mmproj_override =
+        explicit_no_mmproj.or_else(|| cal_entry.as_ref().and_then(|e| e.no_mmproj_offload));
+    let eff_p3_buf_override =
+        explicit_p3_bufs.or_else(|| cal_entry.as_ref().and_then(|e| e.p3_buffers));
+    let cal_load_mode = cal_entry.as_ref().and_then(|e| e.load_mode.as_deref());
+    let eff_load_mode_req = match raw_load_mode {
+        Some(m) if m != "auto" => Some(m),
+        _ => cal_load_mode.or(raw_load_mode),
+    };
+    let eff_no_host_req = cfg
+        .no_host
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.no_host));
+
     let placement = plan_universal_placement(
         layout.as_ref(),
         &UniversalPlanRequest {
             free_vram_mib: if gpu.available { gpu.free_mib } else { 0.0 },
             gpu_usable: gpu.available,
             device_mode: &cfg.device_mode,
-            explicit_n_gpu_layers: cfg.n_gpu_layers,
+            explicit_n_gpu_layers: eff_ngl_override,
             free_ram_mib,
             num_ctx: cfg.num_ctx,
             n_seq_max: 1,
             kv_cache_type: &cfg.kv_cache_type,
             profile: &cfg.vram_profile,
             vram_reserve_mib: cfg.vram_reserve_mib,
-            kv_offload: explicit_kv_offload,
+            kv_offload: eff_kv_override,
             has_libargus,
             prefer_p3_prefill: has_libargus && !is_looped_conservative,
             mmproj_size_mib,
             vision_enabled: cfg.vision_enabled && mmproj_eff.is_some(),
-            explicit_no_mmproj_offload: explicit_no_mmproj,
+            explicit_no_mmproj_offload: eff_no_mmproj_override,
             extra_vram_mib: kq_b_vram_mib + lora_vram_mib,
-            explicit_p3_buffers: explicit_p3_bufs,
+            explicit_p3_buffers: eff_p3_buf_override,
             explicit_load_mode: if is_local_cuda_bin {
-                raw_load_mode
+                eff_load_mode_req
             } else {
                 None
             },
-            explicit_no_host: cfg.no_host,
+            explicit_no_host: eff_no_host_req,
             cpu_supports_repack: None,
             is_neon_only: None,
             allow_dense_repack_in_safe: false,
         },
     )?;
 
-    let mut n_cpu_moe = cfg.n_cpu_moe;
+    let threads = cfg
+        .threads
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.threads))
+        .unwrap_or(threads);
+    let threads_batch = cfg
+        .threads_batch
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.threads_batch))
+        .unwrap_or(threads_batch);
+    let cpu_mask = cfg
+        .cpu_affinity
+        .as_deref()
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.cpu_mask.as_deref()))
+        .or(cpu_mask);
+    let batch_size = cfg
+        .batch_size
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.batch_size));
+    let ubatch_size = cfg
+        .ubatch_size
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.ubatch_size))
+        .or(ubatch_size);
+
+    let mut n_cpu_moe = cfg
+        .n_cpu_moe
+        .or_else(|| cal_entry.as_ref().and_then(|e| e.n_cpu_moe));
     let mut tensor_overrides = cfg.tensor_overrides.clone().unwrap_or_default();
     if n_cpu_moe.is_none() && tensor_overrides.is_empty() {
         n_cpu_moe = placement.n_cpu_moe;
         tensor_overrides = placement.tensor_overrides.clone();
     }
 
-    let kv_offload = if let Some(ex) = explicit_kv_offload {
+    let kv_offload = if let Some(ex) = eff_kv_override {
         ex
     } else if has_libargus || placement.mode == PlacementMode::CpuOnly {
         placement.kv_offload
@@ -607,7 +663,7 @@ pub fn plan_llama_server_launch(
         true
     };
 
-    let load_mode = match raw_load_mode {
+    let load_mode = match eff_load_mode_req {
         None | Some("auto") => {
             if is_local_cuda_bin {
                 placement.load_mode.clone()
@@ -617,9 +673,9 @@ pub fn plan_llama_server_launch(
         }
         Some(other) => Some(other.to_string()),
     };
-    let effective_no_host = cfg.no_host.unwrap_or(placement.no_host);
+    let effective_no_host = eff_no_host_req.unwrap_or(placement.no_host);
     let effective_p3_bufs = if placement.p3_enabled {
-        explicit_p3_bufs.or((placement.p3_buffers > 0).then_some(placement.p3_buffers))
+        eff_p3_buf_override.or((placement.p3_buffers > 0).then_some(placement.p3_buffers))
     } else {
         None
     };
@@ -694,7 +750,7 @@ pub fn plan_llama_server_launch(
         embeddings: enable_embeddings,
         pooling: effective_pooling,
         no_warmup: cfg.no_warmup && is_local_cuda_bin,
-        batch_size: cfg.batch_size,
+        batch_size,
         tensor_overrides: &tensor_overrides,
         ubatch_size,
         no_op_offload,
@@ -724,7 +780,11 @@ pub fn plan_llama_server_launch(
         } else {
             env.insert("ARGUS_AUTO".into(), "0".into());
         }
-        if let Some(rs_opt) = placement.rs_gpu_opt {
+        if let Some(rs_opt) = cal_entry
+            .as_ref()
+            .and_then(|e| e.rs_gpu_opt)
+            .or(placement.rs_gpu_opt)
+        {
             env.insert(
                 "ARGUS_RS_GPU_OPT".into(),
                 if rs_opt { "1" } else { "0" }.into(),
@@ -732,7 +792,10 @@ pub fn plan_llama_server_launch(
         }
         if placement.p3_enabled {
             env.insert("ARGUS_P3_LOG".into(), "1".into());
-            if let Some(coalesce) = cfg.p3_coalesce {
+            if let Some(coalesce) = cfg
+                .p3_coalesce
+                .or_else(|| cal_entry.as_ref().and_then(|e| e.p3_coalesce))
+            {
                 env.insert(
                     "ARGUS_P3_COALESCE".into(),
                     if coalesce { "1" } else { "0" }.into(),
@@ -750,7 +813,14 @@ pub fn plan_llama_server_launch(
                 env.insert("ARGUS_P3_MIN_TOKENS".into(), min_t);
             }
             if is_auto_min {
-                if let (Some(ref l), Ok(meta)) = (&layout, fs::metadata(model_p)) {
+                if let Some(curve_env) = cal_entry
+                    .as_ref()
+                    .filter(|e| !e.min_tokens_by_k.is_empty())
+                    .and_then(|e| format_min_tokens_by_k_env(&e.min_tokens_by_k))
+                {
+                    env.insert("ARGUS_P3_MIN_TOKENS_BY_K".into(), curve_env);
+                    p3_calibrated = true;
+                } else if let (Some(ref l), Ok(meta)) = (&layout, fs::metadata(model_p)) {
                     let host = HostTelemetry {
                         gpu: gpu.clone(),
                         ram: read_ram_metrics(),
@@ -816,6 +886,13 @@ pub fn plan_llama_server_launch(
         if cfg.ubatch_size.is_some() {
             env.insert("ARGUS_FORCE_UBATCH".into(), "1".into());
         }
+    }
+    if cal_entry
+        .as_ref()
+        .and_then(|e| e.cuda_graph_disable)
+        .unwrap_or(false)
+    {
+        env.insert("GGML_CUDA_DISABLE_GRAPHS".into(), "1".into());
     }
 
     let placement_desc = match placement.mode {
@@ -886,6 +963,7 @@ pub fn plan_llama_server_launch(
         budget_plan,
         placement: Some(placement),
         capabilities,
+        calibrated: used_calibration || p3_calibrated,
         planned_loras,
     })
 }

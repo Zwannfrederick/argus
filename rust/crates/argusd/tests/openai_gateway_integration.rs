@@ -535,3 +535,123 @@ async fn openai_backpressure_cancellation_and_internal_backend_key_isolation() {
         "backend.key must be removed on shutdown"
     );
 }
+
+fn write_synthetic_dense_gguf(path: &std::path::Path) {
+    let mut buf = Vec::new();
+    let push_str = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    buf.extend_from_slice(b"GGUF");
+    buf.extend_from_slice(&3u32.to_le_bytes());
+    buf.extend_from_slice(&1u64.to_le_bytes()); // 1 tensor
+    buf.extend_from_slice(&4u64.to_le_bytes()); // 4 KV pairs
+    // general.architecture = "qwen2"
+    push_str(&mut buf, "general.architecture");
+    buf.extend_from_slice(&8u32.to_le_bytes());
+    push_str(&mut buf, "qwen2");
+    // qwen2.block_count = 12
+    push_str(&mut buf, "qwen2.block_count");
+    buf.extend_from_slice(&4u32.to_le_bytes());
+    buf.extend_from_slice(&12u32.to_le_bytes());
+    // qwen2.embedding_length = 1024
+    push_str(&mut buf, "qwen2.embedding_length");
+    buf.extend_from_slice(&4u32.to_le_bytes());
+    buf.extend_from_slice(&1024u32.to_le_bytes());
+    // qwen2.attention.head_count_kv = 4
+    push_str(&mut buf, "qwen2.attention.head_count_kv");
+    buf.extend_from_slice(&4u32.to_le_bytes());
+    buf.extend_from_slice(&4u32.to_le_bytes());
+    // 1 dense FFN tensor: blk.0.ffn_gate.weight
+    push_str(&mut buf, "blk.0.ffn_gate.weight");
+    buf.extend_from_slice(&2u32.to_le_bytes());
+    buf.extend_from_slice(&1024u64.to_le_bytes());
+    buf.extend_from_slice(&2048u64.to_le_bytes());
+    buf.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
+    buf.extend_from_slice(&0u64.to_le_bytes());
+    fs::write(path, buf).unwrap();
+}
+
+#[tokio::test]
+async fn non_moe_model_rejects_moe_params_with_http_400_and_reports_capabilities() {
+    let tmp = TempDir::new().unwrap();
+    let dense_model = tmp.path().join("dense-test.gguf");
+    write_synthetic_dense_gguf(&dense_model);
+
+    let (up_addr, up) = spawn_mock_oai(0).await;
+    let cfg = ArgusConfig {
+        llama_server_model: Some(dense_model.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let (gw_addr, _gw_state) = spawn_gw(DaemonOptions {
+        config: cfg,
+        config_path: tmp.path().join("config.json"),
+        runtime_dir: tmp.path().to_path_buf(),
+        repo_root: None,
+        upstream_v1: format!("http://{up_addr}/v1"),
+        manage_backend: false,
+        static_dir: None,
+        disable_live_telemetry: true,
+        switch_ready_timeout: Duration::from_secs(5),
+    })
+    .await;
+
+    let base = format!("http://{gw_addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Non-MoE rejects moe_top_k, moe_top_k_layers, and MoE-only argus_routing with HTTP 400
+    for (body, expected_param) in [
+        (
+            json!({"model": "dense", "messages": [{"role":"user","content":"hi"}], "moe_top_k": 4}),
+            "moe_top_k",
+        ),
+        (
+            json!({"model": "dense", "messages": [{"role":"user","content":"hi"}], "moe_top_k_layers": [4, 8]}),
+            "moe_top_k_layers",
+        ),
+        (
+            json!({"model": "dense", "messages": [{"role":"user","content":"hi"}], "argus_routing": "fast"}),
+            "argus_routing",
+        ),
+    ] {
+        let r = client
+            .post(format!("{base}/v1/chat/completions"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"]["code"], "unsupported_for_model_architecture");
+        assert_eq!(v["error"]["param"], expected_param);
+    }
+
+    // 2. Clean chat without MoE knobs succeeds and sends zero moe_top_k / voc upstream
+    let ok = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({"model": "dense", "messages": [{"role":"user","content":"hi"}], "argus_routing": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let posted = up.posted_chats.lock().await;
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].get("moe_top_k").is_none());
+    assert!(posted[0].get("voc").is_none());
+
+    // 3. /api/status exposes model_capabilities (Dense, has_routed_moe=false) and hardware_profile
+    let st: Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st["model_capabilities"]["architecture_class"], "Dense");
+    assert_eq!(st["model_capabilities"]["has_routed_moe"], false);
+    assert!(st["hardware_profile"]["fingerprint"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+    assert_eq!(st["supervisor"]["capabilities"]["supports_dynamic_k"], false);
+}

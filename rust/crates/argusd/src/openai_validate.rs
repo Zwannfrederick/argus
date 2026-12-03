@@ -270,6 +270,62 @@ pub fn validate_argus_routing_and_k(obj: &Map<String, Value>) -> Result<(), Resp
     Ok(())
 }
 
+/// Enforce model-architecture capability gating: reject MoE-only parameters on non-MoE models
+/// with explicit HTTP 400 (`unsupported_for_model_architecture`) rather than silently swallowing them.
+pub fn validate_model_architecture_params(
+    obj: &Map<String, Value>,
+    has_routed_moe: bool,
+    arch_class: &str,
+) -> Result<(), Response> {
+    if has_routed_moe {
+        return Ok(());
+    }
+    if obj
+        .get("moe_top_k")
+        .and_then(|v| v.as_u64())
+        .is_some_and(|k| k > 0)
+    {
+        return Err(openai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "unsupported_for_model_architecture",
+            Some("moe_top_k"),
+            format!(
+                "'moe_top_k' is only supported on sparse MoE models; active model architecture is '{arch_class}'"
+            ),
+        ));
+    }
+    if obj
+        .get("moe_top_k_layers")
+        .filter(|v| !v.is_null())
+        .is_some()
+    {
+        return Err(openai_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "unsupported_for_model_architecture",
+            Some("moe_top_k_layers"),
+            format!(
+                "'moe_top_k_layers' is only supported on sparse MoE models; active model architecture is '{arch_class}'"
+            ),
+        ));
+    }
+    if let Some(route) = obj.get("argus_routing").and_then(|v| v.as_str()) {
+        if matches!(route, "fast" | "balanced" | "deep" | "hourglass") {
+            return Err(openai_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "unsupported_for_model_architecture",
+                Some("argus_routing"),
+                format!(
+                    "'argus_routing={route}' selects MoE expert Top-K and is unsupported on '{arch_class}' models"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn ensure_usage_object(val: &mut Value) {
     let Some(obj) = val.as_object_mut() else {
         return;

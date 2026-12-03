@@ -7,6 +7,7 @@ mod lifecycle;
 mod profile;
 mod replay;
 mod replay_trace;
+mod tuner;
 mod waybar;
 
 use std::fs;
@@ -140,12 +141,12 @@ async fn main() {
                 for m in models {
                     let mark = if m.active { "*" } else { " " };
                     println!(
-                        "{mark} {:<36} {:>6.2} GiB  {:<12} {}L{}",
+                        "{mark} {:<36} {:>6.2} GiB  {:<12} {:>3}L  [{}]",
                         m.name,
                         m.size_gib,
                         m.architecture,
                         m.n_layers,
-                        if m.is_moe { " [MoE]" } else { "" }
+                        m.architecture_class
                     );
                 }
             }
@@ -170,6 +171,11 @@ async fn main() {
             kv_cache_type,
             load_mode,
             no_host,
+            device,
+            ngl,
+            no_vision,
+            tuning_mode,
+            quality_mode,
             json: as_json,
         } => inspect_plan::run_plan(
             &cfg_path,
@@ -185,9 +191,45 @@ async fn main() {
                 kv_cache_type,
                 load_mode,
                 no_host,
+                device,
+                ngl,
+                no_vision,
+                tuning_mode,
+                quality_mode,
                 as_json,
             },
         ),
+
+        Commands::Tune {
+            model,
+            mode,
+            quality_mode,
+            num_ctx,
+            kv_cache_type,
+            vram_profile,
+            device,
+            no_vision,
+            store_path,
+            out,
+            json: as_json,
+        } => {
+            tuner::run_tune(tuner::TuneOptions {
+                cfg_path,
+                repo_root,
+                model,
+                mode,
+                quality_mode,
+                num_ctx,
+                kv_cache_type,
+                vram_profile,
+                device,
+                no_vision,
+                store_path,
+                out_path: out,
+                as_json,
+            })
+            .await
+        }
 
         Commands::Profile {
             url,
@@ -212,6 +254,8 @@ async fn main() {
             url,
             api_token,
             model,
+            mode,
+            check_parity,
             ks,
             repeats,
             warmups,
@@ -245,6 +289,8 @@ async fn main() {
                 url: target_url,
                 api_token: api_token.or(cfg.api_token),
                 model_path: model.or_else(|| cfg.llama_server_model.map(PathBuf::from)),
+                mode,
+                check_parity,
                 ks: parsed_ks,
                 repeats,
                 warmups,
@@ -545,6 +591,11 @@ async fn main() {
             p3_unrepack_threads,
             p3_coalesce,
             dynamic_k_policy,
+            device,
+            ngl,
+            no_vision,
+            tuning_mode,
+            quality_mode,
             allow_remote,
             api_token,
             poll_secs,
@@ -624,6 +675,21 @@ async fn main() {
             }
             if let Some(dk) = dynamic_k_policy {
                 cfg.dynamic_k_policy = Some(dk);
+            }
+            if let Some(dev) = device {
+                cfg.device_mode = dev;
+            }
+            if let Some(n) = ngl {
+                cfg.n_gpu_layers = Some(n);
+            }
+            if no_vision {
+                cfg.vision_enabled = false;
+            }
+            if let Some(tm) = tuning_mode {
+                cfg.tuning_mode = tm;
+            }
+            if let Some(qm) = quality_mode {
+                cfg.quality_mode = qm;
             }
             if allow_remote {
                 cfg.allow_remote = true;

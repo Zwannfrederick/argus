@@ -59,6 +59,21 @@ pub enum Commands {
         p3_coalesce: Option<bool>,
         #[arg(long)]
         dynamic_k_policy: Option<String>,
+        /// Target device mode (`auto`, `gpu`, or `cpu`).
+        #[arg(long)]
+        device: Option<String>,
+        /// Explicit GPU layer count (`-ngl`; 0 = CPU-only, 999 = full GPU).
+        #[arg(long)]
+        ngl: Option<i32>,
+        /// Disable multimodal vision projector (`mmproj`) loading for this run.
+        #[arg(long, default_value_t = false)]
+        no_vision: bool,
+        /// Auto-tuning profile (`safe`, `fast`, `comprehensive`).
+        #[arg(long)]
+        tuning_mode: Option<String>,
+        /// Quality preservation boundary (`exact`, `balanced_kv`, `fast_k`).
+        #[arg(long)]
+        quality_mode: Option<String>,
         #[arg(long, default_value_t = false)]
         allow_remote: bool,
         #[arg(long)]
@@ -106,6 +121,48 @@ pub enum Commands {
         load_mode: Option<String>,
         #[arg(long)]
         no_host: Option<bool>,
+        /// Target device mode (`auto`, `gpu`, or `cpu`).
+        #[arg(long)]
+        device: Option<String>,
+        /// Explicit GPU layer count (`-ngl`).
+        #[arg(long)]
+        ngl: Option<i32>,
+        /// Disable multimodal vision projector (`mmproj`).
+        #[arg(long, default_value_t = false)]
+        no_vision: bool,
+        /// Auto-tuning mode (`safe`, `fast`, `comprehensive`).
+        #[arg(long)]
+        tuning_mode: Option<String>,
+        /// Quality boundary (`exact`, `balanced_kv`, `fast_k`).
+        #[arg(long)]
+        quality_mode: Option<String>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Measure host DDR/PCIe characteristics and calibrate optimal quality-preserving settings for a model.
+    Tune {
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Calibration depth (`safe`, `fast`, `comprehensive`).
+        #[arg(long, default_value = "fast")]
+        mode: String,
+        /// Quality boundary (`exact`, `balanced_kv`, `fast_k`).
+        #[arg(long, default_value = "exact")]
+        quality_mode: String,
+        #[arg(long)]
+        num_ctx: Option<u32>,
+        #[arg(long)]
+        kv_cache_type: Option<String>,
+        #[arg(long)]
+        vram_profile: Option<String>,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long, default_value_t = false)]
+        no_vision: bool,
+        #[arg(long)]
+        store_path: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
         json: bool,
     },
@@ -130,7 +187,13 @@ pub enum Commands {
         api_token: Option<String>,
         #[arg(long)]
         model: Option<PathBuf>,
-        /// Comma-separated `moe_top_k` values to benchmark (e.g. `8,4,2`).
+        /// Benchmark workload mode (`auto`, `chat`, or `embeddings`).
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        /// Run deterministic greedy parity check (`temp=0, seed=42` repeatability).
+        #[arg(long, default_value_t = false)]
+        check_parity: bool,
+        /// Comma-separated `moe_top_k` values to benchmark on MoE models (e.g. `8,4,2`).
         #[arg(long, default_value = "8,4,2")]
         ks: String,
         #[arg(long, default_value_t = 5)]

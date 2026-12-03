@@ -272,19 +272,48 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
         let runtime_status = fs::read_to_string(dev.join("power/runtime_status"))
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "unknown".into());
-        let max_speed = fs::read_to_string(dev.join("max_link_speed"))
+        let sanitize_width = |w: u32| if w > 0 && w <= 32 { w } else { 0 };
+        let ep_max_speed = fs::read_to_string(dev.join("max_link_speed"))
             .map(|s| parse_pcie_speed_gts(&s))
             .unwrap_or(0.0);
-        let max_width = fs::read_to_string(dev.join("max_link_width"))
+        let ep_max_width = fs::read_to_string(dev.join("max_link_width"))
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
+            .map(sanitize_width)
             .unwrap_or(0);
+        // Clamp endpoint link capabilities against parent PCIe root port / bridge wiring
+        // (e.g., an x16 Gen4 laptop dGPU wired into an x4 Gen3 CPU/PCH slot).
+        let parent_dir = fs::canonicalize(&dev)
+            .ok()
+            .and_then(|c| c.parent().map(Path::to_path_buf));
+        let parent_max_speed = parent_dir
+            .as_deref()
+            .and_then(|p| fs::read_to_string(p.join("max_link_speed")).ok())
+            .map(|s| parse_pcie_speed_gts(&s))
+            .unwrap_or(0.0);
+        let parent_max_width = parent_dir
+            .as_deref()
+            .and_then(|p| fs::read_to_string(p.join("max_link_width")).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .map(sanitize_width)
+            .unwrap_or(0);
+        let max_speed = if ep_max_speed > 0.0 && parent_max_speed > 0.0 {
+            ep_max_speed.min(parent_max_speed)
+        } else {
+            ep_max_speed
+        };
+        let max_width = if ep_max_width > 0 && parent_max_width > 0 {
+            ep_max_width.min(parent_max_width)
+        } else {
+            ep_max_width
+        };
         let cur_speed = fs::read_to_string(dev.join("current_link_speed"))
             .map(|s| parse_pcie_speed_gts(&s))
             .unwrap_or(0.0);
         let cur_width = fs::read_to_string(dev.join("current_link_width"))
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
+            .map(sanitize_width)
             .unwrap_or(0);
         let amd_vram_total_mib = fs::read_to_string(dev.join("mem_info_vram_total"))
             .ok()

@@ -452,19 +452,27 @@
   }
 
   function renderTelemetryPopover(st) {
+    const mc = st.model_capabilities;
     const rows = [
       ["Model", st.model_name || "Yüklü değil"],
+      ["Mimari", mc?.architecture_class || "—"],
       ["Bağlam", st.context_length ? `${st.context_length}` : "—"],
       ["VRAM", st.vram?.total_mib ? `${st.vram.used_mib} / ${st.vram.total_mib} MiB` : "Uyku / CPU"],
       ["RAM", st.ram?.total_gib ? `${st.ram.used_gib} / ${st.ram.total_gib} GiB` : "—"],
+      ["Kalibrasyon", st.calibrated ? "Aktif" : "Safe"],
     ];
+    if (st.supervisor?.launch_summary) {
+      rows.push(["Yerleşim", st.supervisor.launch_summary]);
+    }
     if (st.argus) {
       const a = st.argus;
-      rows.push(["P3 Tampon", `${a.p3_buffers_active ?? (a.p3_ready ? 1 : 0)} (ov=${a.p3_dma_overlapped_layers ?? 0})`]);
-      if (a.ram_pinned_layers != null) {
-        rows.push(["RAM MoE", `${a.ram_pinned_layers} pin · ${a.ram_reclaimed_mib ?? 0} MiB geri`]);
+      if (a.p3_ready || (a.p3_buffers_active ?? 0) > 0) {
+        rows.push(["P3 Tampon", `${a.p3_buffers_active ?? (a.p3_ready ? 1 : 0)} (ov=${a.p3_dma_overlapped_layers ?? 0})`]);
       }
-      if (a.kv_mirror_layers != null) {
+      if (a.ram_pinned_layers != null) {
+        rows.push(["RAM Katman", `${a.ram_pinned_layers} pin · ${a.ram_reclaimed_mib ?? 0} MiB geri`]);
+      }
+      if (a.kv_mirror_layers != null && a.kv_mirror_layers > 0) {
         rows.push(["KV Mirror", `${a.kv_mirror_layers} katman`]);
       }
     }
@@ -483,6 +491,12 @@
         ["Split / tok", Number(prof.splits_per_tok ?? 0).toFixed(1)],
         ["Overlap / tok", Number(prof.overlap_launches_per_tok ?? 0).toFixed(1)],
       ];
+      if ((prof.cpu_mm_calls ?? 0) > 0 || (prof.cpu_mm_compute_ms ?? 0) > 0) {
+        pRows.push([
+          "CPU MatMul",
+          `${Number(prof.cpu_mm_compute_ms ?? 0).toFixed(2)} ms (${Number(prof.cpu_mm_calls ?? 0).toFixed(0)} op)`,
+        ]);
+      }
       el.profilerDetails.innerHTML = pRows
         .map(([k, v]) => `<dt>${MD.escapeHtml(k)}</dt><dd>${MD.escapeHtml(v)}</dd>`)
         .join("");
@@ -528,13 +542,16 @@
       const st = await r.json();
       el.statusDot.className = "dot " + (st.backend_ok ? "online" : "offline");
       el.imgBtn.classList.toggle("hidden", !st.vision_enabled);
+      const isNonMoe = !!(st.model_capabilities && !st.model_capabilities.has_routed_moe);
+      el.routingSelect.classList.toggle("hidden", isNonMoe);
       if (st.model_path) activeModelPath = st.model_path;
 
       const parts = [];
       if (st.vram?.total_mib) parts.push(`VRAM ${st.vram.used_mib}/${st.vram.total_mib}M`);
       if (st.ram?.total_gib) parts.push(`RAM ${st.ram.used_gib}/${st.ram.total_gib}G`);
-      if (st.argus?.moe_top_k) parts.push(`K=${st.argus.moe_top_k}`);
-      else if (st.argus?.p3_ready) parts.push(`P3×${st.argus.p3_buffers_active || 1}`);
+      if (!isNonMoe && st.argus?.moe_top_k) parts.push(`K=${st.argus.moe_top_k}`);
+      else if (!isNonMoe && st.argus?.p3_ready) parts.push(`P3×${st.argus.p3_buffers_active || 1}`);
+      else if (st.model_capabilities?.architecture_class) parts.push(st.model_capabilities.architecture_class);
       el.metricsStrip.textContent = st.backend_ok ? (parts.join(" · ") || "Hazır") : "Motor kapalı";
       el.emptySub.textContent = st.backend_ok
         ? `${st.model_name}${st.vram_profile ? ` · ${st.vram_profile}` : ""}`

@@ -33,6 +33,8 @@ pub struct SupervisorStatus {
     pub restart_count: u32,
     pub last_error: Option<String>,
     pub launch_summary: Option<String>,
+    #[serde(default)]
+    pub calibrated: bool,
     pub capabilities: Option<BackendCapabilities>,
 }
 
@@ -87,6 +89,7 @@ impl ProcessSupervisor {
                 restart_count: 0,
                 last_error: None,
                 launch_summary: None,
+                calibrated: false,
                 capabilities: None,
             }),
             shutdown_tx,
@@ -262,6 +265,7 @@ impl ProcessSupervisor {
             st.pid = (pid > 0).then_some(pid);
             st.last_error = None;
             st.launch_summary = Some(plan.summary.clone());
+            st.calibrated = plan.calibrated;
         }
         info!(pid, summary = %plan.summary, "spawned managed llama-server");
         Ok(pid)
@@ -522,13 +526,16 @@ pub fn probe_capabilities_from_props(
     binary_path: String,
     props: &serde_json::Value,
     has_loras_endpoint: bool,
+    is_moe: Option<bool>,
 ) -> BackendCapabilities {
     let argus = props.get("argus").and_then(|v| v.as_object());
     let libargus = argus.is_some();
+    let moe_ok = is_moe.unwrap_or(true);
     let supports_native_voc = argus
         .and_then(|a| a.get("native_voc"))
         .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && moe_ok;
     let vision = props
         .get("modalities")
         .and_then(|m| m.get("vision"))
@@ -539,7 +546,7 @@ pub fn probe_capabilities_from_props(
         binary_path,
         libargus,
         supports_lora_adapters: has_loras_endpoint,
-        supports_dynamic_k: libargus,
+        supports_dynamic_k: libargus && moe_ok,
         supports_native_voc,
         supports_profile_reset: libargus,
         vision,

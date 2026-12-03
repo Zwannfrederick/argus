@@ -248,6 +248,11 @@ async fn run_chat_stream(
         meta.insert("kv_invalidated".into(), json!(true));
     }
 
+    let is_moe = state
+        .active_model_layout()
+        .await
+        .map(|l| l.capabilities.has_routed_moe())
+        .unwrap_or(true);
     let native_voc = state
         .supervisor
         .status()
@@ -255,70 +260,75 @@ async fn run_chat_stream(
         .capabilities
         .as_ref()
         .map(|c| c.supports_native_voc)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && is_moe;
 
     let mut forward_native_voc = false;
-    match req.routing.as_str() {
-        "fast" => {
-            chosen_k = 2;
-            enable_thinking = false;
-            meta.insert("moe_top_k".into(), json!(2));
-            meta.insert("enable_thinking".into(), json!(false));
-        }
-        "balanced" => {
-            chosen_k = 4;
-            enable_thinking = req.enable_thinking.unwrap_or(true);
-            meta.insert("moe_top_k".into(), json!(4));
-            meta.insert("enable_thinking".into(), json!(enable_thinking));
-        }
-        "deep" => {
-            chosen_k = 8;
-            enable_thinking = req.enable_thinking.unwrap_or(true);
-            meta.insert("moe_top_k".into(), json!(8));
-            meta.insert("enable_thinking".into(), json!(enable_thinking));
-        }
-        "hourglass" => {
-            let mut n_layers = 30usize;
-            if let Ok(pr) = state
-                .client
-                .get(format!("{}/props", state.upstream_base))
-                .timeout(Duration::from_millis(1500))
-                .send()
-                .await
-            {
-                if let Ok(pv) = pr.json::<Value>().await {
-                    if let Some(mp) = pv.get("model_path").and_then(|v| v.as_str()) {
-                        if let Some(l) = state.cached_gguf_layout(Path::new(mp)).await {
-                            if l.block_count > 0 {
-                                n_layers = l.block_count;
+    if !is_moe {
+        meta.insert("enable_thinking".into(), json!(enable_thinking));
+    } else {
+        match req.routing.as_str() {
+            "fast" => {
+                chosen_k = 2;
+                enable_thinking = false;
+                meta.insert("moe_top_k".into(), json!(2));
+                meta.insert("enable_thinking".into(), json!(false));
+            }
+            "balanced" => {
+                chosen_k = 4;
+                enable_thinking = req.enable_thinking.unwrap_or(true);
+                meta.insert("moe_top_k".into(), json!(4));
+                meta.insert("enable_thinking".into(), json!(enable_thinking));
+            }
+            "deep" => {
+                chosen_k = 8;
+                enable_thinking = req.enable_thinking.unwrap_or(true);
+                meta.insert("moe_top_k".into(), json!(8));
+                meta.insert("enable_thinking".into(), json!(enable_thinking));
+            }
+            "hourglass" => {
+                let mut n_layers = 30usize;
+                if let Ok(pr) = state
+                    .client
+                    .get(format!("{}/props", state.upstream_base))
+                    .timeout(Duration::from_millis(1500))
+                    .send()
+                    .await
+                {
+                    if let Ok(pv) = pr.json::<Value>().await {
+                        if let Some(mp) = pv.get("model_path").and_then(|v| v.as_str()) {
+                            if let Some(l) = state.cached_gguf_layout(Path::new(mp)).await {
+                                if l.block_count > 0 {
+                                    n_layers = l.block_count;
+                                }
                             }
                         }
                     }
                 }
+                layer_profile = Some(build_layer_k_profile(n_layers, 4, 8));
+                enable_thinking = req.enable_thinking.unwrap_or(true);
+                meta.insert("moe_top_k".into(), json!(0));
+                meta.insert("moe_top_k_layers".into(), json!(format!("4/8/{n_layers}L")));
+                meta.insert("enable_thinking".into(), json!(enable_thinking));
             }
-            layer_profile = Some(build_layer_k_profile(n_layers, 4, 8));
-            enable_thinking = req.enable_thinking.unwrap_or(true);
-            meta.insert("moe_top_k".into(), json!(0));
-            meta.insert("moe_top_k_layers".into(), json!(format!("4/8/{n_layers}L")));
-            meta.insert("enable_thinking".into(), json!(enable_thinking));
-        }
-        "auto" => {
-            if native_voc {
-                forward_native_voc = true;
-                meta.insert("native_voc".into(), json!(true));
-                meta.insert(
-                    "think_k".into(),
-                    json!(if req.think_k == 4 { 4 } else { 8 }),
-                );
-            } else {
+            "auto" => {
+                if native_voc {
+                    forward_native_voc = true;
+                    meta.insert("native_voc".into(), json!(true));
+                    meta.insert(
+                        "think_k".into(),
+                        json!(if req.think_k == 4 { 4 } else { 8 }),
+                    );
+                } else {
+                    meta.insert("moe_top_k".into(), json!(0));
+                    meta.insert("enable_thinking".into(), json!(enable_thinking));
+                    meta.insert("voc_fallback".into(), json!(true));
+                }
+            }
+            _ => {
                 meta.insert("moe_top_k".into(), json!(0));
                 meta.insert("enable_thinking".into(), json!(enable_thinking));
-                meta.insert("voc_fallback".into(), json!(true));
             }
-        }
-        _ => {
-            meta.insert("moe_top_k".into(), json!(0));
-            meta.insert("enable_thinking".into(), json!(enable_thinking));
         }
     }
 
