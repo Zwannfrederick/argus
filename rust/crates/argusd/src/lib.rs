@@ -1,5 +1,7 @@
 pub mod api;
 pub mod chat_proxy;
+pub mod openai;
+pub mod openai_validate;
 pub mod supervisor;
 pub mod webui;
 

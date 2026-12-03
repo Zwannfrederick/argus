@@ -46,7 +46,7 @@ fn default_max_tokens() -> u32 {
     2048
 }
 
-fn build_layer_k_profile(n_layers: usize, edge_k: u32, mid_k: u32) -> Vec<u32> {
+pub(crate) fn build_layer_k_profile(n_layers: usize, edge_k: u32, mid_k: u32) -> Vec<u32> {
     if n_layers == 0 {
         return Vec::new();
     }
@@ -66,10 +66,108 @@ fn sse_event(name: &str, data: Value) -> Result<Event, Infallible> {
     Ok(Event::default().event(name).data(data.to_string()))
 }
 
-struct ActiveRequestGuard(Arc<AtomicUsize>);
+pub(crate) struct ActiveRequestGuard(pub(crate) Arc<AtomicUsize>);
 impl Drop for ActiveRequestGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) struct ResolvedLoraIsolation {
+    pub active_label: String,
+    pub per_req_lora: Option<Vec<Value>>,
+    pub lora_changed: bool,
+}
+
+/// Resolve per-request LoRA isolation (`lora_id` or explicit `lora` array) and track signature
+/// transitions in `state.last_lora_sig` so KV prompt cache is invalidated across adapter switches.
+pub(crate) async fn resolve_lora_isolation(
+    state: &AppState,
+    lora_id: Option<i64>,
+    explicit_lora: Option<Vec<Value>>,
+) -> ResolvedLoraIsolation {
+    let mut active_label = String::new();
+    let mut per_req_lora = explicit_lora;
+
+    if per_req_lora.is_some() {
+        active_label = "custom".into();
+    } else if let Ok(lr) = state
+        .client
+        .get(format!("{}/lora-adapters", state.upstream_base))
+        .timeout(Duration::from_millis(1500))
+        .send()
+        .await
+    {
+        if lr.status().is_success() {
+            if let Ok(lv) = lr.json::<Value>().await {
+                let loaded = enrich_loras(&lv);
+                if let Some(lid) = lora_id {
+                    if lid < 0 {
+                        per_req_lora = Some(
+                            loaded
+                                .iter()
+                                .filter_map(|a| {
+                                    let id = a.get("id")?.as_i64()?;
+                                    Some(json!({"id": id, "scale": 0.0}))
+                                })
+                                .collect(),
+                        );
+                        active_label = "Base".into();
+                    } else {
+                        per_req_lora = Some(
+                            loaded
+                                .iter()
+                                .filter_map(|a| {
+                                    let id = a.get("id")?.as_i64()?;
+                                    Some(json!({"id": id, "scale": if id == lid { 1.0 } else { 0.0 }}))
+                                })
+                                .collect(),
+                        );
+                        active_label = loaded
+                            .iter()
+                            .find(|a| a.get("id").and_then(|v| v.as_i64()) == Some(lid))
+                            .and_then(|a| a.get("name").and_then(|v| v.as_str()))
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| format!("lora-{lid}"));
+                    }
+                } else if !loaded.is_empty() {
+                    let active_names: Vec<String> = loaded
+                        .iter()
+                        .filter(|a| a.get("scale").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0)
+                        .filter_map(|a| {
+                            a.get("name")
+                                .and_then(|v| v.as_str())
+                                .map(ToOwned::to_owned)
+                        })
+                        .collect();
+                    active_label = if active_names.is_empty() {
+                        "Base".into()
+                    } else {
+                        active_names.join("+")
+                    };
+                }
+            }
+        }
+    }
+
+    let cur_sig = per_req_lora
+        .as_ref()
+        .map(|v| serde_json::to_string(v).unwrap_or_default())
+        .unwrap_or_else(|| format!("global:{active_label}"));
+    let lora_changed = {
+        let mut last = state.last_lora_sig.lock().await;
+        let changed = match last.as_deref() {
+            Some(prev) => prev != cur_sig,
+            None => !active_label.is_empty(),
+        };
+        *last = Some(cur_sig);
+        changed
+    };
+
+    ResolvedLoraIsolation {
+        active_label,
+        per_req_lora,
+        lora_changed,
     }
 }
 
@@ -136,82 +234,10 @@ async fn run_chat_stream(
     mut cancel_rx: watch::Receiver<u64>,
     cancel_epoch: u64,
 ) {
-    let mut active_lora_label = String::new();
-    let mut per_req_lora: Option<Vec<Value>> = None;
-
-    if let Ok(lr) = state
-        .client
-        .get(format!("{}/lora-adapters", state.upstream_base))
-        .timeout(Duration::from_millis(1500))
-        .send()
-        .await
-    {
-        if lr.status().is_success() {
-            if let Ok(lv) = lr.json::<Value>().await {
-                let loaded = enrich_loras(&lv);
-                if let Some(lid) = req.lora_id {
-                    if lid < 0 {
-                        per_req_lora = Some(
-                            loaded
-                                .iter()
-                                .filter_map(|a| {
-                                    let id = a.get("id")?.as_i64()?;
-                                    Some(json!({"id": id, "scale": 0.0}))
-                                })
-                                .collect(),
-                        );
-                        active_lora_label = "Base".into();
-                    } else {
-                        per_req_lora = Some(
-                            loaded
-                                .iter()
-                                .filter_map(|a| {
-                                    let id = a.get("id")?.as_i64()?;
-                                    Some(json!({"id": id, "scale": if id == lid { 1.0 } else { 0.0 }}))
-                                })
-                                .collect(),
-                        );
-                        active_lora_label = loaded
-                            .iter()
-                            .find(|a| a.get("id").and_then(|v| v.as_i64()) == Some(lid))
-                            .and_then(|a| a.get("name").and_then(|v| v.as_str()))
-                            .map(ToOwned::to_owned)
-                            .unwrap_or_else(|| format!("lora-{lid}"));
-                    }
-                } else if !loaded.is_empty() {
-                    let active_names: Vec<String> = loaded
-                        .iter()
-                        .filter(|a| a.get("scale").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0)
-                        .filter_map(|a| {
-                            a.get("name")
-                                .and_then(|v| v.as_str())
-                                .map(ToOwned::to_owned)
-                        })
-                        .collect();
-                    active_lora_label = if active_names.is_empty() {
-                        "Base".into()
-                    } else {
-                        active_names.join("+")
-                    };
-                }
-            }
-        }
-    }
-
-    // Track LoRA signature across consecutive requests and invalidate KV prompt cache on switch.
-    let cur_sig = per_req_lora
-        .as_ref()
-        .map(|v| serde_json::to_string(v).unwrap_or_default())
-        .unwrap_or_else(|| format!("global:{active_lora_label}"));
-    let lora_changed = {
-        let mut last = state.last_lora_sig.lock().await;
-        let changed = match last.as_deref() {
-            Some(prev) => prev != cur_sig,
-            None => !active_lora_label.is_empty(),
-        };
-        *last = Some(cur_sig);
-        changed
-    };
+    let lora_res = resolve_lora_isolation(state, req.lora_id, None).await;
+    let active_lora_label = lora_res.active_label;
+    let per_req_lora = lora_res.per_req_lora;
+    let lora_changed = lora_res.lora_changed;
 
     let mut chosen_k: u32 = 0;
     let mut layer_profile: Option<Vec<u32>> = None;

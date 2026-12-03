@@ -1,4 +1,7 @@
 use std::fs::{self, OpenOptions};
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -37,18 +40,45 @@ pub struct ProcessSupervisor {
     managed: bool,
     runtime_dir: PathBuf,
     repo_root: Option<PathBuf>,
+    backend_api_key: Option<String>,
     child: Mutex<Option<Child>>,
     status: RwLock<SupervisorStatus>,
     shutdown_tx: watch::Sender<bool>,
 }
 
+fn generate_ephemeral_backend_key() -> String {
+    let mut bytes = [0u8; 32];
+    let ok = fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    if !ok {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let seed = now ^ (pid << 64) ^ 0xA5A5_5A5A_1234_5678u128;
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = ((seed >> ((i % 16) * 8)) as u8) ^ ((i as u8).wrapping_mul(31));
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 impl ProcessSupervisor {
     pub fn new(managed: bool, runtime_dir: PathBuf, repo_root: Option<PathBuf>) -> Arc<Self> {
         let (shutdown_tx, _) = watch::channel(false);
+        let backend_api_key = managed.then(generate_ephemeral_backend_key);
         Arc::new(Self {
             managed,
             runtime_dir,
             repo_root,
+            backend_api_key,
             child: Mutex::new(None),
             status: RwLock::new(SupervisorStatus {
                 managed,
@@ -65,6 +95,14 @@ impl ProcessSupervisor {
 
     pub fn is_managed(&self) -> bool {
         self.managed
+    }
+
+    pub fn backend_api_key(&self) -> Option<&str> {
+        self.backend_api_key.as_deref()
+    }
+
+    pub fn backend_key_path(&self) -> PathBuf {
+        self.runtime_dir.join("backend.key")
     }
 
     pub async fn status(&self) -> SupervisorStatus {
@@ -154,6 +192,31 @@ impl ProcessSupervisor {
         if plan.argv.len() > 1 {
             cmd.args(&plan.argv[1..]);
         }
+        // Prevent direct access to llama-server from bypassing argusd admission control,
+        // queue limits, LoRA isolation, and auth by binding an ephemeral 0600 key file.
+        if let Some(ref key) = self.backend_api_key {
+            let has_key_arg = plan
+                .argv
+                .iter()
+                .any(|a| a == "--api-key" || a == "--api-key-file");
+            if !has_key_arg {
+                let key_path = self.backend_key_path();
+                let _ = fs::remove_file(&key_path);
+                let mut opts = OpenOptions::new();
+                opts.create(true).write(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    opts.mode(0o600);
+                }
+                let mut kf = opts
+                    .open(&key_path)
+                    .map_err(|e| format!("failed creating internal backend key file: {e}"))?;
+                use std::io::Write;
+                kf.write_all(format!("{key}\n").as_bytes())
+                    .map_err(|e| format!("failed writing internal backend key file: {e}"))?;
+                cmd.arg("--api-key-file").arg(&key_path);
+            }
+        }
         for (k, v) in &plan.env {
             cmd.env(k, v);
         }
@@ -220,6 +283,7 @@ impl ProcessSupervisor {
             }
         }
         let _ = fs::remove_file(self.backend_pid_path());
+        let _ = fs::remove_file(self.backend_key_path());
         let mut st = self.status.write().await;
         st.state = BackendState::Off;
         st.pid = None;

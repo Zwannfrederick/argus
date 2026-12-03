@@ -25,6 +25,9 @@ use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 use tracing::{error, info, warn};
 
 use crate::chat_proxy::{api_chat, api_chat_stop};
+use crate::openai::{
+    openai_error, v1_chat_completions, v1_completions, v1_embeddings, v1_model_by_id, v1_models,
+};
 use crate::supervisor::{
     ensure_valid_gguf_switch_path, probe_capabilities_from_props, ProcessSupervisor,
 };
@@ -80,10 +83,16 @@ impl AppState {
             opts.runtime_dir,
             opts.repo_root.clone(),
         );
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .expect("reqwest client build");
+        let mut client_builder =
+            reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+        if let Some(key) = supervisor.backend_api_key() {
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
+                headers.insert(reqwest::header::AUTHORIZATION, val);
+                client_builder = client_builder.default_headers(headers);
+            }
+        }
+        let client = client_builder.build().expect("reqwest client build");
 
         Self {
             config: Arc::new(RwLock::new(opts.config)),
@@ -167,6 +176,15 @@ async fn api_auth_middleware(
         match auth {
             Some(got) if constant_time_eq(got.as_bytes(), expected.as_bytes()) => {}
             _ => {
+                if req.uri().path().starts_with("/v1/") {
+                    return openai_error(
+                        StatusCode::UNAUTHORIZED,
+                        "authentication_error",
+                        "invalid_api_key",
+                        None,
+                        "Missing or invalid Bearer token",
+                    );
+                }
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(json!({"error": "unauthorized", "message": "Missing or invalid Bearer token"})),
@@ -188,6 +206,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/chat", post(api_chat))
         .route("/api/chat/stop", post(api_chat_stop))
         .route("/api/profile/reset", post(api_profile_reset))
+        .route("/v1/models", get(v1_models))
+        .route("/v1/models/{model_id}", get(v1_model_by_id))
+        .route("/v1/chat/completions", post(v1_chat_completions))
+        .route("/v1/completions", post(v1_completions))
+        .route("/v1/embeddings", post(v1_embeddings))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api_auth_middleware,
