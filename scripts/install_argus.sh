@@ -45,7 +45,7 @@ Restart=on-failure
 RestartSec=3
 TimeoutStopSec=25
 KillSignal=SIGTERM
-KillMode=control-group
+KillMode=mixed
 
 [Install]
 WantedBy=default.target

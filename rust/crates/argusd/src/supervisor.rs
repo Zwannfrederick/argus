@@ -151,8 +151,9 @@ impl ProcessSupervisor {
                 "cleaning up orphan llama-server process from previous session"
             );
             unsafe {
-                libc::kill(-pid, libc::SIGTERM);
-                libc::kill(pid, libc::SIGTERM);
+                if libc::kill(-pid, libc::SIGTERM) != 0 {
+                    libc::kill(pid, libc::SIGTERM);
+                }
             }
             for _ in 0..30 {
                 std::thread::sleep(Duration::from_millis(100));
@@ -272,8 +273,11 @@ impl ProcessSupervisor {
             if let Some(pid) = child.id() {
                 info!(pid, "stopping managed llama-server");
                 unsafe {
-                    libc::kill(-(pid as i32), libc::SIGTERM);
-                    libc::kill(pid as i32, libc::SIGTERM);
+                    // Send SIGTERM once to the dedicated process group (created by setpgid(0,0));
+                    // sending twice triggers llama-server's immediate exit(1) signal handler.
+                    if libc::kill(-(pid as i32), libc::SIGTERM) != 0 {
+                        libc::kill(pid as i32, libc::SIGTERM);
+                    }
                 }
             }
             let waited = tokio::time::timeout(Duration::from_secs(12), child.wait()).await;

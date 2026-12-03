@@ -91,6 +91,8 @@ void argus_expert_cache_mark_slot_done(int slot, ggml_backend_t compute_backend)
 void argus_expert_cache_dma_pause(bool pause);
 // Graphs use the host tensors again.
 void argus_expert_cache_unload();
+// Explicit lifecycle teardown: free all P3 device buffers and DMA engine while CUDA is still alive.
+void argus_expert_cache_shutdown();
 
 // Bind/unbind lightweight dummy device-resident expert tensors during sched_reserve() so
 // ggml_backend_sched reserves P3 1-layer prefill graphs without allocating 150 MiB of dead

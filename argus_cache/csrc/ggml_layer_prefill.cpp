@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -193,6 +194,8 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         }
     }
     stat_moe_uses_cpu_repack.store(any_repack, std::memory_order_relaxed);
+    static std::once_flag p3_atexit_once;
+    std::call_once(p3_atexit_once, [] { std::atexit(argus_expert_cache_shutdown); });
     cache.dev = dev;
     auto & tel = argus_telemetry_state();
     // On stderr whatever the log level: runs can prove which prefill path they took.
@@ -596,6 +599,46 @@ void argus_expert_cache_unbind_dummy() {
     if (cache.dummy_buffer) {
         ggml_backend_buffer_free(cache.dummy_buffer);
         cache.dummy_buffer = nullptr;
+    }
+}
+
+void argus_expert_cache_shutdown() {
+    argus_expert_cache_unload();
+    ArgusP3Dma * dma_to_destroy = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(cache_lock);
+        dma_to_destroy = cache.dma;
+        cache.dma = nullptr;
+        if (cache.buffer) {
+            ggml_backend_buffer_free(cache.buffer);
+            cache.buffer = nullptr;
+        }
+        if (cache.buffer_slot1) {
+            ggml_backend_buffer_free(cache.buffer_slot1);
+            cache.buffer_slot1 = nullptr;
+        }
+        if (cache.dummy_buffer) {
+            ggml_backend_buffer_free(cache.dummy_buffer);
+            cache.dummy_buffer = nullptr;
+        }
+        for (int s = 0; s < 2; ++s) {
+            cache.slot_copies[s].clear();
+            if (cache.slot_ctx[s]) {
+                ggml_free(cache.slot_ctx[s]);
+                cache.slot_ctx[s] = nullptr;
+            }
+        }
+        cache.bytes = 0;
+        cache.dev = nullptr;
+        cache.on_demand = false;
+        cache.active_slot = 0;
+        cache.active_buffers = 1;
+        cache.p3_session_active = false;
+        cache.sync_unrepack_buf.clear();
+        cache.sync_unrepack_buf.shrink_to_fit();
+    }
+    if (dma_to_destroy) {
+        argus_p3_dma_destroy(dma_to_destroy);
     }
 }
 

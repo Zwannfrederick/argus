@@ -28,8 +28,14 @@ struct Allocation {
     Allocation(const Allocation &) = delete;
     Allocation & operator=(const Allocation &) = delete;
     ~Allocation() {
-        if (buffer) { ggml_backend_buffer_free(buffer); }
-        if (ctx) { ggml_free(ctx); }
+        if (buffer) {
+            ggml_backend_buffer_free(buffer);
+            buffer = nullptr;
+        }
+        if (ctx) {
+            ggml_free(ctx);
+            ctx = nullptr;
+        }
     }
 };
 
@@ -144,6 +150,10 @@ bool allocate(ggml_backend_dev_t dev, std::vector<std::pair<const ggml_tensor *,
     }
     allocation->buffer = ggml_backend_buft_alloc_buffer(type, std::max(size, shared));
     if (!allocation->buffer) { return false; }
+    // Register LIFO atexit teardown AFTER CUDA runtime init so even abnormal exit() frees
+    // mirror device buffers before libcudart shuts down.
+    static std::once_flag shutdown_atexit_once;
+    std::call_once(shutdown_atexit_once, [] { std::atexit(argus_kv_shutdown); });
     char * base = static_cast<char *>(ggml_backend_buffer_get_base(allocation->buffer));
     for (size_t i = 0; i < mirrors.size(); ++i) {
         if (ggml_backend_tensor_alloc(allocation->buffer, mirrors[i], base + offsets[i]) != GGML_STATUS_SUCCESS) { return false; }
@@ -251,6 +261,28 @@ ggml_backend_buffer_t argus_kv_arena(size_t bytes) {
 void argus_kv_mirrors_detach() {
     std::lock_guard<std::mutex> guard(registry_lock);
     detached = true;
+}
+
+void argus_kv_shutdown() {
+    std::vector<std::shared_ptr<Allocation>> to_free;
+    {
+        std::lock_guard<std::mutex> guard(registry_lock);
+        to_free.reserve(registry.size());
+        for (auto & [host, entry] : registry) {
+            (void) host;
+            if (entry.allocation) {
+                to_free.push_back(std::move(entry.allocation));
+            }
+            entry.device = nullptr;
+            entry.cells = 0;
+            entry.active_cells = 0;
+        }
+        registry.clear();
+        arena.reset();
+        detached = false;
+    }
+    // Drop shared_ptr<Allocation> outside registry_lock while CUDA backend is still alive.
+    to_free.clear();
 }
 
 void argus_kv_mirrors_attach() {
@@ -379,18 +411,21 @@ void argus_kv_mirror_clear(const ggml_tensor * host) {
 #ifdef ARGUS_CUDA
 namespace {
 ggml_backend_t cuda_backend(ggml_backend_sched_t sched) {
+    if (!sched) { return nullptr; }
     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
         ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
         if (ggml_backend_is_cuda(backend)) { return backend; }
     }
-    throw std::runtime_error("ARGUS KV tiers need a CUDA backend in the scheduler");
+    return nullptr;
 }
 
 // GPU nodes of a decode graph built by decode_graph: the reduce and the partials under it.
-void assign_gpu(ggml_backend_sched_t sched, ggml_tensor * reduce) {
+bool assign_gpu(ggml_backend_sched_t sched, ggml_tensor * reduce) {
     ggml_backend_t gpu = cuda_backend(sched);
+    if (!gpu) { return false; }
     ggml_backend_sched_set_tensor_backend(sched, reduce->src[0], gpu);
     ggml_backend_sched_set_tensor_backend(sched, reduce, gpu);
+    return true;
 }
 } // namespace
 #endif
@@ -401,7 +436,7 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
 #ifdef ARGUS_CUDA
     Mirror keys, values;
     if (unsupported_features || !mask || !k->view_src || !v->view_src || q->ne[2] > argus_k1_max_tokens() ||
-        k->ne[3] != 1 || v->ne[3] != 1 || !find(k->view_src, keys) || !find(v->view_src, values)) {
+        k->ne[3] != 1 || v->ne[3] != 1 || !cuda_backend(sched) || !find(k->view_src, keys) || !find(v->view_src, values)) {
         return nullptr;
     }
     const int64_t n_kv = k->ne[2], cells = std::min({keys.cells, values.cells, n_kv});

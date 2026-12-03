@@ -468,18 +468,42 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
         const void * sample_host_ptr = nullptr;
         ggml_backend_buffer_t sample_buf = nullptr;
         int active_slots = 0;
+        bool has_any_moe_exps = false;
+        for (int il = 0; il < max_il; ++il) {
+            if (!argus_layer_experts(model_tensors, il).empty()) {
+                has_any_moe_exps = true;
+                break;
+            }
+        }
         for (int il = 0; il < max_il; ++il) {
             MoeLayerState & st = moe_layers[il];
             st = MoeLayerState{};
             st.phys_layer = il;
             st.exec_weight = (has_loop && il >= loop_start && il < loop_end) ? loop_count : 1;
-            st.tensors = argus_layer_experts(model_tensors, il);
+            if (has_any_moe_exps) {
+                st.tensors = argus_layer_experts(model_tensors, il);
+            } else {
+                // Generalized host-weight tracking for Dense & Hybrid-Dense partial/CPU-offloaded layers.
+                const std::string prefix = "blk." + std::to_string(il) + ".";
+                for (const auto & [name, t] : model_tensors) {
+                    if (!t || !t->data) { continue; }
+                    if (name.compare(0, prefix.size(), prefix) != 0) { continue; }
+                    const bool is_host_buf = !t->buffer || ggml_backend_buffer_is_host(t->buffer)
+                        || std::strcmp(ggml_backend_buffer_name(t->buffer), "CPU_REPACK") == 0;
+                    if (is_host_buf) {
+                        st.tensors.push_back(t);
+                    }
+                }
+            }
             for (ggml_tensor * t : st.tensors) {
                 if (t && t->data) {
                     st.total_bytes += ggml_nbytes(t);
                     if (t->ne[2] > 1) {
                         st.n_experts = std::max(st.n_experts, static_cast<int>(t->ne[2]));
-                        if (!sample_host_ptr) { sample_host_ptr = t->data; sample_buf = t->buffer; }
+                    }
+                    if (!sample_host_ptr && (!has_any_moe_exps || t->ne[2] > 1)) {
+                        sample_host_ptr = t->data;
+                        sample_buf = t->buffer;
                     }
                 }
             }

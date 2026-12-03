@@ -80,6 +80,8 @@ struct ArgusDecodeProfileSnapshot {
     uint64_t cpu_mmid_prep_us              = 0;
     uint64_t cpu_mmid_compute_us           = 0;
     uint64_t cpu_mmid_calls                = 0;
+    uint64_t cpu_mm_compute_us             = 0;
+    uint64_t cpu_mm_calls                  = 0;
     uint64_t cpu_barrier_us                = 0;
     uint64_t cpu_barrier_calls             = 0;
     uint64_t cpu_other_ops_us              = 0;
@@ -122,6 +124,8 @@ struct ArgusDecodeProfileState {
     std::atomic<uint64_t> cpu_mmid_prep_us{0};
     std::atomic<uint64_t> cpu_mmid_compute_us{0};
     std::atomic<uint64_t> cpu_mmid_calls{0};
+    std::atomic<uint64_t> cpu_mm_compute_us{0};
+    std::atomic<uint64_t> cpu_mm_calls{0};
     std::atomic<uint64_t> cpu_barrier_us{0};
     std::atomic<uint64_t> cpu_barrier_calls{0};
     std::atomic<uint64_t> cpu_other_ops_us{0};
@@ -181,6 +185,8 @@ inline void argus_decode_profile_reset() {
     s.cpu_mmid_prep_us.store(0, std::memory_order_relaxed);
     s.cpu_mmid_compute_us.store(0, std::memory_order_relaxed);
     s.cpu_mmid_calls.store(0, std::memory_order_relaxed);
+    s.cpu_mm_compute_us.store(0, std::memory_order_relaxed);
+    s.cpu_mm_calls.store(0, std::memory_order_relaxed);
     s.cpu_barrier_us.store(0, std::memory_order_relaxed);
     s.cpu_barrier_calls.store(0, std::memory_order_relaxed);
     s.cpu_other_ops_us.store(0, std::memory_order_relaxed);
@@ -225,6 +231,8 @@ inline ArgusDecodeProfileSnapshot argus_decode_profile_snapshot() {
     out.cpu_mmid_prep_us                 = s.cpu_mmid_prep_us.load(std::memory_order_relaxed);
     out.cpu_mmid_compute_us              = s.cpu_mmid_compute_us.load(std::memory_order_relaxed);
     out.cpu_mmid_calls                   = s.cpu_mmid_calls.load(std::memory_order_relaxed);
+    out.cpu_mm_compute_us                = s.cpu_mm_compute_us.load(std::memory_order_relaxed);
+    out.cpu_mm_calls                     = s.cpu_mm_calls.load(std::memory_order_relaxed);
     out.cpu_barrier_us                   = s.cpu_barrier_us.load(std::memory_order_relaxed);
     out.cpu_barrier_calls                = s.cpu_barrier_calls.load(std::memory_order_relaxed);
     out.cpu_other_ops_us                 = s.cpu_other_ops_us.load(std::memory_order_relaxed);

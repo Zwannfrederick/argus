@@ -43,6 +43,10 @@ ggml_backend_buffer_t argus_kv_arena(size_t bytes);
 void argus_kv_mirrors_detach();
 void argus_kv_mirrors_attach();
 
+// Explicit lifecycle teardown: release all mirror CUDA buffers while the CUDA backend is still alive
+// (prevents static destructor order crashes during __cxa_finalize and frees VRAM on model reload).
+void argus_kv_shutdown();
+
 // Host storage for KV that ARGUS mirrors: pinned memory, which the GPU writes directly (CUDA
 // builds); nullptr to keep llama.cpp's choice.
 ggml_backend_buffer_type_t argus_kv_host_buffer_type();
