@@ -1,0 +1,76 @@
+{
+  "test": "clean_install_out_of_box_p3_fallback_no_profiles",
+  "profiles_present": false,
+  "fallback_formula": {
+    "fallback_repack": "512 * sqrt(k_default / k_active) rounded to 32, clamped [256, 1536] -> K8=512, K4=736, K2=1024",
+    "fallback_mmap": "256 * min(2.0, k_default / k_active) rounded to 32, clamped [256, 512] -> K8=256, K4/K2=512"
+  },
+  "plan_repack_has_by_k": false,
+  "plan_repack_summary": "ARGUS CUDA+libargus, ctx 32768, KV q4_0 [tiered/-nkvo], ncmoe=30, t=4/8, load=none+repack, p3buf=2",
+  "plan_mmap_has_by_k": false,
+  "plan_mmap_summary": "ARGUS CUDA+libargus, ctx 32768, KV q4_0 [tiered/-nkvo], ncmoe=30, t=4/8, load=mmap, p3buf=2",
+  "live_gemma4_repack_p3_coalesce": true,
+  "live_gemma4_repack_p3_buffers_active": 2,
+  "live_gemma4_sweep": [
+    {
+      "actual_prompt_n": 445,
+      "decode_tok_s": 20.05,
+      "moe_top_k": 8,
+      "p3_calls_delta": 0,
+      "prompt_ms": 8383.9,
+      "prompt_tok_s": 53.08,
+      "target_prompt_tokens": 256,
+      "ttft_ms": 8391.14
+    },
+    {
+      "actual_prompt_n": 874,
+      "decode_tok_s": 19.89,
+      "moe_top_k": 8,
+      "p3_calls_delta": 1,
+      "prompt_ms": 4746.1,
+      "prompt_tok_s": 184.15,
+      "target_prompt_tokens": 512,
+      "ttft_ms": 4763.5
+    },
+    {
+      "actual_prompt_n": 1818,
+      "decode_tok_s": 21.63,
+      "moe_top_k": 8,
+      "p3_calls_delta": 1,
+      "prompt_ms": 5526.35,
+      "prompt_tok_s": 328.97,
+      "target_prompt_tokens": 1024,
+      "ttft_ms": 5559.56
+    },
+    {
+      "actual_prompt_n": 445,
+      "decode_tok_s": 34.96,
+      "moe_top_k": 2,
+      "p3_calls_delta": 0,
+      "prompt_ms": 2588.85,
+      "prompt_tok_s": 171.89,
+      "target_prompt_tokens": 256,
+      "ttft_ms": 2632.83
+    },
+    {
+      "actual_prompt_n": 874,
+      "decode_tok_s": 28.67,
+      "moe_top_k": 2,
+      "p3_calls_delta": 0,
+      "prompt_ms": 4999.47,
+      "prompt_tok_s": 174.82,
+      "target_prompt_tokens": 512,
+      "ttft_ms": 5023.05
+    },
+    {
+      "actual_prompt_n": 1818,
+      "decode_tok_s": 36.27,
+      "moe_top_k": 2,
+      "p3_calls_delta": 1,
+      "prompt_ms": 5295.74,
+      "prompt_tok_s": 343.29,
+      "target_prompt_tokens": 1024,
+      "ttft_ms": 5324.93
+    }
+  ]
+}

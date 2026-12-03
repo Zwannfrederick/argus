@@ -11,7 +11,7 @@ A hardware-aware adaptive MoE inference runtime built with a **native Rust contr
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [Migration Guide (v2.2)](docs/MIGRATION_v2.2.md) · [Benchmarks](docs/measurements/v220-2026-12-02/README.md) · [Changelog](CHANGELOG.md)
+[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [Migration Guide (v2.2)](docs/MIGRATION_v2.2.md) · [Benchmarks (v2.2.1)](docs/measurements/v221-2026-12-03/README.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -23,27 +23,27 @@ Large sparse Mixture-of-Experts (MoE) models like **Gemma 4 26B A4B** and **Qwen
 
 **ARGUS** turns a standard consumer laptop or desktop GPU into a fast, predictable local MoE engine:
 
-- **Zero Python required at runtime:** The daemon (`argusd`, ~12 MiB RSS), CLI (`argus`), hardware planner, NVML telemetry, and bare chat WebUI all ship as native Rust binaries.
-- **CPU/GPU Expert Orchestration:** Automatically plans VRAM/RAM budgets (`balanced`, `decode`, `prefill`, `coexist`), keeps attention & shared layers on GPU, streams host MoE layers over double-buffered async PCIe DMA during prefill, and accelerates CPU MoE decode with ratio-gated `Q4_0_8x8` / `Q4_K_8x8` `CPU_REPACK` + heterogeneous GPU/CPU overlap.
+- **Zero Python required at runtime:** The daemon (`argusd`, ~12 MiB RSS), CLI (`argus` with native `bench`/`profile`/`replay`), hardware planner, NVML telemetry, OpenAI `/v1/*` gateway (scoped to [`docs/openai-compatibility.md`](docs/openai-compatibility.md)), and bare chat WebUI all ship as native Rust binaries (verified in a sanitized zero-Python `PATH` smoke test; not yet tested on a fresh OS image lacking a system Python install).
+- **CPU/GPU Expert Orchestration:** Automatically plans VRAM/RAM budgets (`balanced`, `decode`, `prefill`, `coexist`), keeps attention & shared layers on GPU, streams host MoE layers over double-buffered async PCIe DMA during prefill (with default-ON coalescing, safe uncalibrated fallback thresholds, and optional fingerprint-keyed K-aware calibration profiles), and accelerates CPU MoE decode with ratio-gated `Q4_0_8x8` / `Q4_K_8x8` `CPU_REPACK` + heterogeneous GPU/CPU overlap.
 - **Adaptive Compute per Request:** Choose active experts (`K=2`, `K=4`, `K=8`, hourglass per-layer schedules, or native C++ **Value-of-Compute (VoC)** auto-routing) without reloading the model.
-- **Safe Multi-LoRA & Production Guardrails:** Shape- and base-fingerprint-verified LoRA hot-swap with per-request isolation, automatic KV invalidation on LoRA/K change, backend crash recovery, model-switch rollback, and D3cold-safe GPU telemetry.
+- **Safe Multi-LoRA & Production Guardrails:** Shape- and base-fingerprint-verified LoRA hot-swap with per-request isolation, automatic KV invalidation on LoRA/K change, ephemeral `0600` `backend.key` isolation blocking direct `llama-server` bypass (`401`), `argus start --wait` startup rollback, backend crash recovery, model-switch rollback, and D3cold-safe GPU telemetry.
 
 ---
 
 ## Performance at a Glance
 
-Measured on a clean tree (`53ba951`) on an everyday consumer laptop (**RTX 3050 Ti 4 GB VRAM** + **Intel i5-11300H** + **32 GiB DDR4**, `ctx = 32,768`, `KV = q4_0`, end-to-end through Rust `argusd`):
+Verified **only** on a consumer laptop (**RTX 3050 Ti 4 GB VRAM** + **Intel i5-11300H** + **32 GiB DDR4**, `ctx = 32,768`, `KV = q4_0`, end-to-end through Rust `argusd`). Larger GPUs (`>=8 GiB`, e.g. L40S/GB10) and unified-memory systems have architectural abstractions in place but are **untested** — no performance claims are made for them.
 
-| Model | Active Experts (`K=8` / `K=4` / `K=2`) | Long Prefill (7K+ tok, P3 DMA) | Idle / Peak VRAM | `argusd` RSS |
-|---|---|---|---|---|
-| **Gemma 4 26B A4B (`Q4_0`)** | **`23.4` / `36.9` / `50.0 tok/s`** | **`882.4 tok/s`** (7,769 tok) | `2,393 / 2,479 MiB` | `13.3 MiB` |
-| **Qwen 3.6 35B A3B (`Q4_K_S`)** | **`29.5` / `41.9` / `52.2 tok/s`** | **`917.9 tok/s`** (7,019 tok) | `2,073 / 2,133 MiB` | `12.6 MiB` |
-
-Additional verified highlights ([full measurement ledger](docs/measurements/v220-2026-12-02/README.md)):
-- **Q4_K `CPU_REPACK` (`Perf-2`):** `+31.8%` `K=8` decode on Qwen 3.6 35B `Q4_K_S` (`20.30 → 26.75 tok/s` vs warm `mmap`) with bit-exact (`cos = 1.0000000000`, `max_abs_diff = 0.0`) P3 GPU prefill un-repack.
-- **2-Thread Parallel P3 Un-Repack (`Perf-3`):** `+5.2%` long-context prefill on Gemma 4 `Q4_0` and `+2.2%` on Qwen 3.6 `Q4_K_S` at `0 MiB` extra VRAM.
-- **Long-Context 64K / 128K (`-nkvo`):** `6.6×` faster at 64K and `6.0×` faster at 128K decode vs stock CPU host KV attention via exact `K1`/`S1` tiered KV mirrors.
-- **Native C++ VoC (`Perf-4`):** Single-HTTP auto-routing inside `llama-server` with `99.5%` KV reuse (`424/426` tokens) on easy `K=2` turns and zero `K=2` KV leak on `K=8 + thinking` escalations.
+### `v2.2.1` Controlled A/B/A Highlights ([full ledger](docs/measurements/v221-2026-12-03/README.md))
+- **P3 Adaptive Prefill (`430–3,661` tokens, `K=8/4/2`):**
+  - *Out-of-box (uncalibrated clean install, no `p3_profiles.json`):* `ARGUS_P3_COALESCE=1` default ON with safe fallback (`CPU_REPACK` `512` tok, `mmap` `256` tok) eliminates double-pass DMA (`~1.7×–1.9×` faster on `>=512`-token prompts).
+  - *With local fingerprint calibration (`~/.argus_runtime/p3_profiles.json`):* **`1.01×–2.10×`** on Gemma 4 26B `Q4_0` and **`1.06×–3.44×`** on Qwen 3.6 35B `Q4_K_S` across all 24/24 measured prefill points.
+- **Decode A/B/A (`128`-token prompt, `64`-token gen via `argusd` OpenAI SSE):**
+  - Gemma 4 26B `Q4_0`: **`20.92 / 32.91 / 44.85 tok/s`** (`K=8/4/2`, `2,756 MiB` peak VRAM; `-4.30% / -2.11% / -2.58%` vs `A_avg` with `45.5°C → 60.5°C` cold-start asymmetry).
+  - Qwen 3.6 35B `Q4_K_S`: **`25.34 / 38.03 / 47.36 tok/s`** (`K=8/4/2`, `2,494 MiB` peak VRAM; `-1.12% / -0.26% / -2.00%` vs `A_avg`).
+  - Historical `v2.2.0` single-run peak ceiling (`53ba951`, cold laptop): Gemma 4 `23.4 / 36.9 / 50.0 tok/s` (`882.4 tok/s` 7K prefill), Qwen 3.6 `29.5 / 41.9 / 52.2 tok/s` (`917.9 tok/s` 7K prefill) — see [v2.2.0 ledger](docs/measurements/v220-2026-12-02/README.md).
+- **64K Long-Context & Parity:** Both models hold `65,536/65,536` (`100%`) `S1` GPU KV mirror with `0` OOM; Gemma 4 2×2 P3 `repack` vs `mmap` parity is `0.000000` max logprob diff (136/136 tokens).
+- **Honest Gate Status:** Closed-mode `<1.5%` instrumentation perturbation gate is `NOISE_LIMITED_CANNOT_PROVE_1_5PCT` on this thermally-constrained live-desktop laptop (`80–81.4°C` drift `-8.5% / -11.7%`).
 
 ---
 
@@ -52,12 +52,13 @@ Additional verified highlights ([full measurement ledger](docs/measurements/v220
 ```mermaid
 flowchart LR
     UI["Embedded Bare WebUI<br/>(HTML/JS, XSS-safe)"] --> D
-    CLI["argus CLI<br/>(13 commands + chat + doctor)"] --> D
+    CLI["argus CLI<br/>(16 commands: start/bench/profile/replay/chat)"] --> D
+    OAI["OpenAI Clients<br/>(/v1/* scoped compatibility)"] --> D
     SDK["Python SDK<br/>(argus_cache.ArgusClient, stdlib-only)"] --> D
 
     subgraph Rust["Rust Control Plane (~12 MiB RSS, Zero Python)"]
-        D["argusd (Axum HTTP/SSE)<br/>Queue · Cancel · LoRA Isolation · Rollback"]
-        C["argus-core<br/>GGUF Parser · VRAM/RAM Planner · NVML/sysfs Telemetry"]
+        D["argusd (Axum HTTP/SSE + /v1/*)<br/>backend.key Isolation · Cache · Queue · Rollback"]
+        C["argus-core<br/>GGUF Parser · VRAM/RAM Planner · P3 Profiles · Telemetry"]
         D --- C
     end
 
@@ -111,7 +112,9 @@ cmake --build /path/to/llama.cpp/build-cuda --target llama-server -j"$(nproc)"
 ```bash
 argus doctor                  # Check CUDA/NVML, CPU SIMD, RAM/VRAM, backend & config
 argus plan --model model.gguf # Inspect exact adaptive VRAM/RAM & P3 plan
-argus start                   # Start argusd + supervised llama-server
+argus start --wait            # Start argusd + supervised llama-server with rollback on failure
+argus profile --json          # Inspect live Level-1/2 profiler & expert telemetry
+argus bench --ks 8,4,2        # Native Rust TTFT/prefill/decode benchmark (zero Python)
 argus chat                    # Interactive terminal chat (supports /k, /lora, /model, /stats)
 argus web                     # Open embedded bare Ollama-style WebUI (http://127.0.0.1:8090)
 ```
@@ -156,11 +159,13 @@ for event in client.chat_stream(
 | Knob | Default | Purpose |
 |---|---|---|
 | `ARGUS_AUTO` | `1` | Autonomous mode: `K1`/`S1` tiered KV, `P3` layer-major prefill, heterogeneous CPU/GPU overlap, and elastic RAM watchdog. |
+| `ARGUS_P3_COALESCE` | `1` (ON) | Coalesces multi-ubatch P3 DMA passes into single-pass layer-major prefill (`0` disables). |
 | `ARGUS_P3_BUFFERS` | `auto` | `1` (sync) or `2` (double-buffered async DMA with on-demand `slot[1]`). |
 | `ARGUS_P3_UNREPACK_THREADS` | `2` (4+ cores) | Parallel CPU strip un-repack threads (`1` or `2`) inside the P3 DMA worker. |
 | `ARGUS_VOC_DIR` / `--argus-voc-dir` | unset | Trusted startup directory containing `voc_gate_q40.npz` + `voc_calibration_q40.json` for Native C++ VoC. |
-| `ARGUS_CUDA_GRAPH_EXT` | `0` (opt-in) | Enables CUDA Graph capture for `libargus` S1 & `tier_append` ops (`+2.3..4.8%` at `K=8`, `-2%` at `K=2`). |
-| `ARGUS_DECODE_PROFILE` | `0` | `1`: zero-perturbation decode host + async CUDA event breakdown (`GET /props["argus"]["profile"]`); `2`: adds CPU `MUL_MAT_ID` breakdown. |
+| `ARGUS_CUDA_GRAPH_EXT` | `0` (OFF) | Opt-in CUDA Graph capture for `libargus` S1 & `tier_append` ops (default OFF: `-5.29%` `K=2` regression on 4 GB single-stream hetero decode). |
+| `ARGUS_DECODE_PROFILE` | `0` (OFF) | `1`: decode host + async CUDA event breakdown (`argus profile`); `2`: adds CPU `MUL_MAT_ID` + `lm_head`/`logits_d2h`/`sample_ms`. |
+| `ARGUS_EXPERT_STATS` / `ARGUS_EXPERT_TRACE` | `0` / unset | Opt-in router-level MoE expert counters (`GET /argus/expert-stats`) and binary `ARGETRC` v1 trace for `argus replay`. |
 | Request `dynamic_k_policy` | `""` (OFF) | Experimental opt-in intra-generation K drop (`"post_think"` or `"confidence"`; hybrid-K KV is never reused by uniform-K turns). |
 
 ---

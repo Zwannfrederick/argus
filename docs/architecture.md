@@ -76,6 +76,6 @@ argus_cache/ (Thin Python SDK only)
 ## Design Invariants
 
 1. **Exactness first:** `K1`/`S1`/`C1`, `P3`, `ARGUS_P3_COALESCE`, and `ARGUS_HETERO_OVERLAP` never approximate attention or logits; every path is tested against `float64` references and greedy/logprob parity.
-2. **Zero-Python runtime:** `argusd`, `argus`, embedded WebUI, `argus bench`, `argus profile`, and `argus replay` run with no Python interpreter installed.
-3. **Zero silent drops & strict boundaries:** OpenAI `/v1/*` rejects unsupported parameters with HTTP 400 (`unsupported_parameter`), direct `llama-server` access is blocked via ephemeral `0600` `backend.key`, and uncalibrated machines fall back cleanly without hardcoded laptop thresholds.
+2. **Zero-Python runtime:** `argusd`, `argus`, embedded WebUI, `argus bench`, `argus profile`, and `argus replay` have zero Python runtime dependencies (verified in a sanitized zero-Python `PATH` smoke test; not yet validated on a fresh OS image with no system Python installed).
+3. **Zero silent drops & strict boundaries:** Scoped OpenAI `/v1/*` compatibility (`docs/openai-compatibility.md`) rejects unsupported parameters with HTTP 400 (`unsupported_parameter`), direct `llama-server` access is blocked via ephemeral `0600` `backend.key`, and uncalibrated installs fall back cleanly (`CPU_REPACK` `512`, `mmap` `256`) without hardcoded laptop thresholds.
 4. **Opt-in diagnostics:** `ARGUS_DECODE_PROFILE`, `ARGUS_EXPERT_STATS`, and `ARGUS_EXPERT_TRACE` default to OFF with single relaxed-atomic guards and `POST`-only reset semantics.

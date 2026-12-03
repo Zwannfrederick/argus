@@ -11,7 +11,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[English](README.md) · [Mimari](docs/architecture.md) · [Geçiş Rehberi (v2.2)](docs/MIGRATION_v2.2.md) · [Ölçümler](docs/measurements/v220-2026-12-02/README.md) · [Sürüm Geçmişi](CHANGELOG.md)
+[English](README.md) · [Mimari](docs/architecture.md) · [OpenAI Uyumluluğu](docs/openai-compatibility.md) · [Geçiş Rehberi (v2.2)](docs/MIGRATION_v2.2.md) · [Ölçümler (v2.2.1)](docs/measurements/v221-2026-12-03/README.md) · [Sürüm Geçmişi](CHANGELOG.md)
 
 </div>
 
@@ -23,27 +23,27 @@
 
 **ARGUS**, sıradan bir tüketici dizüstü veya masaüstü GPU'sunu hızlı ve öngörülebilir bir yerel MoE çalışma zamanına dönüştürür:
 
-- **Çalışma anında sıfır Python zorunluluğu:** Daemon (`argusd`, ~12 MiB RSS), CLI (`argus`), VRAM/RAM planlayıcı, NVML telemetri ve sade sohbet WebUI'ı tamamen native Rust ikilileri olarak çalışır.
-- **CPU/GPU Expert Orkestrasyonu:** VRAM/RAM bütçesini otomatik planlar (`balanced`, `decode`, `prefill`, `coexist`), attention ve paylaşılan katmanları GPU'da tutar, prefill sırasında host MoE katmanlarını çift tamponlu asenkron PCIe DMA ile aktarır ve CPU MoE decode aşamasını oran-kapılı `Q4_0_8x8` / `Q4_K_8x8` `CPU_REPACK` + heterojen GPU/CPU örtüşmesiyle hızlandırır.
+- **Çalışma anında sıfır Python zorunluluğu:** Daemon (`argusd`, ~12 MiB RSS), CLI (`argus` + native `bench`/`profile`/`replay`), VRAM/RAM planlayıcı, OpenAI `/v1/*` gateway ([`docs/openai-compatibility.md`](docs/openai-compatibility.md) matrisi kapsamında), NVML telemetri ve sade sohbet WebUI'ı tamamen native Rust ikilileri olarak çalışır (Python'suz `PATH` ortamında doğrulandı; Python hiç kurulmamış taze işletim sistemi imajı henüz ayrıca test edilmedi).
+- **CPU/GPU Expert Orkestrasyonu:** VRAM/RAM bütçesini otomatik planlar (`balanced`, `decode`, `prefill`, `coexist`), attention ve paylaşılan katmanları GPU'da tutar, prefill sırasında host MoE katmanlarını çift tamponlu asenkron PCIe DMA ile aktarır (varsayılan ON coalescing, kalibrasyonsuz güvenli fallback ve opsiyonel fingerprint anahtarlı `p3_profiles.json` ile) ve CPU MoE decode aşamasını oran-kapılı `Q4_0_8x8` / `Q4_K_8x8` `CPU_REPACK` + heterojen GPU/CPU örtüşmesiyle hızlandırır.
 - **İstek Bazında Adaptif Hesaplama:** Modeli yeniden yüklemeden aktif uzman sayısını (`K=2`, `K=4`, `K=8`, katman bazlı kum saati profili veya `llama-server` içi native C++ **Value-of-Compute (VoC)** otomatik yönlendirme) seçin.
-- **Güvenli Multi-LoRA ve Üretim Korumaları:** Tensor boyutu ve taban model parmak izi doğrulamalı LoRA hot-swap, istek bazlı LoRA izolasyonu, LoRA/K değişiminde otomatik KV sıfırlama, backend çökme kurtarma, başarısız model geçişinde otomatik rollback ve D3cold korumalı GPU telemetrisi.
+- **Güvenli Multi-LoRA ve Üretim Korumaları:** Tensor boyutu ve taban model parmak izi doğrulamalı LoRA hot-swap, istek bazlı LoRA izolasyonu, LoRA/K değişiminde otomatik KV sıfırlama, `0600` geçici `backend.key` ile doğrudan `llama-server` bypass engeli (`401`), `argus start --wait` başlatma rollback'i, backend çökme kurtarma ve D3cold korumalı GPU telemetrisi.
 
 ---
 
 ## Tek Bakışta Performans
 
-Temiz kod ağacında (`53ba951`) standart bir tüketici dizüstü bilgisayarında ölçüldü (**RTX 3050 Ti 4 GB VRAM** + **Intel i5-11300H** + **32 GiB DDR4**, `ctx = 32,768`, `KV = q4_0`, uçtan uca Rust `argusd` üzerinden):
+**Yalnızca** standart bir tüketici dizüstü bilgisayarında ölçüldü (**RTX 3050 Ti 4 GB VRAM** + **Intel i5-11300H** + **32 GiB DDR4**, `ctx = 32,768`, `KV = q4_0`, uçtan uca Rust `argusd` üzerinden). `>=8 GiB` GPU'lar (L40S, GB10 vb.) ve unified-memory sistemleri henüz **test edilmemiştir** (`[TEST EDİLMEDİ]`); bu donanımlar için performans iddiası yapılmaz.
 
-| Model | Aktif Uzmanlar (`K=8` / `K=4` / `K=2`) | Uzun Prefill (7K+ tok, P3 DMA) | Boşta / Pik VRAM | `argusd` RSS |
-|---|---|---|---|---|
-| **Gemma 4 26B A4B (`Q4_0`)** | **`23.4` / `36.9` / `50.0 tok/s`** | **`882.4 tok/s`** (7,769 tok) | `2,393 / 2,479 MiB` | `13.3 MiB` |
-| **Qwen 3.6 35B A3B (`Q4_K_S`)** | **`29.5` / `41.9` / `52.2 tok/s`** | **`917.9 tok/s`** (7,019 tok) | `2,073 / 2,133 MiB` | `12.6 MiB` |
-
-Öne çıkan diğer doğrulanmış ölçümler ([tam ölçüm defteri](docs/measurements/v220-2026-12-02/README.md)):
-- **`Q4_K` `CPU_REPACK` (`Perf-2`):** Qwen 3.6 35B `Q4_K_S` üzerinde `K=8` decode **`+31.8%`** (`20.30 → 26.75 tok/s`), P3 GPU prefill un-repack **bit-exact** (`cos = 1.0000000000`, `max_abs_diff = 0.0`).
-- **2-Thread Paralel P3 Un-Repack (`Perf-3`):** Ek VRAM harcamadan Gemma 4 `Q4_0` uzun bağlam prefill **`+5.2%`**, Qwen 3.6 `Q4_K_S` **`+2.2%`**.
-- **64K / 128K Uzun Bağlam (`-nkvo`):** `K1`/`S1` katmanlı KV aynalarıyla stok host CPU attention'a kıyasla 64K'da **`6.6×`**, 128K'da **`6.0×`** daha hızlı decode.
-- **Native C++ VoC (`Perf-4`):** `llama-server` içinde tek HTTP isteğiyle otomatik yönlendirme; kolay `K=2` turlarında **`%99.5` KV paylaşımı (`424/426`)**, `K=8 + thinking` eskalasyonunda sıfır `K=2` KV sızıntısı.
+### `v2.2.1` Kontrollü A/B/A Özeti ([tam ölçüm defteri](docs/measurements/v221-2026-12-03/README.md))
+- **P3 Adaptif Prefill (`430–3,661` token, `K=8/4/2`):**
+  - *Out-of-box (kalibrasyonsuz temiz kurulum, `p3_profiles.json` yok):* Varsayılan ON `ARGUS_P3_COALESCE=1` ve güvenli fallback (`CPU_REPACK` `512` tok, `mmap` `256` tok) çift geçişli DMA'yı kaldırır (`>=512` token'da `~1.7×–1.9×`).
+  - *Yerel fingerprint kalibrasyonu (`~/.argus_runtime/p3_profiles.json`) ile:* Gemma 4 26B `Q4_0` üzerinde **`1.01×–2.10×`**, Qwen 3.6 35B `Q4_K_S` üzerinde **`1.06×–3.44×`** (ölçülen 24/24 nokta).
+- **Decode A/B/A (`128`-token prompt, `64`-token üretim, `argusd` OpenAI SSE):**
+  - Gemma 4 26B `Q4_0`: **`20.92 / 32.91 / 44.85 tok/s`** (`K=8/4/2`, `2,756 MiB` pik VRAM; `45.5°C → 60.5°C` soğuk-başlangıç farkıyla `A_avg`'ye göre `-4.30% / -2.11% / -2.58%`).
+  - Qwen 3.6 35B `Q4_K_S`: **`25.34 / 38.03 / 47.36 tok/s`** (`K=8/4/2`, `2,494 MiB` pik VRAM; `A_avg`'ye göre `-1.12% / -0.26% / -2.00%`).
+  - Tarihsel `v2.2.0` tek-koşu soğuk tavan (`53ba951`): Gemma 4 `23.4 / 36.9 / 50.0 tok/s`, Qwen 3.6 `29.5 / 41.9 / 52.2 tok/s` ([v2.2.0 raporu](docs/measurements/v220-2026-12-02/README.md)).
+- **64K Uzun Bağlam & Parity:** Her iki modelde `65,536/65,536` (`%100`) `S1` GPU KV aynası, `0` OOM; Gemma 4 2×2 P3 `repack` vs `mmap` parity farkı `0.000000` (136/136 token).
+- **Kapalı-Mod Kapısı:** Canlı masaüstü termal drift (`80–81.4°C`, `-8.5% / -11.7%`) nedeniyle `<1.5%` enstrümantasyon pertürbasyon kapısı **`NOISE_LIMITED_CANNOT_PROVE_1_5PCT`** durumundadır.
 
 ---
 

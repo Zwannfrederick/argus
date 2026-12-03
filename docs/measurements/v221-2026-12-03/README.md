@@ -60,7 +60,9 @@ Kaynak: [`v221_vs_v220_aba.json`](v221_vs_v220_aba.json) · Tüm ölçümler **n
 - Ek olarak Paket 1 doğrudan kuyruk-batch & VoC doğrulaması ([`paket1_p3_aba.json`](paket1_p3_aba.json)):
   - **4,640-token kuyruk-batch RAG:** Gemma 4 `1.67×`, Qwen 3.6 `1.90×`.
   - **Single-pass VoC (`preserve_kv=true`):** `preserve_kv_reused = true`, `cache_n = 425`, `prompt_n = 2`, `66.74 ms` (çift prefill yok).
-  - **Kalibrasyonsuz güvenli fallback:** `CPU_REPACK` `min_tokens=512`, `mmap` `min_tokens=256` (kaynakta evrensel laptop sabiti yok).
+- **Kalibrasyonsuz temiz kurulum (Out-of-Box Fallback, [`out_of_box_fallback.json`](out_of_box_fallback.json)):** Yerel `p3_profiles.json` yokken `argus plan` hiçbir `ARGUS_P3_MIN_TOKENS_BY_K` enjekte etmez (`fallback_repack = 512 * sqrt(k_default / k_active)` → `K8=512, K4=736, K2=1024`; `fallback_mmap` → `K8=256, K4/K2=512`). Canlı Gemma 4 testinde `ARGUS_P3_COALESCE=1` varsayılan ON olduğu için **5/6 nokta kalibrasyonsuz bile `1.69×–1.86×` hızlıdır** (`K8 874t: 4,746 ms`, `1818t: 5,526 ms`; `K2 445t: 2,589 ms`, `874t: 4,999 ms`, `1818t: 5,296 ms`), yalnızca `K8 445t` (`8,384 ms`, `<512` fallback) yerel kalibrasyon profili (`K8=288`) ile `4,430 ms`'ye iner.
+- **24/24 prefill sonucunun kapsamı:** Tablo 2.1'deki `24/24` (`1.01×–3.44×`) sonucu **yerel `~/.argus_runtime/p3_profiles.json` fingerprint kalibrasyonu sonrası** RTX 3050 Ti 4 GB + i5-11300H üzerinde elde edilmiştir.
+- **Sıfır-Python `PATH` testi kapsamı:** Smoke test `env -i PATH=<clean_bin>` (PATH'te `python`/`python3` olmadan) ile doğrulanmıştır; Python hiç kurulmamış taze bir işletim sistemi imajı ayrıca test edilmemiştir.
 
 ### 2.2 Decode A/B/A (`128`-token prompt, `64`-token üretim, OpenAI SSE akışı)
 

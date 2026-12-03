@@ -1,6 +1,6 @@
 # ARGUS OpenAI-Compatible Gateway (`/v1/*`)
 
-`argusd` (default `http://127.0.0.1:8090`) exposes an OpenAI-compatible HTTP gateway backed by the managed local `llama-server` engine, with **zero Python runtime dependencies**.
+`argusd` (default `http://127.0.0.1:8090`) exposes a scoped OpenAI-compatible HTTP gateway backed by the managed local `llama-server` engine, with **zero Python runtime dependencies**. "OpenAI-compatible" applies strictly to the endpoints, parameters, and error/usage semantics listed in this compatibility matrix — not the full OpenAI cloud API surface.
 
 ## 1. Supported Endpoints
 

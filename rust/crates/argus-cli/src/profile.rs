@@ -193,13 +193,14 @@ pub async fn run_profile(opts: ProfileOptions) -> i32 {
 
     if let Some(argus) = snap.get("argus").filter(|v| v.is_object()) {
         println!(
-            "P3: calls={} coalesce={} min_tokens={}",
+            "P3: calls={} tokens={} coalesce={} buffers={}",
             uval(argus, "p3_calls").unwrap_or(0),
+            uval(argus, "p3_tokens").unwrap_or(0),
             argus
                 .get("p3_coalesce")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            uval(argus, "p3_min_tokens").unwrap_or(0),
+            uval(argus, "p3_buffers_active").unwrap_or(0),
         );
         if let Some(prof) = argus.get("profile").filter(|v| v.is_object()) {
             let level = uval(prof, "level").unwrap_or(0);

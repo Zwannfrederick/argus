@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.2.1 — 2026-12-03
+
+### Added
+- **P3 Adaptive Prefill (`7ed0825`):**
+  - Default-ON `ARGUS_P3_COALESCE=1` (explicitly toggleable OFF via `ARGUS_P3_COALESCE=0` / `--p3-coalesce false`), collapsing redundant multi-ubatch DMA passes while preserving checkpoints, prefix reuse, SWA, multimodal, and KV state restore.
+  - Separate hardware-agnostic out-of-box fallback policies (`CPU_REPACK` `min_tokens=512`, `mmap` `min_tokens=256`) with zero hardcoded laptop constants in source code.
+  - Fingerprint-keyed K-aware P3 crossover calibration store (`~/.argus_runtime/p3_profiles.json`, `argus-core/src/p3_profiles.rs`) keyed by `(model, quant, hardware, load_mode)`. On RTX 3050 Ti 4 GB + i5-11300H, local calibration yields `1.01×–2.10×` (Gemma 4 26B `Q4_0`) and `1.06×–3.44×` (Qwen 3.6 35B `Q4_K_S`) across all 24 measured prefill points (`430–3,661` tokens, `K=8/4/2`); uncalibrated clean installs retain single-pass coalesced P3 gains (`~1.7×–1.9×` at `>=512` tokens) via safe fallback.
+  - Gemma 4 2×2 P3 parity confirmed bit-exact (`0.000000` max logprob diff across 136/136 tokens between `p3_repack` and `p3_mmap`; `100%` factual and SWA multi-turn recall across `coal1`/`coal0`/`p3_off`).
+  - `ARGUS_CUDA_GRAPH_EXT` remains default **OFF** (`0`) after Phase 4 proved `-5.29%` `K=2` regression on 4 GB single-stream heterogeneous decode.
+- **OpenAI-Compatible Rust Gateway (`/v1/*`, `714fa59`):**
+  - Added `/v1/models`, `/v1/models/{model_id}`, `/v1/chat/completions`, `/v1/completions`, and `/v1/embeddings` directly in `argusd` (scoped strictly to the supported subset documented in `docs/openai-compatibility.md`).
+  - Full SSE streaming with `stream_options.include_usage`, mid-stream cancellation, `tools`/`tool_choice`, `response_format`, `stop`, `seed`, normalized `usage` accounting, per-request LoRA/K/VoC isolation, and zero silent parameter drops (HTTP `400 unsupported_parameter`).
+  - Ephemeral `0600` `<runtime_dir>/backend.key` passed via `--api-key-file` to managed `llama-server`, returning `401 Unauthorized` on direct backend calls so Rust admission control cannot be bypassed.
+- **Rust Control Plane Hardening (`d9307dd`):**
+  - `(canonical_path, len, mtime)` GGUF metadata cache and `model_sig`/TTL LoRA registry cache in `argusd` with automatic invalidation on file update, `POST /api/loras`, and `POST /api/models/switch`.
+  - Typed runtime knobs (`ubatch_size`, `voc_dir`, `cuda_graph_ext`, `decode_profile`, `p3_unrepack_threads`, `dynamic_k_policy`) with strict `CLI > Env > config.json > Default` precedence and explicit validation errors.
+  - `argus start --wait [--wait-timeout]` with zombie-reaping early-exit detection, supervisor `ERROR` detection, timeout cleanup, diagnostic log tails, and byte-exact `config.json` rollback.
+  - Model-agnostic `mmproj` family-token subset matcher (`model_registry.rs`), rejecting cross-size false matches (e.g. `12B` never matches `26B`).
+  - Non-intrusive `benchmarks/quiet.sh` (pauses `0` desktop/IDE processes by default; opt-in `--allow-desktop-pause` strictly guards ancestor PIDs, PGID, SID, shells, and `language_server*`).
+- **Permanent Default-OFF Diagnostics (`7ec761e`) & Native Rust `bench`/`profile`/`replay` (`e7e1d84`):**
+  - Opt-in `ARGUS_EXPERT_STATS=1`, `ARGUS_EXPERT_TRACE=<path>` (binary `ARGETRC` v1), Level-2 `lm_head`/`logits_d2h`/`sample_ms` counters, `GET /argus/expert-stats`, `POST /argus/reset`, and `argusd` `GET /api/profile`.
+  - Native Rust `argus profile`, `argus bench` (TTFT, prefill/decode tok/s, median/p95/IQR, peak VRAM/RAM, P3 sweep, profile saver), and `argus replay` (`2.66×–2.76×` faster than Python with verified parity `max_diff <= 0.02` on archived traces).
+- **Verified Hardware & Known Limitations ([full report](docs/measurements/v221-2026-12-03/README.md)):**
+  - Decode A/B/A through `argusd`: Qwen 3.6 `25.34 / 38.03 / 47.36 tok/s` (`-1.12% / -0.26% / -2.00%` vs `A_avg`), Gemma 4 `20.92 / 32.91 / 44.85 tok/s` (`-4.30% / -2.11% / -2.58%` with `45.5°C → 60.5°C` cold-start asymmetry); `64K` long-context check verified `100%` S1 GPU KV mirror and `0` OOM on both models.
+  - Closed-mode `<1.5%` instrumentation perturbation gate remains `NOISE_LIMITED_CANNOT_PROVE_1_5PCT` on live-desktop thermal drift (`80–81.4°C`, `-8.5% / -11.7%`).
+  - `>=8 GiB` GPUs and unified-memory hosts remain untested (no performance claims made).
+
+### Removed
+- Retired legacy Python benchmark/audit scripts (`benchmarks/{bench_argus,profile_decode,expert_trace_replay,phase4_*}.py`) and legacy runtime modules (`argus_cache/adapters/`, `argus_cache/voc.py`) after verified Rust parity (`-3,707` net lines). Python (`argus_cache`) is now exclusively the zero-dependency stdlib `ArgusClient` SDK plus canonical `argus_cache/csrc/` C++/CUDA sources.
+
+---
+
 ## 2.2.0 — 2026-12-02
 
 ### Added
