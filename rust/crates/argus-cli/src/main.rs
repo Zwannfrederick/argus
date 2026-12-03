@@ -1,8 +1,9 @@
 mod chat;
 mod doctor;
 mod inspect_plan;
+mod lifecycle;
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -54,12 +55,30 @@ enum Commands {
         load_mode: Option<String>,
         #[arg(long)]
         no_host: Option<bool>,
+        #[arg(long)]
+        ubatch_size: Option<u32>,
+        #[arg(long)]
+        voc_dir: Option<String>,
+        #[arg(long)]
+        cuda_graph_ext: Option<bool>,
+        #[arg(long)]
+        decode_profile: Option<u8>,
+        #[arg(long)]
+        p3_unrepack_threads: Option<u32>,
+        #[arg(long)]
+        p3_coalesce: Option<bool>,
+        #[arg(long)]
+        dynamic_k_policy: Option<String>,
         #[arg(long, default_value_t = false)]
         allow_remote: bool,
-        #[arg(long, env = "ARGUS_API_TOKEN")]
+        #[arg(long)]
         api_token: Option<String>,
         #[arg(long)]
         poll_secs: Option<u64>,
+        #[arg(long, default_value_t = false)]
+        wait: bool,
+        #[arg(long, default_value_t = 180)]
+        wait_timeout: u64,
         #[arg(long, default_value_t = false)]
         foreground: bool,
     },
@@ -194,7 +213,7 @@ fn resolve_argusd_binary() -> PathBuf {
     PathBuf::from("argusd")
 }
 
-fn read_live_pid(pid_file: &Path) -> Option<i32> {
+pub(crate) fn read_live_pid(pid_file: &Path) -> Option<i32> {
     let raw = fs::read_to_string(pid_file).ok()?;
     let pid = raw.trim().parse::<i32>().ok()?;
     if pid > 1 && unsafe { libc::kill(pid, 0) == 0 } {
@@ -205,7 +224,7 @@ fn read_live_pid(pid_file: &Path) -> Option<i32> {
     }
 }
 
-fn stop_pid_file(pid_file: &Path) -> bool {
+pub(crate) fn stop_pid_file(pid_file: &Path) -> bool {
     let Some(pid) = read_live_pid(pid_file) else {
         return false;
     };
@@ -226,7 +245,7 @@ fn stop_pid_file(pid_file: &Path) -> bool {
     true
 }
 
-fn tail_file(path: &Path, lines: usize) -> String {
+pub(crate) fn tail_file(path: &Path, lines: usize) -> String {
     let Ok(content) = fs::read_to_string(path) else {
         return format!("(log dosyası bulunamadı: {})\n", path.display());
     };
@@ -371,13 +390,13 @@ async fn main() {
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
             let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
             let client = reqwest::Client::new();
-            let live = client
+            let mut req = client
                 .get(format!("http://{}:{}/api/status", cfg.host, cfg.port))
-                .timeout(Duration::from_millis(1200))
-                .send()
-                .await
-                .ok()
-                .filter(|r| r.status().is_success());
+                .timeout(Duration::from_millis(1200));
+            if let Some(ref tok) = cfg.api_token {
+                req = req.bearer_auth(tok);
+            }
+            let live = req.send().await.ok().filter(|r| r.status().is_success());
             let status_json = match live {
                 Some(r) => r.json::<serde_json::Value>().await.ok(),
                 None => None,
@@ -420,11 +439,11 @@ async fn main() {
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
             let url = format!("http://{}:{}/api/status", cfg.host, cfg.port);
             let client = reqwest::Client::new();
-            let resp = client
-                .get(&url)
-                .timeout(Duration::from_millis(1500))
-                .send()
-                .await;
+            let mut req = client.get(&url).timeout(Duration::from_millis(1500));
+            if let Some(ref tok) = cfg.api_token {
+                req = req.bearer_auth(tok);
+            }
+            let resp = req.send().await;
             match resp {
                 Ok(r) if r.status().is_success() => {
                     let v = r
@@ -552,9 +571,9 @@ async fn main() {
             let _ = stop_pid_file(&rt_dir.join("gateway.pid"));
             let _ = stop_pid_file(&rt_dir.join("backend.pid"));
             let daemon_bin = resolve_argusd_binary();
-            match spawn_daemon_background(&daemon_bin, &cfg_path, &rt_dir) {
-                Ok(pid) => {
-                    println!("ARGUS yeniden başlatıldı (argusd pid={pid}).");
+            match lifecycle::spawn_daemon_background(&daemon_bin, &cfg_path, &rt_dir) {
+                Ok(child) => {
+                    println!("ARGUS yeniden başlatıldı (argusd pid={}).", child.id());
                     0
                 }
                 Err(e) => {
@@ -576,11 +595,27 @@ async fn main() {
             p3_buffers,
             load_mode,
             no_host,
+            ubatch_size,
+            voc_dir,
+            cuda_graph_ext,
+            decode_profile,
+            p3_unrepack_threads,
+            p3_coalesce,
+            dynamic_k_policy,
             allow_remote,
             api_token,
             poll_secs,
+            wait,
+            wait_timeout,
             foreground,
         } => {
+            if let Some(existing_pid) = read_live_pid(&rt_dir.join("gateway.pid")) {
+                eprintln!(
+                    "ARGUS zaten çalışıyor (argusd pid={existing_pid}). Önce `argus stop` veya `argus restart` kullanın."
+                );
+                std::process::exit(1);
+            }
+            let backup = lifecycle::ConfigBackup::capture(&cfg_path);
             let mut cfg = match ArgusConfig::load_or_default(&cfg_path) {
                 Ok(c) => c,
                 Err(e) => {
@@ -588,7 +623,12 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
+            if let Err(e) = cfg.apply_env_overrides() {
+                eprintln!("Env config hatası: {e}");
+                std::process::exit(1);
+            }
             if let Some(m) = model {
+                cfg.mmproj = argus_core::model_registry::match_mmproj_for_model(&m);
                 cfg.llama_server_model = Some(m.to_string_lossy().into_owned());
             }
             if let Some(h) = host {
@@ -621,6 +661,27 @@ async fn main() {
             if let Some(nh) = no_host {
                 cfg.no_host = Some(nh);
             }
+            if let Some(ub) = ubatch_size {
+                cfg.ubatch_size = Some(ub);
+            }
+            if let Some(vd) = voc_dir {
+                cfg.voc_dir = Some(vd);
+            }
+            if let Some(cg) = cuda_graph_ext {
+                cfg.cuda_graph_ext = cg;
+            }
+            if let Some(dp) = decode_profile {
+                cfg.decode_profile = dp;
+            }
+            if let Some(ut) = p3_unrepack_threads {
+                cfg.p3_unrepack_threads = Some(ut);
+            }
+            if let Some(pc) = p3_coalesce {
+                cfg.p3_coalesce = Some(pc);
+            }
+            if let Some(dk) = dynamic_k_policy {
+                cfg.dynamic_k_policy = Some(dk);
+            }
             if allow_remote {
                 cfg.allow_remote = true;
             }
@@ -647,20 +708,39 @@ async fn main() {
                 match status {
                     Ok(s) => s.code().unwrap_or(0),
                     Err(e) => {
+                        backup.restore(&cfg_path);
                         eprintln!("argusd başlatılamadı ({}): {e}", daemon_bin.display());
                         1
                     }
                 }
             } else {
-                match spawn_daemon_background(&daemon_bin, &cfg_path, &rt_dir) {
-                    Ok(pid) => {
-                        println!(
-                            "ARGUS başlatıldı (argusd pid={pid}, WebUI http://{}:{}).",
-                            cfg.host, cfg.port
-                        );
-                        0
+                match lifecycle::spawn_daemon_background(&daemon_bin, &cfg_path, &rt_dir) {
+                    Ok(mut child) => {
+                        if wait {
+                            lifecycle::wait_for_ready_or_rollback(lifecycle::WaitReadyArgs {
+                                host: &cfg.host,
+                                port: cfg.port,
+                                api_token: cfg.api_token.as_deref(),
+                                expect_backend: cfg.llama_server_model.is_some(),
+                                daemon: &mut child,
+                                rt_dir: &rt_dir,
+                                cfg_path: &cfg_path,
+                                backup: &backup,
+                                timeout_secs: wait_timeout,
+                            })
+                            .await
+                        } else {
+                            println!(
+                                "ARGUS başlatıldı (argusd pid={}, WebUI http://{}:{}).",
+                                child.id(),
+                                cfg.host,
+                                cfg.port
+                            );
+                            0
+                        }
                     }
                     Err(e) => {
+                        backup.restore(&cfg_path);
                         eprintln!("Başlatma hatası: {e}");
                         1
                     }
@@ -670,30 +750,4 @@ async fn main() {
     };
 
     std::process::exit(code);
-}
-
-fn spawn_daemon_background(
-    daemon_bin: &Path,
-    cfg_path: &Path,
-    rt_dir: &Path,
-) -> Result<u32, String> {
-    fs::create_dir_all(rt_dir).map_err(|e| e.to_string())?;
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(rt_dir.join("gateway.log"))
-        .map_err(|e| e.to_string())?;
-    let err_log = log.try_clone().map_err(|e| e.to_string())?;
-    let child = Command::new(daemon_bin)
-        .arg("--manage-backend")
-        .arg("--config")
-        .arg(cfg_path)
-        .arg("--runtime-dir")
-        .arg(rt_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(err_log))
-        .spawn()
-        .map_err(|e| format!("argusd çalıştırılamadı ({}): {e}", daemon_bin.display()))?;
-    Ok(child.id())
 }

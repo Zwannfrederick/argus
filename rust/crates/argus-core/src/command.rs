@@ -446,7 +446,7 @@ pub fn plan_llama_server_launch(
         0.0
     };
 
-    let (ubatch_size, no_op_offload, kq_b_vram_mib) = if is_next_gen {
+    let (auto_ubatch_size, no_op_offload, kq_b_vram_mib) = if is_next_gen {
         let ub = if cfg.num_ctx <= 32_768 && mmproj.is_none() {
             128
         } else if cfg.num_ctx <= 65_536 {
@@ -459,6 +459,7 @@ pub fn plan_llama_server_launch(
     } else {
         (None, false, 0.0)
     };
+    let ubatch_size = cfg.ubatch_size.or(auto_ubatch_size);
 
     let extra_lora_dirs: Vec<PathBuf> = cfg
         .lora_dirs
@@ -602,6 +603,16 @@ pub fn plan_llama_server_launch(
         Vec::new()
     };
 
+    let has_voc = cfg
+        .voc_dir
+        .as_deref()
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        || std::env::var("ARGUS_VOC_DIR")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+    let enable_embeddings = cfg.embeddings || has_voc;
+
     let argv = build_llama_server_command(&ServerCommandParams {
         model_path,
         port: cfg.llama_server_port,
@@ -625,15 +636,8 @@ pub fn plan_llama_server_launch(
         lora_paths: &fallback_lora_paths,
         lora_scales: &planned_loras,
         lora_init_without_apply: cfg.lora_init_without_apply,
-        embeddings: cfg.embeddings
-            || std::env::var("ARGUS_VOC_DIR")
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false),
-        pooling: (cfg.embeddings
-            || std::env::var("ARGUS_VOC_DIR")
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false))
-        .then_some(if cfg.pooling.trim().is_empty() {
+        embeddings: enable_embeddings,
+        pooling: enable_embeddings.then_some(if cfg.pooling.trim().is_empty() {
             "last"
         } else {
             cfg.pooling.as_str()
@@ -725,6 +729,26 @@ pub fn plan_llama_server_launch(
         env.insert("ARGUS_DYNAMIC_RAM".into(), "1".into());
         if let Some(ram_res) = cfg.ram_reserve {
             env.insert("ARGUS_RAM_RESERVE_MIB".into(), ram_res.to_string());
+        }
+        if let Some(ref vd) = cfg.voc_dir {
+            if !vd.trim().is_empty() {
+                env.insert("ARGUS_VOC_DIR".into(), vd.trim().to_string());
+            }
+        }
+        if cfg.cuda_graph_ext {
+            env.insert("ARGUS_CUDA_GRAPH_EXT".into(), "1".into());
+        }
+        if cfg.decode_profile > 0 {
+            env.insert(
+                "ARGUS_DECODE_PROFILE".into(),
+                cfg.decode_profile.to_string(),
+            );
+        }
+        if let Some(ut) = cfg.p3_unrepack_threads {
+            env.insert("ARGUS_P3_UNREPACK_THREADS".into(), ut.to_string());
+        }
+        if cfg.ubatch_size.is_some() {
+            env.insert("ARGUS_FORCE_UBATCH".into(), "1".into());
         }
     }
 

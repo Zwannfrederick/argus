@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use argus_core::gguf::inspect_gguf_layout;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -98,7 +97,7 @@ async fn apply_argus_extensions_and_isolation(
                 {
                     if let Ok(pv) = pr.json::<Value>().await {
                         if let Some(mp) = pv.get("model_path").and_then(|v| v.as_str()) {
-                            if let Ok(l) = inspect_gguf_layout(Path::new(mp), false) {
+                            if let Some(l) = state.cached_gguf_layout(Path::new(mp)).await {
                                 if l.block_count > 0 {
                                     n_layers = l.block_count;
                                 }

@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use argus_core::gguf::inspect_gguf_layout;
 use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -16,7 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::api::{enrich_loras, AppState};
+use crate::api::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct ChatReq {
@@ -91,61 +90,59 @@ pub(crate) async fn resolve_lora_isolation(
 
     if per_req_lora.is_some() {
         active_label = "custom".into();
-    } else if let Ok(lr) = state
-        .client
-        .get(format!("{}/lora-adapters", state.upstream_base))
-        .timeout(Duration::from_millis(1500))
-        .send()
-        .await
-    {
-        if lr.status().is_success() {
-            if let Ok(lv) = lr.json::<Value>().await {
-                let loaded = enrich_loras(&lv);
-                if let Some(lid) = lora_id {
-                    if lid < 0 {
-                        per_req_lora = Some(
-                            loaded
-                                .iter()
-                                .filter_map(|a| {
-                                    let id = a.get("id")?.as_i64()?;
-                                    Some(json!({"id": id, "scale": 0.0}))
-                                })
-                                .collect(),
-                        );
-                        active_label = "Base".into();
-                    } else {
-                        per_req_lora = Some(
-                            loaded
-                                .iter()
-                                .filter_map(|a| {
-                                    let id = a.get("id")?.as_i64()?;
-                                    Some(json!({"id": id, "scale": if id == lid { 1.0 } else { 0.0 }}))
-                                })
-                                .collect(),
-                        );
-                        active_label = loaded
+    } else {
+        let model_sig = state
+            .config
+            .read()
+            .await
+            .llama_server_model
+            .clone()
+            .unwrap_or_default();
+        if let Some(loaded) = state.cached_loras(&model_sig).await {
+            if let Some(lid) = lora_id {
+                if lid < 0 {
+                    per_req_lora = Some(
+                        loaded
                             .iter()
-                            .find(|a| a.get("id").and_then(|v| v.as_i64()) == Some(lid))
-                            .and_then(|a| a.get("name").and_then(|v| v.as_str()))
-                            .map(ToOwned::to_owned)
-                            .unwrap_or_else(|| format!("lora-{lid}"));
-                    }
-                } else if !loaded.is_empty() {
-                    let active_names: Vec<String> = loaded
+                            .filter_map(|a| {
+                                let id = a.get("id")?.as_i64()?;
+                                Some(json!({"id": id, "scale": 0.0}))
+                            })
+                            .collect(),
+                    );
+                    active_label = "Base".into();
+                } else {
+                    per_req_lora = Some(
+                        loaded
+                            .iter()
+                            .filter_map(|a| {
+                                let id = a.get("id")?.as_i64()?;
+                                Some(json!({"id": id, "scale": if id == lid { 1.0 } else { 0.0 }}))
+                            })
+                            .collect(),
+                    );
+                    active_label = loaded
                         .iter()
-                        .filter(|a| a.get("scale").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0)
-                        .filter_map(|a| {
-                            a.get("name")
-                                .and_then(|v| v.as_str())
-                                .map(ToOwned::to_owned)
-                        })
-                        .collect();
-                    active_label = if active_names.is_empty() {
-                        "Base".into()
-                    } else {
-                        active_names.join("+")
-                    };
+                        .find(|a| a.get("id").and_then(|v| v.as_i64()) == Some(lid))
+                        .and_then(|a| a.get("name").and_then(|v| v.as_str()))
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| format!("lora-{lid}"));
                 }
+            } else if !loaded.is_empty() {
+                let active_names: Vec<String> = loaded
+                    .iter()
+                    .filter(|a| a.get("scale").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0)
+                    .filter_map(|a| {
+                        a.get("name")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .collect();
+                active_label = if active_names.is_empty() {
+                    "Base".into()
+                } else {
+                    active_names.join("+")
+                };
             }
         }
     }
@@ -291,7 +288,7 @@ async fn run_chat_stream(
             {
                 if let Ok(pv) = pr.json::<Value>().await {
                     if let Some(mp) = pv.get("model_path").and_then(|v| v.as_str()) {
-                        if let Ok(l) = inspect_gguf_layout(Path::new(mp), false) {
+                        if let Some(l) = state.cached_gguf_layout(Path::new(mp)).await {
                             if l.block_count > 0 {
                                 n_layers = l.block_count;
                             }

@@ -18,6 +18,7 @@ pub const LLAMA_KV_CACHE_TYPES: &[&str] = &[
 ];
 
 pub const VRAM_PROFILES: &[&str] = &["balanced", "decode", "prefill", "coexist"];
+pub const DYNAMIC_K_POLICIES: &[&str] = &["auto", "fast", "balanced", "deep", "hourglass"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -128,9 +129,15 @@ pub struct ArgusConfig {
     pub threads: Option<usize>,
     pub threads_batch: Option<usize>,
     pub batch_size: Option<u32>,
+    pub ubatch_size: Option<u32>,
     pub cache_ram: Option<i64>,
     pub mmproj: Option<String>,
     pub no_mmproj_offload: AutoOrBool,
+    pub voc_dir: Option<String>,
+    pub cuda_graph_ext: bool,
+    pub decode_profile: u8,
+    pub p3_unrepack_threads: Option<u32>,
+    pub dynamic_k_policy: Option<String>,
     pub lora_paths: Option<Vec<String>>,
     pub lora_scales: Option<Vec<LoraScaleEntry>>,
     pub lora_dirs: Option<Vec<String>>,
@@ -189,9 +196,15 @@ impl Default for ArgusConfig {
             threads: None,
             threads_batch: None,
             batch_size: None,
+            ubatch_size: None,
             cache_ram: None,
             mmproj: None,
             no_mmproj_offload: AutoOrBool::Text("auto".into()),
+            voc_dir: None,
+            cuda_graph_ext: false,
+            decode_profile: 0,
+            p3_unrepack_threads: None,
+            dynamic_k_policy: None,
             lora_paths: None,
             lora_scales: None,
             lora_dirs: None,
@@ -385,7 +398,123 @@ impl ArgusConfig {
                 ));
             }
         }
+        if let Some(ub) = self.ubatch_size {
+            if !(32..=4096).contains(&ub) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "ubatch_size must be in 32..=4096; got {ub}"
+                )));
+            }
+        }
+        if let Some(ref vd) = self.voc_dir {
+            validate_safe_path_str(vd, "voc_dir", false)?;
+        }
+        if self.decode_profile > 2 {
+            return Err(ArgusError::InvalidConfig(format!(
+                "decode_profile must be 0, 1, or 2; got {}",
+                self.decode_profile
+            )));
+        }
+        if let Some(ut) = self.p3_unrepack_threads {
+            if !(1..=64).contains(&ut) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "p3_unrepack_threads must be in 1..=64; got {ut}"
+                )));
+            }
+        }
+        if let Some(ref dk) = self.dynamic_k_policy {
+            if !DYNAMIC_K_POLICIES.contains(&dk.as_str()) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "dynamic_k_policy must be one of {}; got {dk:?}",
+                    DYNAMIC_K_POLICIES.join(", ")
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// Apply environment overrides onto loaded config with strict validation.
+    /// Intended precedence: `CLI flag > Environment variable > config.json > Default`.
+    pub fn apply_env_overrides(&mut self) -> Result<()> {
+        self.apply_env_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn apply_env_lookup<F>(&mut self, get: F) -> Result<()>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let non_empty = |k: &str| {
+            get(k)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let parse_bool = |name: &str, raw: &str| -> Result<bool> {
+            match raw.to_ascii_lowercase().as_str() {
+                "1" | "true" | "on" => Ok(true),
+                "0" | "false" | "off" => Ok(false),
+                _ => Err(ArgusError::InvalidConfig(format!(
+                    "{name} must be 0/1/true/false/on/off; got {raw:?}"
+                ))),
+            }
+        };
+
+        if let Some(v) = non_empty("ARGUS_HOST") {
+            self.host = v;
+        }
+        if let Some(v) = non_empty("ARGUS_PORT") {
+            self.port = v
+                .parse::<u16>()
+                .map_err(|_| ArgusError::InvalidConfig(format!("invalid ARGUS_PORT: {v:?}")))?;
+        }
+        if let Some(v) = non_empty("ARGUS_BACKEND_PORT") {
+            self.llama_server_port = v.parse::<u16>().map_err(|_| {
+                ArgusError::InvalidConfig(format!("invalid ARGUS_BACKEND_PORT: {v:?}"))
+            })?;
+        }
+        if let Some(v) = non_empty("ARGUS_ALLOW_REMOTE") {
+            self.allow_remote = parse_bool("ARGUS_ALLOW_REMOTE", &v)?;
+        }
+        if let Some(v) = non_empty("ARGUS_API_TOKEN") {
+            self.api_token = Some(v);
+        }
+        if let Some(v) = non_empty("ARGUS_NUM_CTX") {
+            self.num_ctx = v
+                .parse::<u32>()
+                .map_err(|_| ArgusError::InvalidConfig(format!("invalid ARGUS_NUM_CTX: {v:?}")))?;
+        }
+        if let Some(v) = non_empty("ARGUS_KV_CACHE_TYPE") {
+            self.kv_cache_type = v;
+        }
+        if let Some(v) = non_empty("ARGUS_VRAM_PROFILE") {
+            self.vram_profile = v;
+        }
+        if let Some(v) = non_empty("ARGUS_UBATCH_SIZE") {
+            self.ubatch_size = Some(v.parse::<u32>().map_err(|_| {
+                ArgusError::InvalidConfig(format!("invalid ARGUS_UBATCH_SIZE: {v:?}"))
+            })?);
+        }
+        if let Some(v) = non_empty("ARGUS_VOC_DIR") {
+            self.voc_dir = Some(v);
+        }
+        if let Some(v) = non_empty("ARGUS_CUDA_GRAPH_EXT") {
+            self.cuda_graph_ext = parse_bool("ARGUS_CUDA_GRAPH_EXT", &v)?;
+        }
+        if let Some(v) = non_empty("ARGUS_DECODE_PROFILE") {
+            self.decode_profile = v.parse::<u8>().map_err(|_| {
+                ArgusError::InvalidConfig(format!("invalid ARGUS_DECODE_PROFILE: {v:?}"))
+            })?;
+        }
+        if let Some(v) = non_empty("ARGUS_P3_UNREPACK_THREADS") {
+            self.p3_unrepack_threads = Some(v.parse::<u32>().map_err(|_| {
+                ArgusError::InvalidConfig(format!("invalid ARGUS_P3_UNREPACK_THREADS: {v:?}"))
+            })?);
+        }
+        if let Some(v) = non_empty("ARGUS_P3_COALESCE") {
+            self.p3_coalesce = Some(parse_bool("ARGUS_P3_COALESCE", &v)?);
+        }
+        if let Some(v) = non_empty("ARGUS_DYNAMIC_K_POLICY") {
+            self.dynamic_k_policy = Some(v);
+        }
+        self.validate()
     }
 
     /// Persist config atomically using a PID-scoped temporary file + `sync_all()` + rename.
@@ -473,5 +602,56 @@ mod tests {
         assert!(validate_safe_path_str("-evil-flag", "model", true).is_err());
         assert!(validate_safe_path_str("/tmp/../etc/passwd", "model", true).is_err());
         assert!(validate_safe_path_str("/tmp/bad\0path", "model", true).is_err());
+    }
+
+    #[test]
+    fn env_overrides_precedence_and_validation() {
+        let mut cfg = ArgusConfig {
+            num_ctx: 16384,
+            kv_cache_type: "q8_0".into(),
+            ..Default::default()
+        };
+        assert!(!cfg.cuda_graph_ext);
+        assert_eq!(cfg.decode_profile, 0);
+
+        let env = std::collections::HashMap::from([
+            ("ARGUS_NUM_CTX", "32768"),
+            ("ARGUS_UBATCH_SIZE", "256"),
+            ("ARGUS_VOC_DIR", "/tmp/voc"),
+            ("ARGUS_CUDA_GRAPH_EXT", "off"),
+            ("ARGUS_DECODE_PROFILE", "2"),
+            ("ARGUS_P3_UNREPACK_THREADS", "4"),
+            ("ARGUS_P3_COALESCE", "false"),
+            ("ARGUS_DYNAMIC_K_POLICY", "balanced"),
+        ]);
+        cfg.apply_env_lookup(|k| env.get(k).map(|v| (*v).to_string()))
+            .unwrap();
+        assert_eq!(cfg.num_ctx, 32768);
+        assert_eq!(cfg.kv_cache_type, "q8_0"); // untouched config.json value survives
+        assert_eq!(cfg.ubatch_size, Some(256));
+        assert_eq!(cfg.voc_dir.as_deref(), Some("/tmp/voc"));
+        assert!(!cfg.cuda_graph_ext);
+        assert_eq!(cfg.decode_profile, 2);
+        assert_eq!(cfg.p3_unrepack_threads, Some(4));
+        assert_eq!(cfg.p3_coalesce, Some(false));
+        assert_eq!(cfg.dynamic_k_policy.as_deref(), Some("balanced"));
+
+        // Invalid values must fail explicitly instead of being silently ignored.
+        let mut bad = ArgusConfig::default();
+        assert!(bad
+            .apply_env_lookup(|k| (k == "ARGUS_DECODE_PROFILE").then(|| "9".into()))
+            .is_err());
+        let mut bad2 = ArgusConfig::default();
+        assert!(bad2
+            .apply_env_lookup(|k| (k == "ARGUS_DYNAMIC_K_POLICY").then(|| "turbo".into()))
+            .is_err());
+        let mut bad3 = ArgusConfig::default();
+        assert!(bad3
+            .apply_env_lookup(|k| (k == "ARGUS_UBATCH_SIZE").then(|| "8".into()))
+            .is_err());
+        let mut bad4 = ArgusConfig::default();
+        assert!(bad4
+            .apply_env_lookup(|k| (k == "ARGUS_CUDA_GRAPH_EXT").then(|| "maybe".into()))
+            .is_err());
     }
 }

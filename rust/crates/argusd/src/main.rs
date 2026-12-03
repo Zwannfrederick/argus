@@ -75,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&rt_dir)?;
 
     let mut cfg = ArgusConfig::load_or_default(&cfg_path)?;
+    cfg.apply_env_overrides()?;
     if let Some(h) = cli.host {
         cfg.host = h;
     }

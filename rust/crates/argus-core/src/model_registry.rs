@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::gguf::inspect_gguf_layout;
+use crate::gguf::{inspect_gguf_layout, GgufLayout};
 
 const EXCLUDED_PREFIXES: &[&str] = &["mmproj-", "mtp-", "dspark-", "dflash-"];
 const MIN_MODEL_BYTES: u64 = 100 * 1024 * 1024;
@@ -69,50 +69,48 @@ pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
         return None;
     }
 
-    let keys = [
-        "gemma-4-26b",
-        "gemma-4-e4b",
-        "inkling-2-mini",
-        "inkling2",
-        "qwen3.6",
-        "ui-mate-9b",
-    ];
-    let mut matched: Vec<PathBuf> = Vec::new();
-    for key in keys {
-        if low.contains(key) {
-            let tok = if key.contains("inkling") {
-                "inkling"
-            } else if key.contains("qwen3.6") {
-                "qwen36"
-            } else {
-                key
-            };
-            matched = candidates
-                .iter()
-                .filter(|p| {
-                    let n = p
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let pn = p
-                        .parent()
-                        .and_then(|d| d.file_name())
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    n.contains(tok) || pn.contains(tok)
-                })
-                .cloned()
-                .collect();
-            if !matched.is_empty() {
-                break;
-            }
-        }
-    }
-    if matched.is_empty() {
+    let model_tokens = extract_model_family_tokens(&low);
+    if model_tokens.is_empty() {
         return None;
     }
+
+    let scored: Vec<(usize, PathBuf)> = candidates
+        .into_iter()
+        .filter_map(|p| {
+            let n = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mut cand_tokens = extract_model_family_tokens(&n);
+            if p.parent() != Some(parent) {
+                if let Some(pn) = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .and_then(|s| s.to_str())
+                {
+                    cand_tokens.extend(extract_model_family_tokens(&pn.to_ascii_lowercase()));
+                }
+            }
+            if cand_tokens.is_empty() {
+                return None;
+            }
+            // Every family/size token in the candidate mmproj must appear in the target model
+            // so e.g. `gemma-4-12B` never false-matches `mmproj-gemma-4-26B`.
+            cand_tokens
+                .is_subset(&model_tokens)
+                .then_some((cand_tokens.len(), p))
+        })
+        .collect();
+    if scored.is_empty() {
+        return None;
+    }
+    let best_overlap = scored.iter().map(|(s, _)| *s).max().unwrap_or(0);
+    let mut matched: Vec<PathBuf> = scored
+        .into_iter()
+        .filter(|(s, _)| *s == best_overlap)
+        .map(|(_, p)| p)
+        .collect();
 
     matched.sort_by_key(|p| {
         let n = p
@@ -136,7 +134,84 @@ pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
     matched.first().map(|p| p.to_string_lossy().into_owned())
 }
 
+fn extract_model_family_tokens(raw: &str) -> BTreeSet<String> {
+    const STOP_TOKENS: &[&str] = &[
+        "mmproj",
+        "gguf",
+        "it",
+        "instruct",
+        "chat",
+        "base",
+        "uncensored",
+        "heretic",
+        "unbound",
+        "i1",
+        "f16",
+        "bf16",
+        "f32",
+        "q8",
+        "q6",
+        "q5",
+        "q4",
+        "q3",
+        "q2",
+        "0",
+        "k",
+        "s",
+        "m",
+        "l",
+        "xl",
+        "iq4",
+        "nl",
+        "xs",
+        "qat",
+        "model",
+        "models",
+        "scratch",
+    ];
+    // Collapse decimal version dots between digits (e.g. `3.6` -> `36`, `2.5` -> `25`)
+    // generically so dotted and undotted naming schemes match without hardcoding models.
+    let bytes = raw.as_bytes();
+    let mut normalized = String::with_capacity(raw.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'.'
+            && i > 0
+            && i + 1 < bytes.len()
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            continue;
+        }
+        normalized.push(b as char);
+    }
+    let mut out = BTreeSet::new();
+    for part in normalized.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if part.is_empty() || STOP_TOKENS.contains(&part) {
+            continue;
+        }
+        // Skip pure quantization suffixes like q4_k_m split pieces or single letters
+        if part.len() == 1 && !part.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        out.insert(part.to_string());
+    }
+    out
+}
+
 pub fn list_local_models(scan_dirs: &[PathBuf], active_model: Option<&str>) -> Vec<LocalModelInfo> {
+    list_local_models_with_inspector(scan_dirs, active_model, |p| {
+        inspect_gguf_layout(p, false).ok()
+    })
+}
+
+pub fn list_local_models_with_inspector<F>(
+    scan_dirs: &[PathBuf],
+    active_model: Option<&str>,
+    mut inspect: F,
+) -> Vec<LocalModelInfo>
+where
+    F: FnMut(&Path) -> Option<GgufLayout>,
+{
     let active_canon = active_model.and_then(|s| {
         if s.trim().is_empty() {
             None
@@ -181,7 +256,7 @@ pub fn list_local_models(scan_dirs: &[PathBuf], active_model: Option<&str>) -> V
             if sz < MIN_MODEL_BYTES || !seen.insert(rp.clone()) {
                 continue;
             }
-            let Ok(layout) = inspect_gguf_layout(&rp, false) else {
+            let Some(layout) = inspect(&rp) else {
                 continue;
             };
             if layout.is_lora {
@@ -237,4 +312,62 @@ pub fn default_model_scan_dirs(repo_root: Option<&Path>, extra: Option<&[String]
         }
     }
     dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn match_mmproj_handles_arbitrary_families_subdirs_and_rejects_wrong_sizes() {
+        let tmp = TempDir::new().unwrap();
+        let d = tmp.path();
+        fs::write(d.join("gemma-4-26B_q4_0-it.gguf"), b"x").unwrap();
+        fs::write(d.join("gemma-4-E4B-it-Q4_K_M.gguf"), b"x").unwrap();
+        fs::write(d.join("gemma-4-12B-it-Q4_K_M.gguf"), b"x").unwrap();
+        fs::write(d.join("Inkling-2-Mini-Unbound-v2-Q4_K_M.gguf"), b"x").unwrap();
+        fs::write(
+            d.join("Qwen3.6-35B-A3B-uncensored-heretic.i1-Q4_K_S.gguf"),
+            b"x",
+        )
+        .unwrap();
+        fs::write(d.join("qwen2.5-0.5b-instruct-q4_k_m.gguf"), b"x").unwrap();
+        fs::write(d.join("NovaVision-7B-Q4_K_M.gguf"), b"x").unwrap();
+
+        fs::write(d.join("mmproj-gemma-4-26B-BF16.gguf"), b"x").unwrap();
+        fs::write(d.join("mmproj-gemma-4-E4B-BF16.gguf"), b"x").unwrap();
+        fs::write(d.join("mmproj-Inkling-2-Mini-Q8_0.gguf"), b"x").unwrap();
+        fs::write(d.join("mmproj-NovaVision-7B-F16.gguf"), b"x").unwrap();
+        fs::write(d.join("mmproj-NovaVision-7B-Q8_0.gguf"), b"x").unwrap();
+        let qdir = d.join("mmproj-qwen36");
+        fs::create_dir_all(&qdir).unwrap();
+        fs::write(qdir.join("mmproj-Qwen3.6-35B-A3B-Q8_0.gguf"), b"x").unwrap();
+
+        assert!(match_mmproj_for_model(&d.join("gemma-4-26B_q4_0-it.gguf"))
+            .unwrap()
+            .ends_with("mmproj-gemma-4-26B-BF16.gguf"));
+        assert!(
+            match_mmproj_for_model(&d.join("gemma-4-E4B-it-Q4_K_M.gguf"))
+                .unwrap()
+                .ends_with("mmproj-gemma-4-E4B-BF16.gguf")
+        );
+        // Cross-size rejection: 12B must NOT match 26B or E4B mmproj.
+        assert!(match_mmproj_for_model(&d.join("gemma-4-12B-it-Q4_K_M.gguf")).is_none());
+        assert!(
+            match_mmproj_for_model(&d.join("Inkling-2-Mini-Unbound-v2-Q4_K_M.gguf"))
+                .unwrap()
+                .ends_with("mmproj-Inkling-2-Mini-Q8_0.gguf")
+        );
+        assert!(match_mmproj_for_model(
+            &d.join("Qwen3.6-35B-A3B-uncensored-heretic.i1-Q4_K_S.gguf")
+        )
+        .unwrap()
+        .ends_with("mmproj-Qwen3.6-35B-A3B-Q8_0.gguf"));
+        assert!(match_mmproj_for_model(&d.join("qwen2.5-0.5b-instruct-q4_k_m.gguf")).is_none());
+        // Brand-new model family not hardcoded anywhere, preferring Q8_0 over F16.
+        assert!(match_mmproj_for_model(&d.join("NovaVision-7B-Q4_K_M.gguf"))
+            .unwrap()
+            .ends_with("mmproj-NovaVision-7B-Q8_0.gguf"));
+    }
 }

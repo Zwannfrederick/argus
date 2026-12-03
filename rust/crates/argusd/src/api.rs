@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use argus_core::config::{ArgusConfig, LoraScaleEntry, VRAM_PROFILES};
-use argus_core::gguf::inspect_gguf_layout;
+use argus_core::gguf::GgufLayout;
 use argus_core::lora::{plan_multi_lora_scales, MultiLoraPlanRequest};
 use argus_core::model_registry::{
-    default_model_scan_dirs, list_local_models, match_mmproj_for_model,
+    default_model_scan_dirs, list_local_models_with_inspector, match_mmproj_for_model,
 };
 use argus_core::telemetry::{
     collect_host_telemetry, detect_cpu_features, GpuTelemetry, HostTelemetry,
@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 use tracing::{error, info, warn};
 
+use crate::cache::MetadataCache;
 use crate::chat_proxy::{api_chat, api_chat_stop};
 use crate::openai::{
     openai_error, v1_chat_completions, v1_completions, v1_embeddings, v1_model_by_id, v1_models,
@@ -63,6 +64,7 @@ pub struct AppState {
     pub switch_lock: Arc<Mutex<()>>,
     pub cancel_tx: Arc<watch::Sender<u64>>,
     pub last_lora_sig: Arc<Mutex<Option<String>>>,
+    pub cache: Arc<RwLock<MetadataCache>>,
     pub backend_healthy: Arc<AtomicBool>,
     pub switch_ready_timeout: Duration,
 }
@@ -110,9 +112,53 @@ impl AppState {
             switch_lock: Arc::new(Mutex::new(())),
             cancel_tx: Arc::new(cancel_tx),
             last_lora_sig: Arc::new(Mutex::new(None)),
+            cache: Arc::new(RwLock::new(MetadataCache::default())),
             backend_healthy: Arc::new(AtomicBool::new(false)),
             switch_ready_timeout: opts.switch_ready_timeout,
         }
+    }
+
+    pub async fn cached_gguf_layout(&self, path: &Path) -> Option<GgufLayout> {
+        let mut cache = self.cache.write().await;
+        cache.get_or_inspect_gguf(path)
+    }
+
+    pub async fn cached_loras(&self, model_sig: &str) -> Option<Vec<Value>> {
+        let trimmed = model_sig.trim();
+        let norm_sig = if trimmed.is_empty() {
+            String::new()
+        } else {
+            std::fs::canonicalize(trimmed)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| trimmed.to_string())
+        };
+        {
+            let mut cache = self.cache.write().await;
+            if let Some(hit) = cache.get_cached_loras(&norm_sig) {
+                return Some(hit);
+            }
+        }
+        let resp = self
+            .client
+            .get(format!("{}/lora-adapters", self.upstream_base))
+            .timeout(Duration::from_millis(1500))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let raw = resp.json::<Value>().await.ok()?;
+        let mut cache = self.cache.write().await;
+        Some(cache.put_loras(norm_sig, &raw))
+    }
+
+    pub async fn invalidate_lora_cache(&self) {
+        self.cache.write().await.invalidate_loras();
+    }
+
+    pub async fn invalidate_all_caches(&self) {
+        self.cache.write().await.invalidate_all();
     }
 
     pub fn trigger_cancel(&self) -> bool {
@@ -357,27 +403,14 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
                         argus_tel = Some(a.clone());
                     }
                     if !model_path.is_empty() && Path::new(&model_path).is_file() {
-                        if let Ok(layout) = inspect_gguf_layout(Path::new(&model_path), false) {
+                        if let Some(layout) = state.cached_gguf_layout(Path::new(&model_path)).await
+                        {
                             n_layers = layout.block_count;
                         }
                     }
-                    let has_loras = if let Ok(lr) = state
-                        .client
-                        .get(format!("{}/lora-adapters", state.upstream_base))
-                        .timeout(Duration::from_millis(1500))
-                        .send()
-                        .await
-                    {
-                        if lr.status().is_success() {
-                            if let Ok(lv) = lr.json::<Value>().await {
-                                loras = enrich_loras(&lv);
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
+                    let has_loras = if let Some(cached) = state.cached_loras(&model_path).await {
+                        loras = cached;
+                        true
                     } else {
                         false
                     };
@@ -444,9 +477,13 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
 async fn api_models(State(state): State<AppState>) -> Json<Value> {
     let cfg = state.config.read().await.clone();
     let repo_root = state.repo_root.clone();
+    let cache = state.cache.clone();
     let models = tokio::task::spawn_blocking(move || {
         let dirs = default_model_scan_dirs(repo_root.as_deref(), cfg.model_dirs.as_deref());
-        list_local_models(&dirs, cfg.llama_server_model.as_deref())
+        let mut guard = cache.blocking_write();
+        list_local_models_with_inspector(&dirs, cfg.llama_server_model.as_deref(), |p| {
+            guard.get_or_inspect_gguf(p)
+        })
     })
     .await
     .unwrap_or_default();
@@ -562,6 +599,7 @@ async fn api_switch_model(
     }
     *state.config.write().await = next_cfg.clone();
     *state.last_lora_sig.lock().await = None;
+    state.invalidate_all_caches().await;
 
     if state.supervisor.is_managed() {
         let launch_res = state
@@ -630,18 +668,15 @@ async fn api_switch_model(
 }
 
 async fn api_get_loras(State(state): State<AppState>) -> Json<Value> {
-    if let Ok(r) = state
-        .client
-        .get(format!("{}/lora-adapters", state.upstream_base))
-        .timeout(Duration::from_secs(2))
-        .send()
+    let model_sig = state
+        .config
+        .read()
         .await
-    {
-        if r.status().is_success() {
-            if let Ok(v) = r.json::<Value>().await {
-                return Json(json!({ "adapters": enrich_loras(&v) }));
-            }
-        }
+        .llama_server_model
+        .clone()
+        .unwrap_or_default();
+    if let Some(adapters) = state.cached_loras(&model_sig).await {
+        return Json(json!({ "adapters": adapters }));
     }
     Json(json!({ "adapters": [] }))
 }
@@ -664,22 +699,17 @@ async fn api_set_loras(State(state): State<AppState>, Json(req): Json<LoraScaleR
 
     match res {
         Ok(r) if r.status().is_success() => {
-            // Invalidate slot KV signature so the next completion forces clean KV recompute.
+            // Invalidate slot KV signature and LoRA registry cache on adapter mutation.
             *state.last_lora_sig.lock().await = None;
-            let adapters = match state
-                .client
-                .get(format!("{}/lora-adapters", state.upstream_base))
-                .timeout(Duration::from_secs(2))
-                .send()
+            state.invalidate_lora_cache().await;
+            let model_sig = state
+                .config
+                .read()
                 .await
-            {
-                Ok(lr) if lr.status().is_success() => lr
-                    .json::<Value>()
-                    .await
-                    .map(|v| enrich_loras(&v))
-                    .unwrap_or(req.adapters),
-                _ => req.adapters,
-            };
+                .llama_server_model
+                .clone()
+                .unwrap_or_default();
+            let adapters = state.cached_loras(&model_sig).await.unwrap_or(req.adapters);
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "adapters": adapters })),

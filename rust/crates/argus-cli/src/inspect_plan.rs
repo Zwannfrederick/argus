@@ -98,7 +98,12 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
             return 1;
         }
     };
+    if let Err(e) = cfg.apply_env_overrides() {
+        eprintln!("Env config hatası: {e}");
+        return 1;
+    }
     if let Some(m) = args.model {
+        cfg.mmproj = argus_core::model_registry::match_mmproj_for_model(&m);
         cfg.llama_server_model = Some(m.to_string_lossy().into_owned());
     }
     if let Some(p) = args.vram_profile {
