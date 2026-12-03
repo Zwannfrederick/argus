@@ -38,6 +38,7 @@ ARGUS never silently ignores unknown or unsupported OpenAI fields. Requests cont
 | `audio`, `modalities` (audio output) | Rejected (`400`) | Text/vision input only; audio output generation is unsupported. |
 | `store`, `service_tier`, `prediction`, `web_search_options` | Rejected (`400`) | Cloud-only OpenAI API features. |
 | Unknown top-level fields or unknown `stream_options` keys | Rejected (`400`) | Strict schema allowlist prevents silent misconfiguration. |
+| `moe_top_k > 0`, `moe_top_k_layers`, or MoE-only `argus_routing` (`fast`/`balanced`/`deep`/`hourglass`) on non-MoE models | Rejected (`400`) | `code: "unsupported_for_model_architecture"` — MoE expert routing parameters are rejected on Dense, Hybrid-Dense, Pure-SSM, and Embedding models rather than silently dropped. |
 | `/v1/audio/*`, `/v1/images/*`, `/v1/files`, `/v1/batches`, `/v1/assistants`, `/v1/responses` | Not exposed (`404`) | Outside local inference gateway scope. |
 
 ## 4. Security, Admission Control & Usage Accounting

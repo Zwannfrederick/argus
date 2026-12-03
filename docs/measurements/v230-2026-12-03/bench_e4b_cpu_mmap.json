@@ -1,0 +1,155 @@
+{
+  "config": {
+    "cache_prompt": false,
+    "gen_tokens": 48,
+    "ks": [],
+    "mode": "chat",
+    "model_path": "scratch/models/gemma-4-E4B-it-Q4_K_M.gguf",
+    "p3_sweep": [],
+    "prompt_tokens": 128,
+    "repeats": 3,
+    "thinking": false,
+    "url": "http://127.0.0.1:18088",
+    "warmups": 1
+  },
+  "effective_mode": "chat",
+  "greedy_parity": null,
+  "hardware": {
+    "cpu": {
+      "avx2": true,
+      "avx512f": true,
+      "avx512vnni": true,
+      "logical_cores": 8,
+      "model_name": "11th Gen Intel(R) Core(TM) i5-11300H @ 3.10GHz",
+      "neon": false,
+      "physical_cores_est": 4,
+      "supports_repack_q4_0": true
+    },
+    "gpu_name": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "gpu_total_mib": 4096.0,
+    "gpu_vram_end_mib": 990.4,
+    "gpu_vram_peak_mib": 990.4,
+    "gpu_vram_start_mib": 908.4,
+    "ram_min_available_mib": 24938.4,
+    "ram_total_mib": 31868.8,
+    "swap_delta_mib": 0.0,
+    "thermal": {
+      "temp_end_c": 62,
+      "temp_peak_c": 63,
+      "temp_start_c": 63,
+      "thermal_drift": false
+    }
+  },
+  "has_routed_moe": false,
+  "is_embedding_only": false,
+  "model_architecture_class": "Attn+SWA-Dense",
+  "p3_sweep": [],
+  "results": {
+    "native": {
+      "argus_profile": {
+        "auto": false,
+        "dynamic_ram": true,
+        "enabled": true,
+        "expert_stats_enabled": false,
+        "hetero_overlap": false,
+        "k1": false,
+        "k1_cpu_calls": 0,
+        "kv_budget_mib": 0.0,
+        "kv_mirror_cells": 0,
+        "kv_mirror_mib": 0.0,
+        "kv_total_cells": 0,
+        "moe_top_k": 0,
+        "moe_top_k_per_layer": false,
+        "native_voc": false,
+        "p3_arena_mib": 0.0,
+        "p3_buffers_active": 0,
+        "p3_calls": 0,
+        "p3_coalesce": false,
+        "p3_dma_overlapped_layers": 0,
+        "p3_ready": false,
+        "p3_tokens": 0,
+        "ram_loop_prioritized": false,
+        "ram_pinned_layers": 42,
+        "ram_pinned_mib": 2471.0,
+        "ram_reclaimed_mib": 0.0,
+        "ram_total_layers": 42,
+        "ram_total_mib": 2471.0,
+        "s1_gpu_calls": 0,
+        "s1_split_calls": 0
+      },
+      "cache_n_last": 0,
+      "decode_tok_s": {
+        "iqr": 0.0519,
+        "iqr_pct": 0.638,
+        "max": 8.179,
+        "mean": 8.1344,
+        "median": 8.138,
+        "min": 8.0861,
+        "n": 3,
+        "p95": 8.179,
+        "samples": [
+          8.138,
+          8.179,
+          8.0861
+        ],
+        "stddev": 0.0465
+      },
+      "moe_top_k": null,
+      "pcie_kib_per_tok": null,
+      "predicted_n_last": 39,
+      "prompt_n_last": 178,
+      "prompt_tok_s": {
+        "iqr": 30.1338,
+        "iqr_pct": 17.573,
+        "max": 176.4844,
+        "mean": 163.0993,
+        "median": 171.4737,
+        "min": 141.34,
+        "n": 3,
+        "p95": 176.4844,
+        "samples": [
+          141.34,
+          171.4737,
+          176.4844
+        ],
+        "stddev": 19.01
+      },
+      "ttft_ms": {
+        "iqr": 29.0009,
+        "iqr_pct": 2.781,
+        "max": 1265.1821,
+        "mean": 1107.1564,
+        "median": 1042.644,
+        "min": 1013.6431,
+        "n": 3,
+        "p95": 1265.1821,
+        "samples": [
+          1265.1821,
+          1042.644,
+          1013.6431
+        ],
+        "stddev": 137.6203
+      },
+      "wall_ms": {
+        "iqr": 24.4054,
+        "iqr_pct": 0.427,
+        "max": 5932.735,
+        "mean": 5777.562,
+        "median": 5712.1782,
+        "min": 5687.7728,
+        "n": 3,
+        "p95": 5932.735,
+        "samples": [
+          5687.7728,
+          5932.735,
+          5712.1782
+        ],
+        "stddev": 134.9367
+      }
+    }
+  },
+  "saved_p3_profile": null,
+  "timestamp_unix_s": 1796320519,
+  "tool": "argus-bench",
+  "version": "2.2.1"
+}

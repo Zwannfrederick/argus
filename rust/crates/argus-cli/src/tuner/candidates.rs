@@ -317,10 +317,21 @@ pub fn select_winner_with_gates(evals: &[CandidateEval]) -> (usize, bool, bool, 
         }
     };
 
+    let baseline_prefill = baseline
+        .prompt_tok_s
+        .as_ref()
+        .map(|s| s.median)
+        .unwrap_or(0.0);
     let mut best_idx = 0usize;
     let mut best_score = baseline.score_primary;
     for (i, ev) in evals.iter().enumerate().skip(1) {
-        if ev.accepted && ev.score_primary > best_score {
+        let prefill_ok = baseline_prefill <= 0.0
+            || ev
+                .prompt_tok_s
+                .as_ref()
+                .map(|s| s.median >= baseline_prefill * 0.85)
+                .unwrap_or(true);
+        if ev.accepted && prefill_ok && ev.score_primary > best_score {
             best_score = ev.score_primary;
             best_idx = i;
         }

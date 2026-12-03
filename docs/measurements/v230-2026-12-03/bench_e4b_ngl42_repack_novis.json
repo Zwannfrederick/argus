@@ -1,0 +1,167 @@
+{
+  "config": {
+    "cache_prompt": false,
+    "gen_tokens": 64,
+    "ks": [],
+    "mode": "chat",
+    "model_path": "scratch/models/gemma-4-E4B-it-Q4_K_M.gguf",
+    "p3_sweep": [],
+    "prompt_tokens": 128,
+    "repeats": 5,
+    "thinking": false,
+    "url": "http://127.0.0.1:18088",
+    "warmups": 1
+  },
+  "effective_mode": "chat",
+  "greedy_parity": {
+    "hash_run1": "cafb3ca771caa766",
+    "hash_run2": "cafb3ca771caa766",
+    "parity_ok": true
+  },
+  "hardware": {
+    "cpu": {
+      "avx2": true,
+      "avx512f": true,
+      "avx512vnni": true,
+      "logical_cores": 8,
+      "model_name": "11th Gen Intel(R) Core(TM) i5-11300H @ 3.10GHz",
+      "neon": false,
+      "physical_cores_est": 4,
+      "supports_repack_q4_0": true
+    },
+    "gpu_name": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "gpu_total_mib": 4096.0,
+    "gpu_vram_end_mib": 3502.4,
+    "gpu_vram_peak_mib": 3502.4,
+    "gpu_vram_start_mib": 3458.4,
+    "ram_min_available_mib": 22995.1,
+    "ram_total_mib": 31868.8,
+    "swap_delta_mib": 0.0,
+    "thermal": {
+      "temp_end_c": 70,
+      "temp_peak_c": 70,
+      "temp_start_c": 61,
+      "thermal_drift": false
+    }
+  },
+  "has_routed_moe": false,
+  "is_embedding_only": false,
+  "model_architecture_class": "Attn+SWA-Dense",
+  "p3_sweep": [],
+  "results": {
+    "native": {
+      "argus_profile": {
+        "auto": false,
+        "dynamic_ram": true,
+        "enabled": true,
+        "expert_stats_enabled": false,
+        "hetero_overlap": false,
+        "k1": false,
+        "k1_cpu_calls": 0,
+        "kv_budget_mib": 0.0,
+        "kv_mirror_cells": 0,
+        "kv_mirror_mib": 0.0,
+        "kv_total_cells": 0,
+        "moe_top_k": 0,
+        "moe_top_k_per_layer": false,
+        "native_voc": false,
+        "p3_arena_mib": 0.0,
+        "p3_buffers_active": 0,
+        "p3_calls": 0,
+        "p3_coalesce": false,
+        "p3_dma_overlapped_layers": 0,
+        "p3_ready": false,
+        "p3_tokens": 0,
+        "ram_loop_prioritized": false,
+        "ram_pinned_layers": 1,
+        "ram_pinned_mib": 61.0,
+        "ram_reclaimed_mib": 0.0,
+        "ram_total_layers": 1,
+        "ram_total_mib": 61.0,
+        "s1_gpu_calls": 0,
+        "s1_split_calls": 0
+      },
+      "cache_n_last": 0,
+      "decode_tok_s": {
+        "iqr": 0.0929,
+        "iqr_pct": 0.233,
+        "max": 40.0009,
+        "mean": 39.9045,
+        "median": 39.8614,
+        "min": 39.8448,
+        "n": 5,
+        "p95": 40.0009,
+        "samples": [
+          39.8448,
+          40.0009,
+          39.8614,
+          39.8612,
+          39.9541
+        ],
+        "stddev": 0.069
+      },
+      "moe_top_k": null,
+      "pcie_kib_per_tok": null,
+      "predicted_n_last": 38,
+      "prompt_n_last": 178,
+      "prompt_tok_s": {
+        "iqr": 42.9956,
+        "iqr_pct": 5.098,
+        "max": 868.3054,
+        "mean": 839.5131,
+        "median": 843.43,
+        "min": 803.5428,
+        "n": 5,
+        "p95": 868.3054,
+        "samples": [
+          862.6413,
+          803.5428,
+          868.3054,
+          819.6457,
+          843.43
+        ],
+        "stddev": 27.694
+      },
+      "ttft_ms": {
+        "iqr": 9.4788,
+        "iqr_pct": 4.399,
+        "max": 227.7096,
+        "mean": 217.4868,
+        "median": 215.4957,
+        "min": 210.2583,
+        "n": 5,
+        "p95": 227.7096,
+        "samples": [
+          210.2583,
+          227.7096,
+          212.2459,
+          221.7247,
+          215.4957
+        ],
+        "stddev": 7.1789
+      },
+      "wall_ms": {
+        "iqr": 66.6782,
+        "iqr_pct": 6.187,
+        "max": 1190.6196,
+        "mean": 1109.6943,
+        "median": 1077.6998,
+        "min": 1063.6828,
+        "n": 5,
+        "p95": 1190.6196,
+        "samples": [
+          1063.6828,
+          1077.6998,
+          1190.6196,
+          1074.8954,
+          1141.5737
+        ],
+        "stddev": 54.5822
+      }
+    }
+  },
+  "saved_p3_profile": null,
+  "timestamp_unix_s": 1796320477,
+  "tool": "argus-bench",
+  "version": "2.2.1"
+}

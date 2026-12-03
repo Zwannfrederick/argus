@@ -453,7 +453,10 @@ fn gpu_temp_now() -> Option<u32> {
 }
 
 fn extract_pcie_kib_per_tok(argus_val: &Value) -> Option<f64> {
-    let dp = argus_val.get("decode_profile")?.as_object()?;
+    let dp = argus_val
+        .get("profile")
+        .or_else(|| argus_val.get("decode_profile"))?
+        .as_object()?;
     let h2d = dp.get("h2d_kib_per_tok").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let d2h = dp.get("d2h_kib_per_tok").and_then(|v| v.as_f64()).unwrap_or(0.0);
     Some(((h2d + d2h) * 100.0).round() / 100.0)

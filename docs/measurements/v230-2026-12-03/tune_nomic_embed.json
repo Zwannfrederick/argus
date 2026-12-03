@@ -1,0 +1,131 @@
+{
+  "architecture_class": "Embedding",
+  "candidates": [
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "safe_baseline",
+        "label": "Safe (FullGpu, load=Some(\"mmap\"))",
+        "load_mode": "mmap",
+        "n_gpu_layers": 13,
+        "no_host": false,
+        "no_mmproj_offload": false,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": null,
+      "embed_req_s": {
+        "iqr": 108.1611,
+        "iqr_pct": 81.359,
+        "max": 223.3443,
+        "mean": 127.0236,
+        "median": 132.9437,
+        "min": 24.7826,
+        "n": 3,
+        "p95": 223.3443,
+        "samples": [
+          24.7826,
+          132.9437,
+          223.3443
+        ],
+        "stddev": 99.4131
+      },
+      "launch_ms": 1258,
+      "prompt_tok_s": null,
+      "rejected_reason": null,
+      "score_primary": 132.9437,
+      "score_unit": "req/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 42,
+      "temp_start_c": 41,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": null,
+        "id": "embed_cpu",
+        "label": "CPU-only (ngl=0)",
+        "load_mode": "mmap",
+        "n_gpu_layers": 0,
+        "no_host": false,
+        "no_mmproj_offload": false,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": null,
+      "embed_req_s": {
+        "iqr": 0.8282,
+        "iqr_pct": 2.014,
+        "max": 42.7062,
+        "mean": 41.37,
+        "median": 41.116,
+        "min": 40.2879,
+        "n": 3,
+        "p95": 42.7062,
+        "samples": [
+          41.116,
+          42.7062,
+          40.2879
+        ],
+        "stddev": 1.229
+      },
+      "launch_ms": 253,
+      "prompt_tok_s": null,
+      "rejected_reason": null,
+      "score_primary": 41.116,
+      "score_unit": "req/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 42,
+      "temp_start_c": 42,
+      "thermal_drift": false
+    }
+  ],
+  "measured_ddr_bw_gbs": 20.7,
+  "mode": "fast",
+  "model": "scratch/models/nomic-embed-text-v1.5.Q8_0.gguf",
+  "noise_limited": false,
+  "notes": "Safe baseline achieved best measured throughput",
+  "pcie_max_bw_gbs": 3.2,
+  "quality_mode": "exact",
+  "saved_entry": {
+    "cuda_graph_disable": false,
+    "key": {
+      "backend_and_runtime_version": "argus-2.2.1-cuda-16640-1796316311",
+      "batch_ubatch_policy": "auto",
+      "context_config": "ctx=2048:seq=1:kv=q4_0:fa=on",
+      "driver_version": "620.73.04",
+      "hardware_fingerprint": "hw-a8da4ec363bf7638",
+      "lora_and_exec_policy": "prof=balanced:dev=auto:q=exact:vis=0:lora=0",
+      "model_capabilities_sig": "2b3374ba3e051a4b",
+      "model_fingerprint": "mdl-595b137901c6965d-146146432",
+      "quant_signature": "attn=Q8_0+F32|ffn=Q8_0|moe=none|ssm=none|lm=none",
+      "thread_policy_tag": "t=Some(4):tb=Some(8):m=None"
+    },
+    "load_mode": "mmap",
+    "measured_ddr_bw_gbs": 20.7,
+    "measured_pcie_bw_gbs": 3.2,
+    "min_tokens_by_k": {},
+    "n_gpu_layers": 13,
+    "no_host": false,
+    "no_mmproj_offload": false,
+    "noise_limited": false,
+    "notes": "Safe baseline achieved best measured throughput",
+    "quality_mode": "exact",
+    "thermal_drift": false,
+    "threads": 4,
+    "threads_batch": 8,
+    "tuning_mode": "fast",
+    "updated_at_epoch_s": 1796319745
+  },
+  "store_path": "docs/measurements/v230-2026-12-03/cal_store.json",
+  "thermal_drift": false,
+  "winner_id": "safe_baseline"
+}

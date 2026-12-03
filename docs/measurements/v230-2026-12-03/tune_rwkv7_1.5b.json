@@ -1,0 +1,164 @@
+{
+  "architecture_class": "Pure-Recurrent-Dense",
+  "candidates": [
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "safe_baseline",
+        "label": "Safe (FullGpu, load=Some(\"mmap\"))",
+        "load_mode": "mmap",
+        "n_gpu_layers": 25,
+        "no_host": false,
+        "no_mmproj_offload": false,
+        "p3_buffers": null,
+        "rs_gpu_opt": true,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 0.1522,
+        "iqr_pct": 0.147,
+        "max": 103.3836,
+        "mean": 103.2658,
+        "median": 103.2829,
+        "min": 103.1308,
+        "n": 3,
+        "p95": 103.3836,
+        "samples": [
+          103.3836,
+          103.1308,
+          103.2829
+        ],
+        "stddev": 0.1273
+      },
+      "embed_req_s": null,
+      "launch_ms": 1007,
+      "prompt_tok_s": {
+        "iqr": 2.4262,
+        "iqr_pct": 0.81,
+        "max": 306.3725,
+        "mean": 301.0508,
+        "median": 299.603,
+        "min": 297.1768,
+        "n": 3,
+        "p95": 306.3725,
+        "samples": [
+          297.1768,
+          306.3725,
+          299.603
+        ],
+        "stddev": 4.7658
+      },
+      "rejected_reason": null,
+      "score_primary": 103.2829,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 48,
+      "temp_start_c": 41,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "fullgpu_ub512",
+        "label": "Full-GPU ubatch=512",
+        "load_mode": "mmap",
+        "n_gpu_layers": 25,
+        "no_host": false,
+        "no_mmproj_offload": false,
+        "p3_buffers": null,
+        "rs_gpu_opt": true,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": 512
+      },
+      "decode_tok_s": {
+        "iqr": 0.5895,
+        "iqr_pct": 0.57,
+        "max": 103.8822,
+        "mean": 103.3808,
+        "median": 103.4248,
+        "min": 102.8353,
+        "n": 3,
+        "p95": 103.8822,
+        "samples": [
+          102.8353,
+          103.4248,
+          103.8822
+        ],
+        "stddev": 0.5248
+      },
+      "embed_req_s": null,
+      "launch_ms": 1005,
+      "prompt_tok_s": {
+        "iqr": 4.8783,
+        "iqr_pct": 1.614,
+        "max": 302.6405,
+        "mean": 300.8009,
+        "median": 302.3203,
+        "min": 297.442,
+        "n": 3,
+        "p95": 302.6405,
+        "samples": [
+          297.442,
+          302.6405,
+          302.3203
+        ],
+        "stddev": 2.9133
+      },
+      "rejected_reason": null,
+      "score_primary": 103.4248,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 50,
+      "temp_start_c": 50,
+      "thermal_drift": false
+    }
+  ],
+  "measured_ddr_bw_gbs": 20.6,
+  "mode": "fast",
+  "model": "scratch/models/rwkv7-1.5B-world-f16-q4_k.gguf",
+  "noise_limited": true,
+  "notes": "candidate 'fullgpu_ub512' gain (+0.14%) is noise-limited (IQR=0.57%); retaining Safe fallback",
+  "pcie_max_bw_gbs": 3.2,
+  "quality_mode": "exact",
+  "saved_entry": {
+    "cuda_graph_disable": false,
+    "key": {
+      "backend_and_runtime_version": "argus-2.2.1-cuda-16640-1796316311",
+      "batch_ubatch_policy": "auto",
+      "context_config": "ctx=16384:seq=1:kv=q4_0:fa=on",
+      "driver_version": "620.73.04",
+      "hardware_fingerprint": "hw-a8da4ec363bf7638",
+      "lora_and_exec_policy": "prof=balanced:dev=auto:q=exact:vis=0:lora=0",
+      "model_capabilities_sig": "dc8078267448b6fd",
+      "model_fingerprint": "mdl-c716207cfa5794f0-1341324960",
+      "quant_signature": "attn=F32|ffn=none|moe=none|ssm=Q4_K+BF16+F32|lm=F16",
+      "thread_policy_tag": "t=Some(4):tb=Some(8):m=None"
+    },
+    "load_mode": "mmap",
+    "measured_ddr_bw_gbs": 20.6,
+    "measured_decode_tok_s": 103.2829,
+    "measured_pcie_bw_gbs": 3.2,
+    "measured_prefill_tok_s": 299.603,
+    "min_tokens_by_k": {},
+    "n_gpu_layers": 25,
+    "no_host": false,
+    "no_mmproj_offload": false,
+    "noise_limited": true,
+    "notes": "candidate 'fullgpu_ub512' gain (+0.14%) is noise-limited (IQR=0.57%); retaining Safe fallback",
+    "quality_mode": "exact",
+    "rs_gpu_opt": true,
+    "thermal_drift": false,
+    "threads": 4,
+    "threads_batch": 8,
+    "tuning_mode": "fast",
+    "updated_at_epoch_s": 1796319769
+  },
+  "store_path": "docs/measurements/v230-2026-12-03/cal_store.json",
+  "thermal_drift": false,
+  "winner_id": "safe_baseline"
+}

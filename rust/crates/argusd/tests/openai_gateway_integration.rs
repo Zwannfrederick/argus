@@ -569,6 +569,8 @@ fn write_synthetic_dense_gguf(path: &std::path::Path) {
     buf.extend_from_slice(&2048u64.to_le_bytes());
     buf.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
     buf.extend_from_slice(&0u64.to_le_bytes());
+    // Align + dummy tensor payload so weight size is non-zero
+    buf.resize(buf.len() + 4096, 0u8);
     fs::write(path, buf).unwrap();
 }
 

@@ -2,16 +2,16 @@
 
 # ARGUS
 
-**Run 26B–35B Mixture-of-Experts LLMs at 23–52 tok/s on a 4 GB consumer GPU.**
+**A hardware-adaptive inference runtime for Dense, MoE, and Hybrid models, optimized for heterogeneous and memory-constrained systems.**
 
-A hardware-aware adaptive MoE inference runtime built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for `llama.cpp`, an **embedded Ollama-style WebUI**, and a **zero-dependency Python SDK**.
+Built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for `llama.cpp`, an **embedded Ollama-style WebUI**, native **Waybar/systemd** integration, and a **zero-dependency Python SDK**.
 
 [![Rust Control Plane CI](https://github.com/Zwannfrederick/argus/actions/workflows/rust.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/rust.yml)
 [![Packaging & Patch Build](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [Migration Guide (v2.2)](docs/MIGRATION_v2.2.md) · [Benchmarks (v2.2.1)](docs/measurements/v221-2026-12-03/README.md) · [Changelog](CHANGELOG.md)
+[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [Migration Guide (v2.2)](docs/MIGRATION_v2.2.md) · [Multi-Arch Benchmarks (v2.3.0)](docs/measurements/v230-2026-12-03/SUMMARY.md) · [v2.2.1 Ledger](docs/measurements/v221-2026-12-03/README.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -19,14 +19,12 @@ A hardware-aware adaptive MoE inference runtime built with a **native Rust contr
 
 ## What is ARGUS?
 
-Large sparse Mixture-of-Experts (MoE) models like **Gemma 4 26B A4B** and **Qwen 3.6 35B A3B** need only a fraction of their parameters per token, yet default inference stacks choke on 4–8 GB consumer GPUs due to PCIe prefill bottlenecks, KV-cache OOMs, and uncoordinated CPU/GPU scheduling.
+**ARGUS** is a pure, model-agnostic, hardware-adaptive inference runtime that inspects both the GGUF model topology (Dense, Sparse MoE, Hybrid Attention+SSM/DeltaNet, Pure SSM/RWKV, Multimodal Vision, Embedding, and unknown upstream architectures) and the host hardware topology (physical/logical cores, P/E cores, caches, NUMA, SIMD ISA, multi-vendor PCIe link ceilings, NVML VRAM, RAM/swap, Linux PSI) to choose quality-preserving placement and execution policies automatically:
 
-**ARGUS** turns a standard consumer laptop or desktop GPU into a fast, predictable local MoE engine:
-
-- **Zero Python required at runtime:** The daemon (`argusd`, ~12 MiB RSS), CLI (`argus` with native `bench`/`profile`/`replay`), hardware planner, NVML telemetry, OpenAI `/v1/*` gateway (scoped to [`docs/openai-compatibility.md`](docs/openai-compatibility.md)), and bare chat WebUI all ship as native Rust binaries (verified in a sanitized zero-Python `PATH` smoke test; not yet tested on a fresh OS image lacking a system Python install).
-- **CPU/GPU Expert Orchestration:** Automatically plans VRAM/RAM budgets (`balanced`, `decode`, `prefill`, `coexist`), keeps attention & shared layers on GPU, streams host MoE layers over double-buffered async PCIe DMA during prefill (with default-ON coalescing, safe uncalibrated fallback thresholds, and optional fingerprint-keyed K-aware calibration profiles), and accelerates CPU MoE decode with ratio-gated `Q4_0_8x8` / `Q4_K_8x8` `CPU_REPACK` + heterogeneous GPU/CPU overlap.
-- **Adaptive Compute per Request:** Choose active experts (`K=2`, `K=4`, `K=8`, hourglass per-layer schedules, or native C++ **Value-of-Compute (VoC)** auto-routing) without reloading the model.
-- **Safe Multi-LoRA & Production Guardrails:** Shape- and base-fingerprint-verified LoRA hot-swap with per-request isolation, automatic KV invalidation on LoRA/K change, ephemeral `0600` `backend.key` isolation blocking direct `llama-server` bypass (`401`), `argus start --wait` startup rollback, backend crash recovery, model-switch rollback, and D3cold-safe GPU telemetry.
+- **Zero Python required at runtime:** The daemon (`argusd`, ~12 MiB RSS, OS `flock` singleton), CLI (`argus` with native `tune`/`bench`/`profile`/`replay`/`status --waybar`), universal planner, hardware discovery, OpenAI `/v1/*` gateway (scoped to [`docs/openai-compatibility.md`](docs/openai-compatibility.md)), and embedded bare WebUI all ship as native Rust binaries.
+- **Architecture-Aware Execution Policies:** Automatically plans `FullGpu`, `PartialGpu` (`-ngl k`), `CpuOnly`, `HeteroMoe` (P3 async PCIe DMA + `CPU_REPACK` + tiered `K1`/`S1` KV mirror), or `UnknownUpstreamFit` (`--fit on --fit-target`) without hardcoded model-family lists. Separates O(1) recurrent state from O(`n_ctx`) KV cache, protects VRAM from `mmproj` cascades via CPU fallback (`--no-mmproj-offload`), and auto-enables `--embeddings --pooling` strictly for dedicated embedding models.
+- **Quality-Preserving Auto-Tuner (`argus tune`) & Calibration Store:** Supports `safe` (0s analytical), `fast`, and `comprehensive` calibration with DDR/PCIe probing, swap-thrash rejection, thermal/noise/prefill-regression guards, and 10-field composite-key invalidation (`calibration_store.json` with `.corrupt.<ts>` quarantine recovery).
+- **MoE Adaptive Compute & Production Guardrails:** Per-request `moe_top_k`, per-layer schedules, and native C++ **Value-of-Compute (VoC)** remain first-class capabilities on routed MoE models — while explicitly rejected with HTTP 400 (`unsupported_for_model_architecture`) on non-MoE models. Includes GGUF-verified multi-LoRA hot-swap, ephemeral `0600` `backend.key` isolation, clean `<2s` shutdown, and D3cold-safe GPU telemetry.
 
 ---
 

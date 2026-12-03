@@ -1,0 +1,337 @@
+{
+  "architecture_class": "Attn+SWA-Dense",
+  "candidates": [
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "safe_baseline",
+        "label": "Safe (PartialGpu, load=Some(\"mmap\"))",
+        "load_mode": "mmap",
+        "n_gpu_layers": 40,
+        "no_host": false,
+        "no_mmproj_offload": true,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 0.4276,
+        "iqr_pct": 1.435,
+        "max": 30.5021,
+        "mean": 29.8858,
+        "median": 29.7915,
+        "min": 29.3639,
+        "n": 3,
+        "p95": 30.5021,
+        "samples": [
+          30.5021,
+          29.3639,
+          29.7915
+        ],
+        "stddev": 0.575
+      },
+      "embed_req_s": null,
+      "launch_ms": 19648,
+      "prompt_tok_s": {
+        "iqr": 8.0415,
+        "iqr_pct": 8.446,
+        "max": 98.3786,
+        "mean": 93.5836,
+        "median": 95.2068,
+        "min": 87.1654,
+        "n": 3,
+        "p95": 98.3786,
+        "samples": [
+          87.1654,
+          95.2068,
+          98.3786
+        ],
+        "stddev": 5.7802
+      },
+      "rejected_reason": null,
+      "score_primary": 29.7915,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 60,
+      "temp_start_c": 49,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "dense_repack",
+        "label": "Host CPU_REPACK (load=none, --no-host)",
+        "load_mode": "none",
+        "n_gpu_layers": 40,
+        "no_host": true,
+        "no_mmproj_offload": true,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 0.6121,
+        "iqr_pct": 1.846,
+        "max": 33.2362,
+        "mean": 32.976,
+        "median": 33.152,
+        "min": 32.5399,
+        "n": 3,
+        "p95": 33.2362,
+        "samples": [
+          33.152,
+          32.5399,
+          33.2362
+        ],
+        "stddev": 0.38
+      },
+      "embed_req_s": null,
+      "launch_ms": 3272,
+      "prompt_tok_s": {
+        "iqr": 58.6886,
+        "iqr_pct": 39.347,
+        "max": 225.7803,
+        "mean": 155.1347,
+        "median": 149.1562,
+        "min": 90.4676,
+        "n": 3,
+        "p95": 225.7803,
+        "samples": [
+          149.1562,
+          225.7803,
+          90.4676
+        ],
+        "stddev": 67.8542
+      },
+      "rejected_reason": null,
+      "score_primary": 33.152,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 62,
+      "temp_start_c": 56,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "ngl_plus2",
+        "label": "Partial-GPU ngl=42/42",
+        "load_mode": "mmap",
+        "n_gpu_layers": 42,
+        "no_host": false,
+        "no_mmproj_offload": true,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 0.0098,
+        "iqr_pct": 0.021,
+        "max": 46.1035,
+        "mean": 46.0766,
+        "median": 46.068,
+        "min": 46.0582,
+        "n": 3,
+        "p95": 46.1035,
+        "samples": [
+          46.1035,
+          46.0582,
+          46.068
+        ],
+        "stddev": 0.0238
+      },
+      "embed_req_s": null,
+      "launch_ms": 3021,
+      "prompt_tok_s": {
+        "iqr": 477.314,
+        "iqr_pct": 65.085,
+        "max": 734.157,
+        "mean": 574.5254,
+        "median": 733.3666,
+        "min": 256.0526,
+        "n": 3,
+        "p95": 734.157,
+        "samples": [
+          256.0526,
+          733.3666,
+          734.157
+        ],
+        "stddev": 275.8058
+      },
+      "rejected_reason": null,
+      "score_primary": 46.068,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 63,
+      "temp_start_c": 60,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "ngl_minus2",
+        "label": "Partial-GPU ngl=38/42",
+        "load_mode": "mmap",
+        "n_gpu_layers": 38,
+        "no_host": false,
+        "no_mmproj_offload": true,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 0.338,
+        "iqr_pct": 1.165,
+        "max": 29.481,
+        "mean": 29.0617,
+        "median": 29.0211,
+        "min": 28.6831,
+        "n": 3,
+        "p95": 29.481,
+        "samples": [
+          29.481,
+          28.6831,
+          29.0211
+        ],
+        "stddev": 0.4005
+      },
+      "embed_req_s": null,
+      "launch_ms": 2770,
+      "prompt_tok_s": {
+        "iqr": 41.4223,
+        "iqr_pct": 25.324,
+        "max": 181.2957,
+        "mean": 155.6722,
+        "median": 163.5716,
+        "min": 122.1493,
+        "n": 3,
+        "p95": 181.2957,
+        "samples": [
+          122.1493,
+          163.5716,
+          181.2957
+        ],
+        "stddev": 30.3541
+      },
+      "rejected_reason": null,
+      "score_primary": 29.0211,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 64,
+      "temp_start_c": 61,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "smt_threads",
+        "label": "SMT threads (8)",
+        "load_mode": "mmap",
+        "n_gpu_layers": 40,
+        "no_host": false,
+        "no_mmproj_offload": true,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 8,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 13.4035,
+        "iqr_pct": 50.015,
+        "max": 28.0682,
+        "mean": 22.7541,
+        "median": 26.7988,
+        "min": 13.3953,
+        "n": 3,
+        "p95": 28.0682,
+        "samples": [
+          13.3953,
+          28.0682,
+          26.7988
+        ],
+        "stddev": 8.1298
+      },
+      "embed_req_s": null,
+      "launch_ms": 3282,
+      "prompt_tok_s": {
+        "iqr": 125.4425,
+        "iqr_pct": 53.633,
+        "max": 250.2076,
+        "mean": 197.5159,
+        "median": 233.8914,
+        "min": 108.4489,
+        "n": 3,
+        "p95": 250.2076,
+        "samples": [
+          108.4489,
+          233.8914,
+          250.2076
+        ],
+        "stddev": 77.5646
+      },
+      "rejected_reason": null,
+      "score_primary": 26.7988,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 64,
+      "temp_start_c": 60,
+      "thermal_drift": false
+    }
+  ],
+  "measured_ddr_bw_gbs": 8.3,
+  "mode": "fast",
+  "model": "scratch/models/gemma-4-E4B-it-Q4_K_M.gguf",
+  "noise_limited": false,
+  "notes": "selected 'ngl_plus2' (+54.63% over Safe baseline, IQR=0.02%)",
+  "pcie_max_bw_gbs": 3.2,
+  "quality_mode": "exact",
+  "saved_entry": {
+    "cuda_graph_disable": false,
+    "key": {
+      "backend_and_runtime_version": "argus-2.2.1-cuda-16640-1796316311",
+      "batch_ubatch_policy": "auto",
+      "context_config": "ctx=16384:seq=1:kv=q4_0:fa=on",
+      "driver_version": "620.73.04",
+      "hardware_fingerprint": "hw-a8da4ec363bf7638",
+      "lora_and_exec_policy": "prof=balanced:dev=auto:q=exact:vis=1:lora=0",
+      "model_capabilities_sig": "4d9c8fc13ad26819",
+      "model_fingerprint": "mdl-ece4249f54301250-4977171584",
+      "quant_signature": "attn=Q4_K+Q6_K+F32|ffn=Q4_K+Q6_K+F32|moe=none|ssm=none|lm=none",
+      "thread_policy_tag": "t=Some(4):tb=Some(8):m=None"
+    },
+    "load_mode": "mmap",
+    "measured_ddr_bw_gbs": 8.3,
+    "measured_decode_tok_s": 46.068,
+    "measured_pcie_bw_gbs": 3.2,
+    "measured_prefill_tok_s": 733.3666,
+    "min_tokens_by_k": {},
+    "n_gpu_layers": 42,
+    "no_host": false,
+    "no_mmproj_offload": true,
+    "noise_limited": false,
+    "notes": "selected 'ngl_plus2' (+54.63% over Safe baseline, IQR=0.02%)",
+    "quality_mode": "exact",
+    "thermal_drift": false,
+    "threads": 4,
+    "threads_batch": 8,
+    "tuning_mode": "fast",
+    "updated_at_epoch_s": 1796320064
+  },
+  "store_path": "docs/measurements/v230-2026-12-03/cal_store.json",
+  "thermal_drift": false,
+  "winner_id": "ngl_plus2"
+}

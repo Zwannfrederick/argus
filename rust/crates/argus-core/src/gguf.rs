@@ -520,6 +520,10 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
         ModelKind::CausalLm
     };
 
+    let has_recognized_layer_weights = quants.attn.total_bytes > 0
+        || quants.dense_ffn.total_bytes > 0
+        || quants.moe_exps.total_bytes > 0
+        || quants.ssm.total_bytes > 0;
     let detection_confidence = if matches!(
         model_kind,
         ModelKind::LoraAdapter | ModelKind::MultimodalProjector
@@ -527,6 +531,7 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
         DetectionConfidence::Full
     } else if arch.is_empty()
         || n_layers == 0
+        || !has_recognized_layer_weights
         || (full_attn_layers == 0 && swa_layers == 0 && recurrent_layers == 0)
     {
         DetectionConfidence::UnknownUpstream
@@ -762,8 +767,11 @@ mod tests {
         assert!(!emb.capabilities.embedding.causal_attn);
 
         let unk_f = write_synthetic_gguf(
-            &[KvItem::Str("general.architecture", "future_arch_2030")],
-            &[("mystery.weight", 1, 1024)],
+            &[
+                KvItem::Str("general.architecture", "future_arch_2030"),
+                KvItem::U32("future_arch_2030.block_count", 28),
+            ],
+            &[("blk.0.mystery_op.weight", 1, 1024)],
         );
         let unk = inspect_gguf_layout(unk_f.path(), false).unwrap();
         assert_eq!(

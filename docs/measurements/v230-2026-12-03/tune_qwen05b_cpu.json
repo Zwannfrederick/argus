@@ -1,0 +1,163 @@
+{
+  "architecture_class": "Dense",
+  "candidates": [
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "safe_baseline",
+        "label": "Safe (CpuOnly, load=Some(\"mmap\"))",
+        "load_mode": "mmap",
+        "n_gpu_layers": 0,
+        "no_host": false,
+        "no_mmproj_offload": false,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 4,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 0.3574,
+        "iqr_pct": 0.569,
+        "max": 72.3191,
+        "mean": 65.8467,
+        "median": 62.7891,
+        "min": 62.4318,
+        "n": 3,
+        "p95": 72.3191,
+        "samples": [
+          72.3191,
+          62.7891,
+          62.4318
+        ],
+        "stddev": 5.6081
+      },
+      "embed_req_s": null,
+      "launch_ms": 756,
+      "prompt_tok_s": {
+        "iqr": 46.2075,
+        "iqr_pct": 7.795,
+        "max": 638.8511,
+        "mean": 592.7498,
+        "median": 592.8029,
+        "min": 546.5953,
+        "n": 3,
+        "p95": 638.8511,
+        "samples": [
+          592.8029,
+          546.5953,
+          638.8511
+        ],
+        "stddev": 46.1279
+      },
+      "rejected_reason": null,
+      "score_primary": 62.7891,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 45,
+      "temp_start_c": 42,
+      "thermal_drift": false
+    },
+    {
+      "accepted": true,
+      "candidate": {
+        "cuda_graph_disable": false,
+        "id": "smt_threads",
+        "label": "SMT threads (8)",
+        "load_mode": "mmap",
+        "n_gpu_layers": 0,
+        "no_host": false,
+        "no_mmproj_offload": false,
+        "p3_buffers": null,
+        "rs_gpu_opt": null,
+        "threads": 8,
+        "threads_batch": 8,
+        "ubatch_size": null
+      },
+      "decode_tok_s": {
+        "iqr": 19.2423,
+        "iqr_pct": 45.201,
+        "max": 50.5483,
+        "mean": 38.8155,
+        "median": 42.5703,
+        "min": 23.328,
+        "n": 3,
+        "p95": 50.5483,
+        "samples": [
+          50.5483,
+          23.328,
+          42.5703
+        ],
+        "stddev": 13.9932
+      },
+      "embed_req_s": null,
+      "launch_ms": 755,
+      "prompt_tok_s": {
+        "iqr": 382.0661,
+        "iqr_pct": 72.286,
+        "max": 617.7405,
+        "mean": 430.9216,
+        "median": 528.5452,
+        "min": 146.479,
+        "n": 3,
+        "p95": 617.7405,
+        "samples": [
+          528.5452,
+          146.479,
+          617.7405
+        ],
+        "stddev": 250.339
+      },
+      "rejected_reason": null,
+      "score_primary": 42.5703,
+      "score_unit": "tok/s",
+      "swap_delta_mib": 0.0,
+      "temp_peak_c": 45,
+      "temp_start_c": 45,
+      "thermal_drift": false
+    }
+  ],
+  "measured_ddr_bw_gbs": 20.4,
+  "mode": "fast",
+  "model": "scratch/models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "noise_limited": false,
+  "notes": "Safe baseline achieved best measured throughput",
+  "pcie_max_bw_gbs": 3.2,
+  "quality_mode": "exact",
+  "saved_entry": {
+    "cuda_graph_disable": false,
+    "key": {
+      "backend_and_runtime_version": "argus-2.2.1-cuda-16640-1796316311",
+      "batch_ubatch_policy": "auto",
+      "context_config": "ctx=8192:seq=1:kv=q4_0:fa=on",
+      "driver_version": "620.73.04",
+      "hardware_fingerprint": "hw-a8da4ec363bf7638",
+      "lora_and_exec_policy": "prof=balanced:dev=cpu:q=exact:vis=0:lora=0",
+      "model_capabilities_sig": "9b9baca03be10a0b",
+      "model_fingerprint": "mdl-04e81a6eaa550275-491400032",
+      "quant_signature": "attn=Q5_0+Q8_0+F32|ffn=Q5_0+Q6_K+Q4_K|moe=none|ssm=none|lm=Q8_0",
+      "thread_policy_tag": "t=Some(4):tb=Some(8):m=None"
+    },
+    "load_mode": "mmap",
+    "measured_ddr_bw_gbs": 20.4,
+    "measured_decode_tok_s": 62.7891,
+    "measured_pcie_bw_gbs": 3.2,
+    "measured_prefill_tok_s": 592.8029,
+    "min_tokens_by_k": {},
+    "n_gpu_layers": 0,
+    "no_host": false,
+    "no_mmproj_offload": false,
+    "noise_limited": false,
+    "notes": "Safe baseline achieved best measured throughput",
+    "quality_mode": "exact",
+    "thermal_drift": false,
+    "threads": 4,
+    "threads_batch": 8,
+    "tuning_mode": "fast",
+    "updated_at_epoch_s": 1796319862
+  },
+  "store_path": "docs/measurements/v230-2026-12-03/cal_store.json",
+  "thermal_drift": false,
+  "winner_id": "safe_baseline"
+}

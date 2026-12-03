@@ -1,0 +1,105 @@
+{
+  "config": {
+    "cache_prompt": false,
+    "gen_tokens": 64,
+    "ks": [],
+    "mode": "embeddings",
+    "model_path": "scratch/models/nomic-embed-text-v1.5.Q8_0.gguf",
+    "p3_sweep": [],
+    "prompt_tokens": 96,
+    "repeats": 10,
+    "thinking": false,
+    "url": "http://127.0.0.1:18088",
+    "warmups": 2
+  },
+  "effective_mode": "embeddings",
+  "greedy_parity": null,
+  "hardware": {
+    "cpu": {
+      "avx2": true,
+      "avx512f": true,
+      "avx512vnni": true,
+      "logical_cores": 8,
+      "model_name": "11th Gen Intel(R) Core(TM) i5-11300H @ 3.10GHz",
+      "neon": false,
+      "physical_cores_est": 4,
+      "supports_repack_q4_0": true
+    },
+    "gpu_name": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "gpu_total_mib": 4096.0,
+    "gpu_vram_end_mib": 600.4,
+    "gpu_vram_peak_mib": 600.4,
+    "gpu_vram_start_mib": 572.4,
+    "ram_min_available_mib": 25341.0,
+    "ram_total_mib": 31868.8,
+    "swap_delta_mib": 0.0,
+    "thermal": {
+      "temp_end_c": 54,
+      "temp_peak_c": 54,
+      "temp_start_c": 54,
+      "thermal_drift": false
+    }
+  },
+  "has_routed_moe": false,
+  "is_embedding_only": true,
+  "model_architecture_class": "Embedding",
+  "p3_sweep": [],
+  "results": {
+    "embeddings": {
+      "l2_norm_last": 1.0,
+      "mode": "embeddings",
+      "prompt_tokens_last": 181,
+      "req_per_sec": {
+        "iqr": 2.2644,
+        "iqr_pct": 1.703,
+        "max": 136.0808,
+        "mean": 127.8057,
+        "median": 132.9613,
+        "min": 98.8629,
+        "n": 10,
+        "p95": 136.0808,
+        "samples": [
+          98.8629,
+          112.6676,
+          133.1756,
+          136.0808,
+          133.347,
+          130.9112,
+          133.1175,
+          134.7339,
+          132.3555,
+          132.8051
+        ],
+        "stddev": 12.14
+      },
+      "vector_dim": 768,
+      "wall_ms": {
+        "iqr": 0.0562,
+        "iqr_pct": 0.747,
+        "max": 10.115,
+        "mean": 7.9006,
+        "median": 7.521,
+        "min": 7.3486,
+        "n": 10,
+        "p95": 10.115,
+        "samples": [
+          10.115,
+          8.8757,
+          7.5089,
+          7.3486,
+          7.4992,
+          7.6388,
+          7.5122,
+          7.422,
+          7.5554,
+          7.5298
+        ],
+        "stddev": 0.8931
+      }
+    }
+  },
+  "saved_p3_profile": null,
+  "timestamp_unix_s": 1796320320,
+  "tool": "argus-bench",
+  "version": "2.2.1"
+}

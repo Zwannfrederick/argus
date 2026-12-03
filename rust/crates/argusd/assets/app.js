@@ -480,21 +480,22 @@
       .map(([k, v]) => `<dt>${MD.escapeHtml(k)}</dt><dd>${MD.escapeHtml(v)}</dd>`)
       .join("");
 
-    const prof = st.argus?.decode_profile;
-    if (prof && prof.enabled) {
+    const prof = st.argus?.profile || st.argus?.decode_profile;
+    if (prof && (prof.enabled || Number(prof.level ?? 0) > 0)) {
       el.profilerSection.classList.remove("hidden");
       const pRows = [
-        ["Token", String(prof.tokens ?? 0)],
+        ["Token", String(prof.decode_tokens ?? prof.tokens ?? 0)],
         ["Wall / tok", `${Number(prof.decode_wall_ms ?? 0).toFixed(2)} ms`],
         ["CPU Split", `${Number(prof.cpu_split_ms ?? 0).toFixed(2)} ms`],
         ["GPU Pre HW", `${Number(prof.gpu_pre_hw_ms ?? 0).toFixed(2)} ms`],
         ["Split / tok", Number(prof.splits_per_tok ?? 0).toFixed(1)],
         ["Overlap / tok", Number(prof.overlap_launches_per_tok ?? 0).toFixed(1)],
       ];
-      if ((prof.cpu_mm_calls ?? 0) > 0 || (prof.cpu_mm_compute_ms ?? 0) > 0) {
+      const mmCalls = Number(prof.cpu_mm_calls_per_tok ?? prof.cpu_mm_calls ?? 0);
+      if (mmCalls > 0 || Number(prof.cpu_mm_compute_ms ?? 0) > 0) {
         pRows.push([
           "CPU MatMul",
-          `${Number(prof.cpu_mm_compute_ms ?? 0).toFixed(2)} ms (${Number(prof.cpu_mm_calls ?? 0).toFixed(0)} op)`,
+          `${Number(prof.cpu_mm_compute_ms ?? 0).toFixed(2)} ms (${mmCalls.toFixed(1)}/tok)`,
         ]);
       }
       el.profilerDetails.innerHTML = pRows
