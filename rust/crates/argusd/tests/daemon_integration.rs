@@ -179,27 +179,42 @@ async fn sse_chat_lora_isolation_kv_invalidation_and_embedded_webui() {
     let base = format!("http://{gw_addr}");
     let client = reqwest::Client::new();
 
-    // 1. Embedded WebUI assets work with zero Python
+    // 1. Embedded WebUI assets work with zero Python and include build-version cache busting
     let idx = client.get(format!("{base}/")).send().await.unwrap();
     assert_eq!(idx.status(), StatusCode::OK);
-    assert!(idx.text().await.unwrap().contains("ARGUS"));
+    assert_eq!(
+        idx.headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let idx_html = idx.text().await.unwrap();
+    let tag = argusd::webui::embedded_asset_version();
+    assert!(idx_html.contains("ARGUS"));
+    assert!(idx_html.contains(&format!("/static/styles.css?v={tag}")));
+    assert!(idx_html.contains(&format!("/static/markdown.js?v={tag}")));
+    assert!(idx_html.contains(&format!("/static/app.js?v={tag}")));
     assert_eq!(
         client
-            .get(format!("{base}/static/markdown.js"))
+            .get(format!("{base}/static/markdown.js?v={tag}"))
             .send()
             .await
             .unwrap()
             .status(),
         StatusCode::OK
     );
+    let app_resp = client
+        .get(format!("{base}/static/app.js?v={tag}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app_resp.status(), StatusCode::OK);
     assert_eq!(
-        client
-            .get(format!("{base}/static/app.js"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
+        app_resp
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
     );
     assert_eq!(
         client

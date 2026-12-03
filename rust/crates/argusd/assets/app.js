@@ -44,7 +44,7 @@
   };
 
   let chats = loadChats();
-  let activeId = chats[0]?.id || createChat().id;
+  let activeId = chats[0]?.id || null;
   let pendingImgs = [];
   let streaming = false;
   let loadedLoras = [];
@@ -65,7 +65,16 @@
   function loadChats() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "[]");
-      return Array.isArray(raw) ? raw : [];
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter((c) => c && typeof c === "object" && typeof c.id === "string" && c.id.length > 0)
+        .map((c) => ({
+          id: c.id,
+          title: typeof c.title === "string" && c.title ? c.title : "Yeni Sohbet",
+          messages: Array.isArray(c.messages)
+            ? c.messages.filter((m) => m && typeof m === "object" && typeof m.role === "string")
+            : [],
+        }));
     } catch {
       return [];
     }
@@ -703,8 +712,12 @@
   if (window.innerWidth <= 760) {
     el.sidebar.classList.add("collapsed");
   }
-  renderChatList();
-  renderMessages();
+  if (!activeId) {
+    createChat();
+  } else {
+    renderChatList();
+    renderMessages();
+  }
   refreshModels();
   refreshStatus();
   setInterval(refreshStatus, 8000);
