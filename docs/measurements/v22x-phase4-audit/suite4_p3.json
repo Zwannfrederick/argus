@@ -1,0 +1,5413 @@
+{
+  "suite": "suite4_p3",
+  "timestamp": "2026-12-03T11:54:14.405429",
+  "git_sha": "7ec761e",
+  "git_dirty": true,
+  "models": {
+    "gemma4": {
+      "p3_on": {
+        "K8": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 64,
+            "prompt_ms": 4296.2,
+            "prompt_tok_s": 14.9,
+            "predicted_tok_s": 19.85,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4158.5,
+                "wait_load_ms": 4035.2,
+                "compute_ms": 123.3
+              }
+            ],
+            "output_prefix": " jitter.\n-\n-\n-\n-\n-\n-\nthought"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "prompt_ms": 4300.84,
+            "prompt_tok_s": 29.76,
+            "predicted_tok_s": 21.89,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4165.0,
+                "wait_load_ms": 3983.8,
+                "compute_ms": 181.2
+              }
+            ],
+            "output_prefix": "-gradient-network-67-unified-gradient-network-67"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 4341.56,
+            "prompt_tok_s": 58.97,
+            "predicted_tok_s": 20.65,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4195.2,
+                "wait_load_ms": 3914.6,
+                "compute_ms": 280.6
+              }
+            ],
+            "output_prefix": " bandwidth-19 bandwidth-19 bandwidth-19 bandwidth-19"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 384,
+            "prompt_ms": 8547.42,
+            "prompt_tok_s": 44.93,
+            "predicted_tok_s": 19.65,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4170.4,
+                "wait_load_ms": 3989.7,
+                "compute_ms": 180.6
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4204.6,
+                "wait_load_ms": 3897.6,
+                "compute_ms": 306.9
+              }
+            ],
+            "output_prefix": " allocation histogram pre10_25 prefetch deterministic kernel residency allocation histogram pre"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "prompt_ms": 8575.76,
+            "prompt_tok_s": 58.3,
+            "predicted_tok_s": 20.15,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4192.5,
+                "wait_load_ms": 3921.4,
+                "compute_ms": 271.1
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4204.5,
+                "wait_load_ms": 3914.0,
+                "compute_ms": 290.4
+              }
+            ],
+            "output_prefix": " mirror architecture_<|channel>0_gemma4_p3_gemma4"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 8585.95,
+            "prompt_tok_s": 59.63,
+            "predicted_tok_s": 18.91,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4191.9,
+                "wait_load_ms": 3912.3,
+                "compute_ms": 279.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4214.0,
+                "wait_load_ms": 3912.9,
+                "compute_ms": 301.0
+              }
+            ],
+            "output_prefix": " fragmentation memory telemetry_51_51_51_51_"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "prompt_ms": 8664.67,
+            "prompt_tok_s": 60.48,
+            "predicted_tok_s": 19.53,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4264.0,
+                "wait_load_ms": 3850.4,
+                "compute_ms": 413.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4211.3,
+                "wait_load_ms": 3916.1,
+                "compute_ms": 295.1
+              }
+            ],
+            "output_prefix": "_19_4_4_4_4_4_4_"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "prompt_ms": 8704.03,
+            "prompt_tok_s": 88.24,
+            "predicted_tok_s": 20.1,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4276.8,
+                "wait_load_ms": 3690.8,
+                "compute_ms": 585.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4228.7,
+                "wait_load_ms": 3916.6,
+                "compute_ms": 312.1
+              }
+            ],
+            "output_prefix": "_14.\n\n14. bandwidth instrumentation pipeline workload_14\n"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 8784.38,
+            "prompt_tok_s": 116.57,
+            "predicted_tok_s": 19.56,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 4344.8,
+                "wait_load_ms": 3454.8,
+                "compute_ms": 889.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4223.8,
+                "wait_load_ms": 3912.8,
+                "compute_ms": 310.9
+              }
+            ],
+            "output_prefix": "51_1_1_1_1_1_1_1"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2036,
+            "prompt_ms": 9218.11,
+            "prompt_tok_s": 220.87,
+            "predicted_tok_s": 18.97,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 4722.2,
+                "wait_load_ms": 2503.4,
+                "compute_ms": 2218.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4237.1,
+                "wait_load_ms": 3910.0,
+                "compute_ms": 327.0
+              }
+            ],
+            "output_prefix": " heterogeneous_4.\n<|channel>thought\n45.  **Wait, I"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 9225.62,
+            "prompt_tok_s": 221.99,
+            "predicted_tok_s": 19.41,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 4726.7,
+                "wait_load_ms": 2484.4,
+                "compute_ms": 2242.2
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4234.3,
+                "wait_load_ms": 3904.9,
+                "compute_ms": 329.3
+              }
+            ],
+            "output_prefix": "_46_gemma4_4_4_4_4_"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2060,
+            "prompt_ms": 9286.95,
+            "prompt_tok_s": 221.82,
+            "predicted_tok_s": 18.95,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 4760.9,
+                "wait_load_ms": 2422.3,
+                "compute_ms": 2338.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4259.8,
+                "wait_load_ms": 3930.4,
+                "compute_ms": 329.4
+              }
+            ],
+            "output_prefix": " coherence jitter.\n<|channel>0.000000000"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 9353.59,
+            "prompt_tok_s": 246.32,
+            "predicted_tok_s": 17.96,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 4838.7,
+                "wait_load_ms": 2253.7,
+                "compute_ms": 2585.0
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4244.7,
+                "wait_load_ms": 3913.3,
+                "compute_ms": 331.2
+              }
+            ],
+            "output_prefix": " latency.\nthought\n<channel|>Based on the technical observations provided, the main bottleneck"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4084,
+            "prompt_ms": 10704.29,
+            "prompt_tok_s": 381.53,
+            "predicted_tok_s": 19.31,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 15,
+                "wall_ms": 6020.9,
+                "wait_load_ms": 674.3,
+                "compute_ms": 5346.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4327.5,
+                "wait_load_ms": 3969.2,
+                "compute_ms": 358.2
+              }
+            ],
+            "output_prefix": " bandwidth_14_4_4_4_4_4_4"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 10061.15,
+            "prompt_tok_s": 407.11,
+            "predicted_tok_s": 19.08,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 15,
+                "wall_ms": 5468.8,
+                "wait_load_ms": 473.3,
+                "compute_ms": 4995.4
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4240.6,
+                "wait_load_ms": 3903.2,
+                "compute_ms": 337.3
+              }
+            ],
+            "output_prefix": "-workload-footprint-node-bandwidth-instrumentation-pipeline-"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4108,
+            "prompt_ms": 10117.44,
+            "prompt_tok_s": 406.03,
+            "predicted_tok_s": 19.28,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 16,
+                "wall_ms": 5512.0,
+                "wait_load_ms": 405.3,
+                "compute_ms": 5106.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4242.0,
+                "wait_load_ms": 3900.6,
+                "compute_ms": 341.3
+              }
+            ],
+            "output_prefix": "57_gemma4_target_5500.\n_"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 10602.57,
+            "prompt_tok_s": 437.63,
+            "predicted_tok_s": 18.13,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 18,
+                "wall_ms": 5963.5,
+                "wait_load_ms": 143.7,
+                "compute_ms": 5819.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4257.4,
+                "wait_load_ms": 3905.4,
+                "compute_ms": 352.0
+              }
+            ],
+            "output_prefix": " overlap variance.\n<|channel>thought\n<channel|>Based on the technical observations provided, the"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "prompt_ms": 11353.76,
+            "prompt_tok_s": 458.0,
+            "predicted_tok_s": 19.47,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 20,
+                "wall_ms": 6698.6,
+                "wait_load_ms": 140.1,
+                "compute_ms": 6558.4
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4239.6,
+                "wait_load_ms": 3892.6,
+                "compute_ms": 346.9
+              }
+            ],
+            "output_prefix": "_18_2_2_2_2_2_2_"
+          }
+        },
+        "K4": {
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "prompt_ms": 4274.81,
+            "prompt_tok_s": 29.94,
+            "predicted_tok_s": 32.45,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4166.8,
+                "wait_load_ms": 4019.3,
+                "compute_ms": 147.5
+              }
+            ],
+            "output_prefix": "-process-3_7_2_7_7_7_7"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 4310.01,
+            "prompt_tok_s": 59.4,
+            "predicted_tok_s": 30.39,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4200.6,
+                "wait_load_ms": 3947.0,
+                "compute_ms": 253.5
+              }
+            ],
+            "output_prefix": " bandwidth-to-instruction-ratio-of-instruction-set-of-"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "prompt_ms": 8551.98,
+            "prompt_tok_s": 58.47,
+            "predicted_tok_s": 28.96,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4196.8,
+                "wait_load_ms": 3952.3,
+                "compute_ms": 244.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4209.7,
+                "wait_load_ms": 3945.0,
+                "compute_ms": 264.7
+              }
+            ],
+            "output_prefix": " mirror_<|channel>thought\n- 5500\n- p3_"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 8555.96,
+            "prompt_tok_s": 59.84,
+            "predicted_tok_s": 32.0,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4196.2,
+                "wait_load_ms": 3942.6,
+                "compute_ms": 253.6
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4211.8,
+                "wait_load_ms": 3948.8,
+                "compute_ms": 262.9
+              }
+            ],
+            "output_prefix": " fragmentation_34_34_34_34_34"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "prompt_ms": 8585.23,
+            "prompt_tok_s": 61.04,
+            "predicted_tok_s": 30.27,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4223.1,
+                "wait_load_ms": 3893.2,
+                "compute_ms": 329.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4212.8,
+                "wait_load_ms": 3941.8,
+                "compute_ms": 270.9
+              }
+            ],
+            "output_prefix": ".\n    -  1<|channel>thought\nthought\n<channel|>Based on the technical"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 8765.71,
+            "prompt_tok_s": 116.82,
+            "predicted_tok_s": 29.44,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 4353.2,
+                "wait_load_ms": 3539.3,
+                "compute_ms": 813.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4231.5,
+                "wait_load_ms": 3947.7,
+                "compute_ms": 283.7
+              }
+            ],
+            "output_prefix": "51_55000.\n- 5500"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 9192.28,
+            "prompt_tok_s": 222.8,
+            "predicted_tok_s": 29.64,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 4737.2,
+                "wait_load_ms": 2686.4,
+                "compute_ms": 2050.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4236.2,
+                "wait_load_ms": 3936.1,
+                "compute_ms": 300.0
+              }
+            ],
+            "output_prefix": "_34_34_34_34_34_"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 9286.3,
+            "prompt_tok_s": 248.11,
+            "predicted_tok_s": 28.44,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 4818.3,
+                "wait_load_ms": 2472.5,
+                "compute_ms": 2345.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4236.1,
+                "wait_load_ms": 3932.7,
+                "compute_ms": 303.4
+              }
+            ],
+            "output_prefix": " latency scheduler.\n_0_0_0_0_0_0"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 9996.66,
+            "prompt_tok_s": 409.74,
+            "predicted_tok_s": 28.5,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 15,
+                "wall_ms": 5449.0,
+                "wait_load_ms": 891.9,
+                "compute_ms": 4557.0
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4241.5,
+                "wait_load_ms": 3929.6,
+                "compute_ms": 311.8
+              }
+            ],
+            "output_prefix": " workload footprint<|channel>0.0.0.0.0.0.0"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 10237.06,
+            "prompt_tok_s": 453.25,
+            "predicted_tok_s": 28.16,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 18,
+                "wall_ms": 5661.2,
+                "wait_load_ms": 369.5,
+                "compute_ms": 5291.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4241.1,
+                "wait_load_ms": 3924.8,
+                "compute_ms": 316.2
+              }
+            ],
+            "output_prefix": " overlap variance entropy.\noverage_32_2_2_2"
+          }
+        },
+        "K2": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 64,
+            "prompt_ms": 4220.95,
+            "prompt_tok_s": 15.16,
+            "predicted_tok_s": 47.43,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4149.5,
+                "wait_load_ms": 4067.0,
+                "compute_ms": 82.5
+              }
+            ],
+            "output_prefix": " jitter roof9 (19) fragmentation-3:10(1)"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "prompt_ms": 4241.26,
+            "prompt_tok_s": 30.18,
+            "predicted_tok_s": 43.88,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4166.3,
+                "wait_load_ms": 4037.6,
+                "compute_ms": 128.6
+              }
+            ],
+            "output_prefix": "-166_244_164_165"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 4289.61,
+            "prompt_tok_s": 59.68,
+            "predicted_tok_s": 45.15,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4210.0,
+                "wait_load_ms": 3974.3,
+                "compute_ms": 235.6
+              }
+            ],
+            "output_prefix": "_512_30_em__e_e__"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 384,
+            "prompt_ms": 8512.36,
+            "prompt_tok_s": 45.11,
+            "predicted_tok_s": 42.97,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4195.9,
+                "wait_load_ms": 4065.6,
+                "compute_ms": 130.2
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4204.5,
+                "wait_load_ms": 3973.9,
+                "compute_ms": 230.6
+              }
+            ],
+            "output_prefix": " allocation/50/5thought, 19, \n1<|channel>"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "prompt_ms": 8541.45,
+            "prompt_tok_s": 58.54,
+            "predicted_tok_s": 39.23,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4207.6,
+                "wait_load_ms": 3989.8,
+                "compute_ms": 217.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4215.1,
+                "wait_load_ms": 3978.0,
+                "compute_ms": 237.0
+              }
+            ],
+            "output_prefix": " mirror_33.\nthought\n<channel|>Based on the technical observations provided,"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 8532.32,
+            "prompt_tok_s": 60.01,
+            "predicted_tok_s": 40.8,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4202.1,
+                "wait_load_ms": 3980.2,
+                "compute_ms": 221.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4209.3,
+                "wait_load_ms": 3977.3,
+                "compute_ms": 231.9
+              }
+            ],
+            "output_prefix": " fragmentation_101_101_101_10"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "prompt_ms": 8572.64,
+            "prompt_tok_s": 61.12,
+            "predicted_tok_s": 39.25,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4217.9,
+                "wait_load_ms": 3931.8,
+                "compute_ms": 286.0
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4216.4,
+                "wait_load_ms": 3979.4,
+                "compute_ms": 236.9
+              }
+            ],
+            "output_prefix": "_44_g___________"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "prompt_ms": 8897.05,
+            "prompt_tok_s": 86.32,
+            "predicted_tok_s": 37.03,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4395.7,
+                "wait_load_ms": 3908.3,
+                "compute_ms": 487.2
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4257.0,
+                "wait_load_ms": 4002.0,
+                "compute_ms": 254.9
+              }
+            ],
+            "output_prefix": "_16_16_16_64_g55"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 9134.24,
+            "prompt_tok_s": 112.11,
+            "predicted_tok_s": 39.19,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 4629.4,
+                "wait_load_ms": 3752.9,
+                "compute_ms": 876.4
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4347.7,
+                "wait_load_ms": 4063.2,
+                "compute_ms": 284.5
+              }
+            ],
+            "output_prefix": "51_12.\n_imthought_thought_v2_"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2036,
+            "prompt_ms": 9171.62,
+            "prompt_tok_s": 221.99,
+            "predicted_tok_s": 37.52,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 4734.6,
+                "wait_load_ms": 2934.2,
+                "compute_ms": 1800.4
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4240.1,
+                "wait_load_ms": 3969.9,
+                "compute_ms": 270.1
+              }
+            ],
+            "output_prefix": ". architecture heterogeneous overlap variance_4.\n architecture. la l'imago"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 9168.18,
+            "prompt_tok_s": 223.38,
+            "predicted_tok_s": 38.32,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 4731.8,
+                "wait_load_ms": 2919.4,
+                "compute_ms": 1812.3
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4236.0,
+                "wait_load_ms": 3963.6,
+                "compute_ms": 272.4
+              }
+            ],
+            "output_prefix": "_12_0, and 4_2, and 4_"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2060,
+            "prompt_ms": 9196.82,
+            "prompt_tok_s": 223.99,
+            "predicted_tok_s": 39.2,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 4752.4,
+                "wait_load_ms": 2870.3,
+                "compute_ms": 1882.0
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4240.3,
+                "wait_load_ms": 3963.0,
+                "compute_ms": 277.2
+              }
+            ],
+            "output_prefix": "_10.\n<channel|>Based on the technical observations provided, the main bottleneck"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 9240.59,
+            "prompt_tok_s": 249.33,
+            "predicted_tok_s": 40.27,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 4803.1,
+                "wait_load_ms": 2736.2,
+                "compute_ms": 2066.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4231.2,
+                "wait_load_ms": 3962.0,
+                "compute_ms": 269.1
+              }
+            ],
+            "output_prefix": ".\nexecution latency scheduler boundary_44_12.5_1"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4084,
+            "prompt_ms": 9940.01,
+            "prompt_tok_s": 410.86,
+            "predicted_tok_s": 39.27,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 15,
+                "wall_ms": 5426.1,
+                "wait_load_ms": 1414.0,
+                "compute_ms": 4011.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4235.0,
+                "wait_load_ms": 3955.8,
+                "compute_ms": 279.1
+              }
+            ],
+            "output_prefix": " bandwidth_381.341, 47, 0"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 9941.21,
+            "prompt_tok_s": 412.02,
+            "predicted_tok_s": 37.99,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 15,
+                "wall_ms": 5420.6,
+                "wait_load_ms": 1401.2,
+                "compute_ms": 4019.3
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4237.5,
+                "wait_load_ms": 3957.2,
+                "compute_ms": 280.2
+              }
+            ],
+            "output_prefix": ".\n_gemma4_4_target_5500."
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4108,
+            "prompt_ms": 10018.16,
+            "prompt_tok_s": 410.06,
+            "predicted_tok_s": 38.9,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 16,
+                "wall_ms": 5488.3,
+                "wait_load_ms": 1366.9,
+                "compute_ms": 4121.3
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4238.8,
+                "wait_load_ms": 3958.9,
+                "compute_ms": 279.8
+              }
+            ],
+            "output_prefix": "76 layer synchronization_44, 4, 5500"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 10209.63,
+            "prompt_tok_s": 454.47,
+            "predicted_tok_s": 39.16,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 18,
+                "wall_ms": 5655.7,
+                "wait_load_ms": 963.7,
+                "compute_ms": 4691.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4242.9,
+                "wait_load_ms": 3959.5,
+                "compute_ms": 283.4
+              }
+            ],
+            "output_prefix": " overlap_65.\narchitecture heterogeneous overlap variance_4_45_"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "prompt_ms": 10431.22,
+            "prompt_tok_s": 498.5,
+            "predicted_tok_s": 37.99,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 20,
+                "wall_ms": 5844.7,
+                "wait_load_ms": 542.5,
+                "compute_ms": 5302.1
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4246.9,
+                "wait_load_ms": 3961.2,
+                "compute_ms": 285.6
+              }
+            ],
+            "output_prefix": "_3_2_3_5_5_5_5_5"
+          }
+        }
+      },
+      "p3_off": {
+        "K8": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 64,
+            "prompt_ms": 2669.23,
+            "prompt_tok_s": 23.98,
+            "predicted_tok_s": 20.39,
+            "output_prefix": " jitter.\n- architecture heterogeneous overlap variance_3 entropy mirror architecture heterogeneous\n-"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "prompt_ms": 2971.72,
+            "prompt_tok_s": 43.07,
+            "predicted_tok_s": 19.9,
+            "output_prefix": "-gradient-network-synchronization-layer-synchronization-layer-synchron"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 3305.11,
+            "prompt_tok_s": 77.46,
+            "predicted_tok_s": 19.69,
+            "output_prefix": " bandwidth-to-instruction-ratio-efficiency-loss-in-pipeline-"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 384,
+            "prompt_ms": 3491.74,
+            "prompt_tok_s": 109.97,
+            "predicted_tok_s": 18.67,
+            "output_prefix": " allocation histogram prefetch prefetch deterministic kernel residency allocation histogram prefetch prefetch determinis"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "prompt_ms": 3652.89,
+            "prompt_tok_s": 136.88,
+            "predicted_tok_s": 18.32,
+            "output_prefix": " mirror.\n\n\n\n---\n<|channel>thoughtthought\n<channel|>Based on the technical observations"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 3660.77,
+            "prompt_tok_s": 139.86,
+            "predicted_tok_s": 18.68,
+            "output_prefix": " fragmentation memory_34_34_34_34_3"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "prompt_ms": 3872.97,
+            "prompt_tok_s": 135.3,
+            "predicted_tok_s": 19.34,
+            "output_prefix": "_10_1_1_1_1_1_1_"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "prompt_ms": 6593.53,
+            "prompt_tok_s": 116.48,
+            "predicted_tok_s": 18.83,
+            "output_prefix": "_16_latency_16_latency_16_latency_"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 6938.55,
+            "prompt_tok_s": 147.58,
+            "predicted_tok_s": 17.85,
+            "output_prefix": "51_51_51_51_51_5"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2036,
+            "prompt_ms": 13388.41,
+            "prompt_tok_s": 152.07,
+            "predicted_tok_s": 19.01,
+            "output_prefix": ".\n<|channel>0.00000000000"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 13405.3,
+            "prompt_tok_s": 152.78,
+            "predicted_tok_s": 17.82,
+            "output_prefix": "_20_2_2_2_2_2_2_"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2060,
+            "prompt_ms": 13627.58,
+            "prompt_tok_s": 151.16,
+            "predicted_tok_s": 21.32,
+            "output_prefix": " coherence_jitter_roofline_fragmentation_memory_<|channel>0_0"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 16338.94,
+            "prompt_tok_s": 141.01,
+            "predicted_tok_s": 19.72,
+            "output_prefix": " latency.\nboundary isolation queue execution_24_2_2_2"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4084,
+            "prompt_ms": 26101.7,
+            "prompt_tok_s": 156.46,
+            "predicted_tok_s": 19.55,
+            "output_prefix": " bandwidth_54_54_54_54_54"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 26105.88,
+            "prompt_tok_s": 156.9,
+            "predicted_tok_s": 17.47,
+            "output_prefix": " workload_53 bandwidth.\n<|channel>thought\n4.  **Identify the"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4108,
+            "prompt_ms": 26350.65,
+            "prompt_tok_s": 155.9,
+            "predicted_tok_s": 18.95,
+            "output_prefix": "42 layer synchronization gradient network_1_2_3_4_5"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 30041.74,
+            "prompt_tok_s": 154.45,
+            "predicted_tok_s": 18.3,
+            "output_prefix": " overlap variance.\n<|channel>thought\n<channel|>Based on the technical observations provided, the"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "prompt_ms": 34711.17,
+            "prompt_tok_s": 149.81,
+            "predicted_tok_s": 17.24,
+            "output_prefix": "_24 scheduler boundary isolation queue_1_latency_scheduler_boundary_"
+          }
+        },
+        "K4": {
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "prompt_ms": 2278.6,
+            "prompt_tok_s": 56.17,
+            "predicted_tok_s": 30.42,
+            "output_prefix": "-access-1_2_3_4_5_6_7"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 2633.94,
+            "prompt_tok_s": 97.19,
+            "predicted_tok_s": 30.31,
+            "output_prefix": " bandwidth instrumentation-51-19-19-19-1"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "prompt_ms": 3086.65,
+            "prompt_tok_s": 161.99,
+            "predicted_tok_s": 28.13,
+            "output_prefix": " mirror architecture_<|channel>thought\nthought\n<channel|>Based on the technical observations provided,"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 3096.68,
+            "prompt_tok_s": 165.34,
+            "predicted_tok_s": 28.06,
+            "output_prefix": "_19 fragmentation_34_34_34_34"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "prompt_ms": 3138.5,
+            "prompt_tok_s": 166.96,
+            "predicted_tok_s": 29.4,
+            "output_prefix": ".\n\n- **Architecture Heterogeneity:** The system's internal structure is'"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 5832.34,
+            "prompt_tok_s": 175.57,
+            "predicted_tok_s": 29.84,
+            "output_prefix": "51_0_0_0_0_0_0_0"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 11326.41,
+            "prompt_tok_s": 180.82,
+            "predicted_tok_s": 27.9,
+            "output_prefix": "_10_ 2_ 3_ 4_ 5_"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 13698.47,
+            "prompt_tok_s": 168.19,
+            "predicted_tok_s": 28.22,
+            "output_prefix": " latency scheduler boundary isolation.\n<|channel>thought\n<channel|>Based on the technical observations provided"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 21842.75,
+            "prompt_tok_s": 187.52,
+            "predicted_tok_s": 24.8,
+            "output_prefix": " workload footprint_14_53.\n53.\n53"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 24868.09,
+            "prompt_tok_s": 186.58,
+            "predicted_tok_s": 28.21,
+            "output_prefix": " overlap variance entropy.\n        \n        thought\n<channel|>Based on the technical observations"
+          }
+        },
+        "K2": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 64,
+            "prompt_ms": 1372.28,
+            "prompt_tok_s": 46.64,
+            "predicted_tok_s": 45.45,
+            "output_prefix": ".-\n- thought-3.\n*thought-3.\n"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "prompt_ms": 1633.99,
+            "prompt_tok_s": 78.34,
+            "predicted_tok_s": 43.76,
+            "output_prefix": "-core-core-core-core-core-core-core-core"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 2107.78,
+            "prompt_tok_s": 121.45,
+            "predicted_tok_s": 44.31,
+            "output_prefix": "_512345_v1.0_v1."
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 384,
+            "prompt_ms": 2375.09,
+            "prompt_tok_s": 161.68,
+            "predicted_tok_s": 42.41,
+            "output_prefix": " residency_34_35:\n1 de forma-35:"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "prompt_ms": 2526.81,
+            "prompt_tok_s": 197.88,
+            "predicted_tok_s": 39.02,
+            "output_prefix": " mirror architecture_<|channel>thought\nthought.<channel|>The technical observations provided are highly redundant"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 2541.42,
+            "prompt_tok_s": 201.46,
+            "predicted_tok_s": 42.19,
+            "output_prefix": " fragmentation_<|channel>thought\n<channel|>The technical observations provided are a series of complex,"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "prompt_ms": 2597.03,
+            "prompt_tok_s": 201.77,
+            "predicted_tok_s": 40.92,
+            "output_prefix": " telemetry_4thought-4-4-4-4-4-4"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "prompt_ms": 4426.25,
+            "prompt_tok_s": 173.51,
+            "predicted_tok_s": 39.47,
+            "output_prefix": "_1<|channel>0/60000000000"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 4840.81,
+            "prompt_tok_s": 211.53,
+            "predicted_tok_s": 40.19,
+            "output_prefix": "51 de_f_2_f_2_f_2_"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2036,
+            "prompt_ms": 9424.34,
+            "prompt_tok_s": 216.04,
+            "predicted_tok_s": 41.44,
+            "output_prefix": " heterogeneous overlap variance entropy.\n_space\n2024-05"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 9436.7,
+            "prompt_tok_s": 217.02,
+            "predicted_tok_s": 39.22,
+            "output_prefix": "_12_3-3-3-3-3-3-"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2060,
+            "prompt_ms": 9484.32,
+            "prompt_tok_s": 217.2,
+            "predicted_tok_s": 38.27,
+            "output_prefix": " coherence de-\n*   *   *   *   *   *   "
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 11297.74,
+            "prompt_tok_s": 203.93,
+            "predicted_tok_s": 38.19,
+            "output_prefix": ".\n-a -a -a -a -a -a -a"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4084,
+            "prompt_ms": 18313.42,
+            "prompt_tok_s": 223.01,
+            "predicted_tok_s": 37.43,
+            "output_prefix": " bandwidth_381_22_22_22_2"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 18340.87,
+            "prompt_tok_s": 223.33,
+            "predicted_tok_s": 38.1,
+            "output_prefix": " footprint.\n<|channel>thought\n0.  **Main Bottleneck:** The primary"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4108,
+            "prompt_ms": 18422.1,
+            "prompt_tok_s": 222.99,
+            "predicted_tok_s": 38.56,
+            "output_prefix": "59 layer-2, 5500.\n\nSummary of the"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 20718.49,
+            "prompt_tok_s": 223.95,
+            "predicted_tok_s": 39.15,
+            "output_prefix": "_4.\n yielding graph offset calibration_44.\n<|channel>thought\n"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "prompt_ms": 24043.67,
+            "prompt_tok_s": 216.27,
+            "predicted_tok_s": 37.57,
+            "output_prefix": "_30, 44, 45, 45,"
+          }
+        }
+      },
+      "matrix": {
+        "K8": [
+          {
+            "target_tokens": 64,
+            "prompt_n": 64,
+            "p3_on_ms": 4296.2,
+            "p3_off_ms": 2669.23,
+            "p3_speedup_x": 0.621,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "p3_on_ms": 4300.84,
+            "p3_off_ms": 2971.72,
+            "p3_speedup_x": 0.691,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "p3_on_ms": 4341.56,
+            "p3_off_ms": 3305.11,
+            "p3_speedup_x": 0.761,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 384,
+            "prompt_n": 384,
+            "p3_on_ms": 8547.42,
+            "p3_off_ms": 3491.74,
+            "p3_speedup_x": 0.409,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "p3_on_ms": 8575.76,
+            "p3_off_ms": 3652.89,
+            "p3_speedup_x": 0.426,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "p3_on_ms": 8585.95,
+            "p3_off_ms": 3660.77,
+            "p3_speedup_x": 0.426,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "p3_on_ms": 8664.67,
+            "p3_off_ms": 3872.97,
+            "p3_speedup_x": 0.447,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "p3_on_ms": 8704.03,
+            "p3_off_ms": 6593.53,
+            "p3_speedup_x": 0.758,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "p3_on_ms": 8784.38,
+            "p3_off_ms": 6938.55,
+            "p3_speedup_x": 0.79,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2036,
+            "prompt_n": 2036,
+            "p3_on_ms": 9218.11,
+            "p3_off_ms": 13388.41,
+            "p3_speedup_x": 1.452,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "p3_on_ms": 9225.62,
+            "p3_off_ms": 13405.3,
+            "p3_speedup_x": 1.453,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2060,
+            "prompt_n": 2060,
+            "p3_on_ms": 9286.95,
+            "p3_off_ms": 13627.58,
+            "p3_speedup_x": 1.467,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "p3_on_ms": 9353.59,
+            "p3_off_ms": 16338.94,
+            "p3_speedup_x": 1.747,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4084,
+            "prompt_n": 4084,
+            "p3_on_ms": 10704.29,
+            "p3_off_ms": 26101.7,
+            "p3_speedup_x": 2.438,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "p3_on_ms": 10061.15,
+            "p3_off_ms": 26105.88,
+            "p3_speedup_x": 2.595,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4108,
+            "prompt_n": 4108,
+            "p3_on_ms": 10117.44,
+            "p3_off_ms": 26350.65,
+            "p3_speedup_x": 2.604,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "p3_on_ms": 10602.57,
+            "p3_off_ms": 30041.74,
+            "p3_speedup_x": 2.833,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "p3_on_ms": 11353.76,
+            "p3_off_ms": 34711.17,
+            "p3_speedup_x": 3.057,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          }
+        ],
+        "K4": [
+          {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "p3_on_ms": 4274.81,
+            "p3_off_ms": 2278.6,
+            "p3_speedup_x": 0.533,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "p3_on_ms": 4310.01,
+            "p3_off_ms": 2633.94,
+            "p3_speedup_x": 0.611,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "p3_on_ms": 8551.98,
+            "p3_off_ms": 3086.65,
+            "p3_speedup_x": 0.361,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "p3_on_ms": 8555.96,
+            "p3_off_ms": 3096.68,
+            "p3_speedup_x": 0.362,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "p3_on_ms": 8585.23,
+            "p3_off_ms": 3138.5,
+            "p3_speedup_x": 0.366,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "p3_on_ms": 8765.71,
+            "p3_off_ms": 5832.34,
+            "p3_speedup_x": 0.665,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "p3_on_ms": 9192.28,
+            "p3_off_ms": 11326.41,
+            "p3_speedup_x": 1.232,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "p3_on_ms": 9286.3,
+            "p3_off_ms": 13698.47,
+            "p3_speedup_x": 1.475,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "p3_on_ms": 9996.66,
+            "p3_off_ms": 21842.75,
+            "p3_speedup_x": 2.185,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "p3_on_ms": 10237.06,
+            "p3_off_ms": 24868.09,
+            "p3_speedup_x": 2.429,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          }
+        ],
+        "K2": [
+          {
+            "target_tokens": 64,
+            "prompt_n": 64,
+            "p3_on_ms": 4220.95,
+            "p3_off_ms": 1372.28,
+            "p3_speedup_x": 0.325,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 128,
+            "prompt_n": 128,
+            "p3_on_ms": 4241.26,
+            "p3_off_ms": 1633.99,
+            "p3_speedup_x": 0.385,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "p3_on_ms": 4289.61,
+            "p3_off_ms": 2107.78,
+            "p3_speedup_x": 0.491,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 384,
+            "prompt_n": 384,
+            "p3_on_ms": 8512.36,
+            "p3_off_ms": 2375.09,
+            "p3_speedup_x": 0.279,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 500,
+            "prompt_n": 500,
+            "p3_on_ms": 8541.45,
+            "p3_off_ms": 2526.81,
+            "p3_speedup_x": 0.296,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "p3_on_ms": 8532.32,
+            "p3_off_ms": 2541.42,
+            "p3_speedup_x": 0.298,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 524,
+            "prompt_n": 524,
+            "p3_on_ms": 8572.64,
+            "p3_off_ms": 2597.03,
+            "p3_speedup_x": 0.303,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "p3_on_ms": 8897.05,
+            "p3_off_ms": 4426.25,
+            "p3_speedup_x": 0.497,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "p3_on_ms": 9134.24,
+            "p3_off_ms": 4840.81,
+            "p3_speedup_x": 0.53,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2036,
+            "prompt_n": 2036,
+            "p3_on_ms": 9171.62,
+            "p3_off_ms": 9424.34,
+            "p3_speedup_x": 1.028,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "p3_on_ms": 9168.18,
+            "p3_off_ms": 9436.7,
+            "p3_speedup_x": 1.029,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2060,
+            "prompt_n": 2060,
+            "p3_on_ms": 9196.82,
+            "p3_off_ms": 9484.32,
+            "p3_speedup_x": 1.031,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "p3_on_ms": 9240.59,
+            "p3_off_ms": 11297.74,
+            "p3_speedup_x": 1.223,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4084,
+            "prompt_n": 4084,
+            "p3_on_ms": 9940.01,
+            "p3_off_ms": 18313.42,
+            "p3_speedup_x": 1.842,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "p3_on_ms": 9941.21,
+            "p3_off_ms": 18340.87,
+            "p3_speedup_x": 1.845,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4108,
+            "prompt_n": 4108,
+            "p3_on_ms": 10018.16,
+            "p3_off_ms": 18422.1,
+            "p3_speedup_x": 1.839,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "p3_on_ms": 10209.63,
+            "p3_off_ms": 20718.49,
+            "p3_speedup_x": 2.029,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "p3_on_ms": 10431.22,
+            "p3_off_ms": 24043.67,
+            "p3_speedup_x": 2.305,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          }
+        ]
+      },
+      "p3_on_coalesce": {
+        "K8": {
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 4426.19,
+            "prompt_tok_s": 57.84,
+            "predicted_tok_s": 20.01,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4216.1,
+                "wait_load_ms": 3934.6,
+                "compute_ms": 281.4
+              }
+            ],
+            "output_prefix": " bandwidth-19 bandwidth-19 bandwidth-19 bandwidth-19"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 4504.73,
+            "prompt_tok_s": 113.66,
+            "predicted_tok_s": 19.25,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4278.3,
+                "wait_load_ms": 3793.8,
+                "compute_ms": 484.4
+              }
+            ],
+            "output_prefix": " fragmentation memory telemetry coherence jitter_55_55_55_5"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "prompt_ms": 4594.68,
+            "prompt_tok_s": 167.15,
+            "predicted_tok_s": 19.46,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4355.1,
+                "wait_load_ms": 3557.4,
+                "compute_ms": 797.6
+              }
+            ],
+            "output_prefix": "_10_16_16_16_16_"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 4722.02,
+            "prompt_tok_s": 216.86,
+            "predicted_tok_s": 18.66,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4471.7,
+                "wait_load_ms": 3438.7,
+                "compute_ms": 1032.9
+              }
+            ],
+            "output_prefix": "54_5500_5500_550"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 5172.34,
+            "prompt_tok_s": 395.95,
+            "predicted_tok_s": 19.28,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 4890.4,
+                "wait_load_ms": 2686.7,
+                "compute_ms": 2203.6
+              }
+            ],
+            "output_prefix": "_10_34_55_55_55_"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 5279.13,
+            "prompt_tok_s": 436.44,
+            "predicted_tok_s": 17.59,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 5,
+                "wall_ms": 4986.0,
+                "wait_load_ms": 2420.4,
+                "compute_ms": 2565.5
+              }
+            ],
+            "output_prefix": " latency.\nboundary isolation isolation_1_2_3_4_5"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 6119.0,
+            "prompt_tok_s": 669.39,
+            "predicted_tok_s": 19.92,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 5772.2,
+                "wait_load_ms": 1153.4,
+                "compute_ms": 4618.8
+              }
+            ],
+            "output_prefix": " workload<|channel>thought\n<channel|>Based on the technical observations provided, the main bottleneck is"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 6418.32,
+            "prompt_tok_s": 722.93,
+            "predicted_tok_s": 17.56,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 6026.9,
+                "wait_load_ms": 668.5,
+                "compute_ms": 5358.3
+              }
+            ],
+            "output_prefix": " overlap variance.\n<|channel>thought\n<channel|>Based on the technical observations provided, the"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "prompt_ms": 6698.19,
+            "prompt_tok_s": 776.33,
+            "predicted_tok_s": 18.39,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 11,
+                "wall_ms": 6275.3,
+                "wait_load_ms": 253.6,
+                "compute_ms": 6021.6
+              }
+            ],
+            "output_prefix": "_18_2_2_2_2_2_2_"
+          }
+        },
+        "K4": {
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 4360.06,
+            "prompt_tok_s": 58.71,
+            "predicted_tok_s": 29.17,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4202.4,
+                "wait_load_ms": 3946.8,
+                "compute_ms": 255.5
+              }
+            ],
+            "output_prefix": " bandwidth-to-instruction-ratio-of-instruction-set-of-"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 4440.38,
+            "prompt_tok_s": 115.31,
+            "predicted_tok_s": 30.76,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4275.4,
+                "wait_load_ms": 3829.5,
+                "compute_ms": 445.7
+              }
+            ],
+            "output_prefix": "_19_fragmentation_memory_19_____"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 4673.0,
+            "prompt_tok_s": 219.13,
+            "predicted_tok_s": 31.94,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4477.3,
+                "wait_load_ms": 3530.7,
+                "compute_ms": 946.5
+              }
+            ],
+            "output_prefix": "51_0_0_0_0_0_0_0"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 5127.93,
+            "prompt_tok_s": 399.38,
+            "predicted_tok_s": 31.74,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 4898.1,
+                "wait_load_ms": 2867.6,
+                "compute_ms": 2030.4
+              }
+            ],
+            "output_prefix": "_34_34_34_34_34_"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 5259.47,
+            "prompt_tok_s": 438.07,
+            "predicted_tok_s": 30.61,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 5,
+                "wall_ms": 5021.2,
+                "wait_load_ms": 2662.4,
+                "compute_ms": 2358.7
+              }
+            ],
+            "output_prefix": " latency.\n execution latency scheduler boundary_11_2_2_2"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 6151.51,
+            "prompt_tok_s": 665.85,
+            "predicted_tok_s": 29.75,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 5843.2,
+                "wait_load_ms": 1536.8,
+                "compute_ms": 4306.3
+              }
+            ],
+            "output_prefix": " workload footprint even.\n<|channel>thought\n<channel|>Based on the technical observations provided,"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 6320.65,
+            "prompt_tok_s": 734.1,
+            "predicted_tok_s": 30.7,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 5990.2,
+                "wait_load_ms": 1065.7,
+                "compute_ms": 4924.4
+              }
+            ],
+            "output_prefix": " overlap variance entropy.\n<|channel>thought\n<channel|>Based on the technical observations provided,"
+          }
+        },
+        "K2": {
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "prompt_ms": 4333.55,
+            "prompt_tok_s": 59.07,
+            "predicted_tok_s": 42.47,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4202.3,
+                "wait_load_ms": 3976.8,
+                "compute_ms": 225.4
+              }
+            ],
+            "output_prefix": "_512_30_em__e_e__"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "prompt_ms": 4425.3,
+            "prompt_tok_s": 115.7,
+            "predicted_tok_s": 39.21,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 4278.8,
+                "wait_load_ms": 3861.0,
+                "compute_ms": 417.7
+              }
+            ],
+            "output_prefix": "_19_jitter_19_10-19-1"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "prompt_ms": 4517.35,
+            "prompt_tok_s": 170.01,
+            "predicted_tok_s": 38.6,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4353.9,
+                "wait_load_ms": 3687.5,
+                "compute_ms": 666.4
+              }
+            ],
+            "output_prefix": "_16_0.\nqueue execution latency-20_0_"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "prompt_ms": 4637.83,
+            "prompt_tok_s": 220.79,
+            "predicted_tok_s": 39.77,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 4466.7,
+                "wait_load_ms": 3570.9,
+                "compute_ms": 895.7
+              }
+            ],
+            "output_prefix": "641_48_2_2_48_2_"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "prompt_ms": 5093.8,
+            "prompt_tok_s": 402.06,
+            "predicted_tok_s": 40.42,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 4892.0,
+                "wait_load_ms": 2969.1,
+                "compute_ms": 1922.8
+              }
+            ],
+            "output_prefix": "_32_5_5_5_5_5_5_"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "prompt_ms": 5286.19,
+            "prompt_tok_s": 435.85,
+            "predicted_tok_s": 38.33,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 5,
+                "wall_ms": 5072.7,
+                "wait_load_ms": 2805.5,
+                "compute_ms": 2267.1
+              }
+            ],
+            "output_prefix": ".\n-\n**Note:** This is is a technical observation of a\n"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "prompt_ms": 6022.41,
+            "prompt_tok_s": 680.13,
+            "predicted_tok_s": 38.03,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 5739.4,
+                "wait_load_ms": 1689.5,
+                "compute_ms": 4049.8
+              }
+            ],
+            "output_prefix": " workload footprint de_15_5_15_15_1"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "prompt_ms": 6335.17,
+            "prompt_tok_s": 732.42,
+            "predicted_tok_s": 37.77,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 6029.3,
+                "wait_load_ms": 1344.1,
+                "compute_ms": 4685.1
+              }
+            ],
+            "output_prefix": " overlap variance entropy.\narchitecture heterogeneous overlap_4_4_4_4"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "prompt_ms": 6527.57,
+            "prompt_tok_s": 796.62,
+            "predicted_tok_s": 40.28,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 11,
+                "wall_ms": 6195.9,
+                "wait_load_ms": 918.2,
+                "compute_ms": 5277.7
+              }
+            ],
+            "output_prefix": "_18, scheduler-boundary-isolation-queue-execution-latency-"
+          }
+        }
+      },
+      "matrix_coalesce": {
+        "K8": [
+          {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "p3_coalesce_ms": 4426.19,
+            "p3_uncoalesced_ms": 4341.56,
+            "coalesce_saved_ms": -84.63,
+            "p3_off_ms": 3305.11,
+            "p3_coalesce_speedup_vs_off_x": 0.747,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "p3_coalesce_ms": 4504.73,
+            "p3_uncoalesced_ms": 8585.95,
+            "coalesce_saved_ms": 4081.22,
+            "p3_off_ms": 3660.77,
+            "p3_coalesce_speedup_vs_off_x": 0.813,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "p3_coalesce_ms": 4594.68,
+            "p3_uncoalesced_ms": 8704.03,
+            "coalesce_saved_ms": 4109.35,
+            "p3_off_ms": 6593.53,
+            "p3_coalesce_speedup_vs_off_x": 1.435,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "p3_coalesce_ms": 4722.02,
+            "p3_uncoalesced_ms": 8784.38,
+            "coalesce_saved_ms": 4062.36,
+            "p3_off_ms": 6938.55,
+            "p3_coalesce_speedup_vs_off_x": 1.469,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "p3_coalesce_ms": 5172.34,
+            "p3_uncoalesced_ms": 9225.62,
+            "coalesce_saved_ms": 4053.28,
+            "p3_off_ms": 13405.3,
+            "p3_coalesce_speedup_vs_off_x": 2.592,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "p3_coalesce_ms": 5279.13,
+            "p3_uncoalesced_ms": 9353.59,
+            "coalesce_saved_ms": 4074.46,
+            "p3_off_ms": 16338.94,
+            "p3_coalesce_speedup_vs_off_x": 3.095,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "p3_coalesce_ms": 6119.0,
+            "p3_uncoalesced_ms": 10061.15,
+            "coalesce_saved_ms": 3942.15,
+            "p3_off_ms": 26105.88,
+            "p3_coalesce_speedup_vs_off_x": 4.266,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "p3_coalesce_ms": 6418.32,
+            "p3_uncoalesced_ms": 10602.57,
+            "coalesce_saved_ms": 4184.25,
+            "p3_off_ms": 30041.74,
+            "p3_coalesce_speedup_vs_off_x": 4.681,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "p3_coalesce_ms": 6698.19,
+            "p3_uncoalesced_ms": 11353.76,
+            "coalesce_saved_ms": 4655.57,
+            "p3_off_ms": 34711.17,
+            "p3_coalesce_speedup_vs_off_x": 5.182,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          }
+        ],
+        "K4": [
+          {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "p3_coalesce_ms": 4360.06,
+            "p3_uncoalesced_ms": 4310.01,
+            "coalesce_saved_ms": -50.05,
+            "p3_off_ms": 2633.94,
+            "p3_coalesce_speedup_vs_off_x": 0.604,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "p3_coalesce_ms": 4440.38,
+            "p3_uncoalesced_ms": 8555.96,
+            "coalesce_saved_ms": 4115.58,
+            "p3_off_ms": 3096.68,
+            "p3_coalesce_speedup_vs_off_x": 0.697,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "p3_coalesce_ms": 4673.0,
+            "p3_uncoalesced_ms": 8765.71,
+            "coalesce_saved_ms": 4092.71,
+            "p3_off_ms": 5832.34,
+            "p3_coalesce_speedup_vs_off_x": 1.248,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "p3_coalesce_ms": 5127.93,
+            "p3_uncoalesced_ms": 9192.28,
+            "coalesce_saved_ms": 4064.35,
+            "p3_off_ms": 11326.41,
+            "p3_coalesce_speedup_vs_off_x": 2.209,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "p3_coalesce_ms": 5259.47,
+            "p3_uncoalesced_ms": 9286.3,
+            "coalesce_saved_ms": 4026.83,
+            "p3_off_ms": 13698.47,
+            "p3_coalesce_speedup_vs_off_x": 2.605,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "p3_coalesce_ms": 6151.51,
+            "p3_uncoalesced_ms": 9996.66,
+            "coalesce_saved_ms": 3845.15,
+            "p3_off_ms": 21842.75,
+            "p3_coalesce_speedup_vs_off_x": 3.551,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "p3_coalesce_ms": 6320.65,
+            "p3_uncoalesced_ms": 10237.06,
+            "coalesce_saved_ms": 3916.41,
+            "p3_off_ms": 24868.09,
+            "p3_coalesce_speedup_vs_off_x": 3.934,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          }
+        ],
+        "K2": [
+          {
+            "target_tokens": 256,
+            "prompt_n": 256,
+            "p3_coalesce_ms": 4333.55,
+            "p3_uncoalesced_ms": 4289.61,
+            "coalesce_saved_ms": -43.94,
+            "p3_off_ms": 2107.78,
+            "p3_coalesce_speedup_vs_off_x": 0.486,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 512,
+            "p3_coalesce_ms": 4425.3,
+            "p3_uncoalesced_ms": 8532.32,
+            "coalesce_saved_ms": 4107.02,
+            "p3_off_ms": 2541.42,
+            "p3_coalesce_speedup_vs_off_x": 0.574,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 768,
+            "p3_coalesce_ms": 4517.35,
+            "p3_uncoalesced_ms": 8897.05,
+            "coalesce_saved_ms": 4379.7,
+            "p3_off_ms": 4426.25,
+            "p3_coalesce_speedup_vs_off_x": 0.98,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1024,
+            "p3_coalesce_ms": 4637.83,
+            "p3_uncoalesced_ms": 9134.24,
+            "coalesce_saved_ms": 4496.41,
+            "p3_off_ms": 4840.81,
+            "p3_coalesce_speedup_vs_off_x": 1.044,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2048,
+            "p3_coalesce_ms": 5093.8,
+            "p3_uncoalesced_ms": 9168.18,
+            "coalesce_saved_ms": 4074.38,
+            "p3_off_ms": 9436.7,
+            "p3_coalesce_speedup_vs_off_x": 1.853,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2304,
+            "p3_coalesce_ms": 5286.19,
+            "p3_uncoalesced_ms": 9240.59,
+            "coalesce_saved_ms": 3954.4,
+            "p3_off_ms": 11297.74,
+            "p3_coalesce_speedup_vs_off_x": 2.137,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4096,
+            "p3_coalesce_ms": 6022.41,
+            "p3_uncoalesced_ms": 9941.21,
+            "coalesce_saved_ms": 3918.8,
+            "p3_off_ms": 18340.87,
+            "p3_coalesce_speedup_vs_off_x": 3.045,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4640,
+            "p3_coalesce_ms": 6335.17,
+            "p3_uncoalesced_ms": 10209.63,
+            "coalesce_saved_ms": 3874.46,
+            "p3_off_ms": 20718.49,
+            "p3_coalesce_speedup_vs_off_x": 3.27,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5200,
+            "p3_coalesce_ms": 6527.57,
+            "p3_uncoalesced_ms": 10431.22,
+            "coalesce_saved_ms": 3903.65,
+            "p3_off_ms": 24043.67,
+            "p3_coalesce_speedup_vs_off_x": 3.683,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          }
+        ]
+      },
+      "natural_language_parity": {
+        "prompt": "Answer concisely in plain English: what are the three primary bottlenecks when running a 30B sparse Mixture-of-Experts language model on a 4 GB GPU over PCIe Gen3 x4 with DDR4 host memory?",
+        "p3_on_output": " own-side/thought-study-process-step-by-step-step-by-step-step-by-step-step-by-",
+        "p3_off_output": " own-up-<channel|>Running a 30B sparse MoE model on a 4 GB GPU via a slow PCIe Gen3 x4 interface creates these",
+        "exact_match": false
+      }
+    },
+    "qwen36": {
+      "p3_on": {
+        "K8": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 63,
+            "prompt_ms": 6023.63,
+            "prompt_tok_s": 10.46,
+            "predicted_tok_s": 25.63,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5895.1,
+                "wait_load_ms": 5736.0,
+                "compute_ms": 159.1
+              }
+            ],
+            "output_prefix": " jitter roofline_19 fragmentation memory telemetry coherence jitter roofline_19"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "prompt_ms": 6034.15,
+            "prompt_tok_s": 21.05,
+            "predicted_tok_s": 28.15,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5906.4,
+                "wait_load_ms": 5679.3,
+                "compute_ms": 227.1
+              }
+            ],
+            "output_prefix": " pipeline workload footprint node bandwidth instrumentation pipeline workload footprint node.\nlayer synchronization grad"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 6055.84,
+            "prompt_tok_s": 42.11,
+            "predicted_tok_s": 25.39,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5919.7,
+                "wait_load_ms": 5584.8,
+                "compute_ms": 334.8
+              }
+            ],
+            "output_prefix": " footprint node_68 bandwidth instrumentation pipeline workload footprint node bandwidth instrumentation pipeline workloa"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 383,
+            "prompt_ms": 6121.97,
+            "prompt_tok_s": 62.56,
+            "predicted_tok_s": 17.51,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5970.8,
+                "wait_load_ms": 5548.6,
+                "compute_ms": 422.1
+              }
+            ],
+            "output_prefix": " fragmentation memory.\nkernel residency allocation histogram_64 prefetch deterministic kernel residency allocation"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "prompt_ms": 6108.53,
+            "prompt_tok_s": 81.69,
+            "predicted_tok_s": 23.28,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5968.8,
+                "wait_load_ms": 5468.7,
+                "compute_ms": 500.1
+              }
+            ],
+            "output_prefix": " mirror architecture_48 heterogeneous overlap variance entropy mirror architecture heterogeneous overlap variance entrop"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 6115.07,
+            "prompt_tok_s": 83.56,
+            "predicted_tok_s": 23.41,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5978.7,
+                "wait_load_ms": 5468.7,
+                "compute_ms": 510.0
+              }
+            ],
+            "output_prefix": " overlap variance entropy mirror architecture.\nroofline fragmentation memory telemetry_64 coherence"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "prompt_ms": 6285.46,
+            "prompt_tok_s": 83.21,
+            "predicted_tok_s": 23.68,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5978.7,
+                "wait_load_ms": 5449.1,
+                "compute_ms": 529.6
+              }
+            ],
+            "output_prefix": "_64 coherence jitter roofline fragmentation memory telemetry coherence jitter roof noise.\n\n"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "prompt_ms": 12099.61,
+            "prompt_tok_s": 63.39,
+            "predicted_tok_s": 25.38,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5932.8,
+                "wait_load_ms": 5585.3,
+                "compute_ms": 347.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5983.8,
+                "wait_load_ms": 5460.2,
+                "compute_ms": 523.5
+              }
+            ],
+            "output_prefix": "46 boundary isolation queue execution latency scheduler boundary isolation queue execution latency.\nquant"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 12148.72,
+            "prompt_tok_s": 84.21,
+            "predicted_tok_s": 24.46,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5974.4,
+                "wait_load_ms": 5450.6,
+                "compute_ms": 523.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5988.2,
+                "wait_load_ms": 5457.3,
+                "compute_ms": 530.9
+              }
+            ],
+            "output_prefix": " prefetch deterministic kernel residency.\npipeline workload footprint node_44 bandwidth instrumentation pipeline"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2035,
+            "prompt_ms": 12377.61,
+            "prompt_tok_s": 164.41,
+            "predicted_tok_s": 23.94,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 6200.0,
+                "wait_load_ms": 4661.7,
+                "compute_ms": 1538.3
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5977.6,
+                "wait_load_ms": 5440.2,
+                "compute_ms": 537.3
+              }
+            ],
+            "output_prefix": " calibration journal quantization yielding graph p3_qwen36\n\n<think>\nHere"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 12405.86,
+            "prompt_tok_s": 165.0,
+            "predicted_tok_s": 26.8,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 6194.2,
+                "wait_load_ms": 4645.0,
+                "compute_ms": 1549.1
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5999.3,
+                "wait_load_ms": 5454.5,
+                "compute_ms": 544.7
+              }
+            ],
+            "output_prefix": "ogeneous overlap variance entropy_4 mirror coherence jitter roofline fragmentation memory telemetry coherence jitter"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2059,
+            "prompt_ms": 12465.64,
+            "prompt_tok_s": 165.17,
+            "predicted_tok_s": 23.27,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6236.9,
+                "wait_load_ms": 4594.6,
+                "compute_ms": 1642.2
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6010.5,
+                "wait_load_ms": 5468.0,
+                "compute_ms": 542.5
+              }
+            ],
+            "output_prefix": " mirror architecture heterogeneous overlap variance entropy.\ncoherence jitter roofline fragmentation_2"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 12592.37,
+            "prompt_tok_s": 182.89,
+            "predicted_tok_s": 23.24,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6369.8,
+                "wait_load_ms": 4443.4,
+                "compute_ms": 1926.4
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6002.9,
+                "wait_load_ms": 5456.6,
+                "compute_ms": 546.3
+              }
+            ],
+            "output_prefix": " unified dispatch layer synchronization gradient\n\n<think>\nHere's a thinking process:\n\n1"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4083,
+            "prompt_ms": 13092.44,
+            "prompt_tok_s": 311.86,
+            "predicted_tok_s": 21.36,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 6822.7,
+                "wait_load_ms": 3141.2,
+                "compute_ms": 3681.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6011.7,
+                "wait_load_ms": 5455.2,
+                "compute_ms": 556.4
+              }
+            ],
+            "output_prefix": " mirror.\njitter roofline fragmentation memory_21 telemetry coherence jitter timing"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 12966.53,
+            "prompt_tok_s": 315.81,
+            "predicted_tok_s": 23.28,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 6691.3,
+                "wait_load_ms": 3058.1,
+                "compute_ms": 3633.1
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6014.1,
+                "wait_load_ms": 5468.1,
+                "compute_ms": 546.0
+              }
+            ],
+            "output_prefix": " telemetry coherence jitter timing_37 roofline fragmentation memory telemetry coherence jitter roofline"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4107,
+            "prompt_ms": 13033.61,
+            "prompt_tok_s": 315.11,
+            "predicted_tok_s": 21.72,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 6758.6,
+                "wait_load_ms": 3003.3,
+                "compute_ms": 3755.3
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6005.6,
+                "wait_load_ms": 5452.1,
+                "compute_ms": 553.4
+              }
+            ],
+            "output_prefix": " fragmentation memory.\nkernel residency allocation histogram_37 prefetch deterministic domain_1"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 13131.52,
+            "prompt_tok_s": 353.27,
+            "predicted_tok_s": 23.54,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 9,
+                "wall_ms": 6839.8,
+                "wait_load_ms": 2533.6,
+                "compute_ms": 4306.1
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6017.4,
+                "wait_load_ms": 5457.9,
+                "compute_ms": 559.4
+              }
+            ],
+            "output_prefix": " scheduler boundary_33 isolation queue execution\n\n<think>\nHere's a thinking process"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "prompt_ms": 13388.62,
+            "prompt_tok_s": 388.31,
+            "predicted_tok_s": 23.86,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 7067.6,
+                "wait_load_ms": 2069.4,
+                "compute_ms": 4998.2
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6028.6,
+                "wait_load_ms": 5466.5,
+                "compute_ms": 562.1
+              }
+            ],
+            "output_prefix": " allocation on\n\n<think>\nHere's a thinking process:\n\n1.  **"
+          }
+        },
+        "K4": {
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "prompt_ms": 6083.88,
+            "prompt_tok_s": 20.87,
+            "predicted_tok_s": 38.41,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5902.8,
+                "wait_load_ms": 5720.5,
+                "compute_ms": 182.3
+              }
+            ],
+            "output_prefix": "ing pipeline workload footprint node bandwidth instrumentation pipeline workload footprint node.\ntelemetry coherence"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 6065.33,
+            "prompt_tok_s": 42.04,
+            "predicted_tok_s": 37.15,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5947.7,
+                "wait_load_ms": 5664.1,
+                "compute_ms": 283.5
+              }
+            ],
+            "output_prefix": " node_65 pipeline bandwidth instrumentation pipeline workload node pipeline bandwidth instrumentation pipeline workload "
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "prompt_ms": 6168.23,
+            "prompt_tok_s": 80.9,
+            "predicted_tok_s": 34.62,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6051.5,
+                "wait_load_ms": 5557.7,
+                "compute_ms": 493.7
+              }
+            ],
+            "output_prefix": " mirror architecture_48 heterogeneous overlap variance entropy mirror architecture heterogeneous overlap variance entrop"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 6112.03,
+            "prompt_tok_s": 83.61,
+            "predicted_tok_s": 34.79,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5995.9,
+                "wait_load_ms": 5516.7,
+                "compute_ms": 479.2
+              }
+            ],
+            "output_prefix": " overlap variance entropy mirror architecture.\nroofline fragmentation memory telemetry_64 coherence"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "prompt_ms": 6236.89,
+            "prompt_tok_s": 83.86,
+            "predicted_tok_s": 33.55,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6001.4,
+                "wait_load_ms": 5525.5,
+                "compute_ms": 475.9
+              }
+            ],
+            "output_prefix": "_64 coherence jitter roofline fragmentation memory telemetry coherence jitter roofline fragmentation memory"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 12189.2,
+            "prompt_tok_s": 83.93,
+            "predicted_tok_s": 35.91,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6017.1,
+                "wait_load_ms": 5533.2,
+                "compute_ms": 483.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5999.3,
+                "wait_load_ms": 5525.4,
+                "compute_ms": 473.9
+              }
+            ],
+            "output_prefix": " prefetch deterministic kernel residency.\npipeline workload footprint node_44 bandwidth instrumentation pipeline"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 12508.59,
+            "prompt_tok_s": 163.65,
+            "predicted_tok_s": 34.56,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 6300.0,
+                "wait_load_ms": 4897.4,
+                "compute_ms": 1402.6
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6016.7,
+                "wait_load_ms": 5521.4,
+                "compute_ms": 495.2
+              }
+            ],
+            "output_prefix": "ogeneous overlap variance entropy_4 mirror architecture heterogeneous overlap variance entropy mirror architecture heter"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 12609.82,
+            "prompt_tok_s": 182.64,
+            "predicted_tok_s": 36.28,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6363.1,
+                "wait_load_ms": 4648.3,
+                "compute_ms": 1714.7
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6054.8,
+                "wait_load_ms": 5508.5,
+                "compute_ms": 546.2
+              }
+            ],
+            "output_prefix": " unified dispatch layer synchronization\n\n<think>\n\n</think>\n\nBased on the technical observations provided,"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 13064.98,
+            "prompt_tok_s": 313.43,
+            "predicted_tok_s": 34.43,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 6769.4,
+                "wait_load_ms": 3389.6,
+                "compute_ms": 3379.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6066.6,
+                "wait_load_ms": 5511.7,
+                "compute_ms": 554.8
+              }
+            ],
+            "output_prefix": " telemetry coherence jitter roofline fragmentation memory telemetry coherence jitter roofline fragmentation memory.\n"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 13227.62,
+            "prompt_tok_s": 350.71,
+            "predicted_tok_s": 34.24,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 9,
+                "wall_ms": 6959.2,
+                "wait_load_ms": 2966.3,
+                "compute_ms": 3992.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6015.5,
+                "wait_load_ms": 5500.0,
+                "compute_ms": 515.4
+              }
+            ],
+            "output_prefix": " scheduler boundary_33 isolation queue execution\n\n<think>\n\n</think>\n\nThe input provided"
+          }
+        },
+        "K2": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 63,
+            "prompt_ms": 5994.42,
+            "prompt_tok_s": 10.51,
+            "predicted_tok_s": 49.45,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5898.1,
+                "wait_load_ms": 5775.4,
+                "compute_ms": 122.6
+              }
+            ],
+            "output_prefix": " variance_3 entropy mirror architecture heterogeneous overlap\n\n<think>\n\n</think>\n\n**\n\nrun"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "prompt_ms": 6022.7,
+            "prompt_tok_s": 21.09,
+            "predicted_tok_s": 49.92,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5928.2,
+                "wait_load_ms": 5759.8,
+                "compute_ms": 168.3
+              }
+            ],
+            "output_prefix": " queue network_60 network_60 unified dispatch queue network_60"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 6046.47,
+            "prompt_tok_s": 42.17,
+            "predicted_tok_s": 45.0,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5948.6,
+                "wait_load_ms": 5685.7,
+                "compute_ms": 262.8
+              }
+            ],
+            "output_prefix": " node bandwidth_bandwidth_16 workload node_bandwidth_16_bandwidth"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 383,
+            "prompt_ms": 6064.01,
+            "prompt_tok_s": 63.16,
+            "predicted_tok_s": 45.79,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5961.7,
+                "wait_load_ms": 5629.3,
+                "compute_ms": 332.4
+              }
+            ],
+            "output_prefix": " fragmentation memory.\n\n<think>\nHere's a thinking process (assuming the user wants"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "prompt_ms": 6170.25,
+            "prompt_tok_s": 80.87,
+            "predicted_tok_s": 43.73,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6070.0,
+                "wait_load_ms": 5575.1,
+                "compute_ms": 494.9
+              }
+            ],
+            "output_prefix": " mirror_34 mirror architecture heterogeneous overlap variance variance entropy mirror architecture heterogeneous overlap"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 6077.42,
+            "prompt_tok_s": 84.08,
+            "predicted_tok_s": 42.94,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5978.2,
+                "wait_load_ms": 5559.3,
+                "compute_ms": 418.8
+              }
+            ],
+            "output_prefix": " overlap variance entropy mirror architecture.\ndeterministic kernel residency_49_pref"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "prompt_ms": 6178.69,
+            "prompt_tok_s": 84.65,
+            "predicted_tok_s": 44.42,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5997.7,
+                "wait_load_ms": 5578.9,
+                "compute_ms": 418.7
+              }
+            ],
+            "output_prefix": "_19_teeth.\n\n<think>\n<think>\n\n</think>\nThe following is"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "prompt_ms": 12099.86,
+            "prompt_tok_s": 63.39,
+            "predicted_tok_s": 42.95,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5958.4,
+                "wait_load_ms": 5700.4,
+                "compute_ms": 258.0
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5988.7,
+                "wait_load_ms": 5566.4,
+                "compute_ms": 422.3
+              }
+            ],
+            "output_prefix": "24676 <think>\nHere's a thinking sequence\n\n# The"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 12162.35,
+            "prompt_tok_s": 84.11,
+            "predicted_tok_s": 42.98,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5997.8,
+                "wait_load_ms": 5577.2,
+                "compute_ms": 420.6
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6009.7,
+                "wait_load_ms": 5582.6,
+                "compute_ms": 427.0
+              }
+            ],
+            "output_prefix": " prefetch deterministic kernel residency.\nnode bandwidth instrumentation pipeline_37 pipeline pipeline pipeline"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2035,
+            "prompt_ms": 12438.43,
+            "prompt_tok_s": 163.61,
+            "predicted_tok_s": 44.31,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 6246.6,
+                "wait_load_ms": 5012.0,
+                "compute_ms": 1234.6
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6016.3,
+                "wait_load_ms": 5568.4,
+                "compute_ms": 447.9
+              }
+            ],
+            "output_prefix": " calibration journal quantfunctionals.\nheterogeneous overlap variance_entropy_100"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 12401.88,
+            "prompt_tok_s": 165.06,
+            "predicted_tok_s": 41.72,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 3,
+                "wall_ms": 6232.6,
+                "wait_load_ms": 4994.0,
+                "compute_ms": 1238.5
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5996.3,
+                "wait_load_ms": 5564.1,
+                "compute_ms": 432.2
+              }
+            ],
+            "output_prefix": "ogeneous overlap variance entropy_48 mirror architecture heterogeneous overlap variance entropy mirror architecture hete"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2059,
+            "prompt_ms": 12467.88,
+            "prompt_tok_s": 165.14,
+            "predicted_tok_s": 44.02,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6249.7,
+                "wait_load_ms": 4932.4,
+                "compute_ms": 1317.2
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6042.4,
+                "wait_load_ms": 5602.2,
+                "compute_ms": 440.1
+              }
+            ],
+            "output_prefix": " mirror architecture heterogeneous overlap variance entropy mirror architecture\nheterogeneous overlap variance entropy_1"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 12503.51,
+            "prompt_tok_s": 184.19,
+            "predicted_tok_s": 38.92,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6333.0,
+                "wait_load_ms": 4825.1,
+                "compute_ms": 1507.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5990.5,
+                "wait_load_ms": 5552.1,
+                "compute_ms": 438.4
+              }
+            ],
+            "output_prefix": " unified dispatch layer synchronization gradient"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4083,
+            "prompt_ms": 13159.1,
+            "prompt_tok_s": 310.28,
+            "predicted_tok_s": 42.55,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 6946.7,
+                "wait_load_ms": 3883.6,
+                "compute_ms": 3063.0
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6004.7,
+                "wait_load_ms": 5537.5,
+                "compute_ms": 467.2
+              }
+            ],
+            "output_prefix": " mirror.\n<think>\n\n\n ### The question is a quiz or quiz"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 12859.0,
+            "prompt_tok_s": 318.45,
+            "predicted_tok_s": 44.83,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 7,
+                "wall_ms": 6657.6,
+                "wait_load_ms": 3726.7,
+                "compute_ms": 2930.9
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5988.2,
+                "wait_load_ms": 5531.7,
+                "compute_ms": 456.4
+              }
+            ],
+            "output_prefix": " telemetry coherence roofline fragmentation memory telemetry coherence jitter roofline fragmentation memory telemetry co"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4107,
+            "prompt_ms": 12918.64,
+            "prompt_tok_s": 317.91,
+            "predicted_tok_s": 42.08,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 6707.6,
+                "wait_load_ms": 3667.8,
+                "compute_ms": 3039.8
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5995.3,
+                "wait_load_ms": 5537.5,
+                "compute_ms": 457.7
+              }
+            ],
+            "output_prefix": " fragmentation memory.\nkernel residency allocation histogram_35 histogram prefetch deterministic kernel residency"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 13032.97,
+            "prompt_tok_s": 355.94,
+            "predicted_tok_s": 44.73,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 9,
+                "wall_ms": 6810.1,
+                "wait_load_ms": 3346.5,
+                "compute_ms": 3463.6
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5998.5,
+                "wait_load_ms": 5534.5,
+                "compute_ms": 464.0
+              }
+            ],
+            "output_prefix": " scheduler boundary_25 isolation queue execution latency scheduler technical_1_lat_lon_"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "prompt_ms": 13180.51,
+            "prompt_tok_s": 394.45,
+            "predicted_tok_s": 39.38,
+            "p3_invocations": 2,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 6933.1,
+                "wait_load_ms": 2986.9,
+                "compute_ms": 3946.1
+              },
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 6008.9,
+                "wait_load_ms": 5541.9,
+                "compute_ms": 466.9
+              }
+            ],
+            "output_prefix": " allocation histogram prefetch_63 deterministic kernel residency allocation histogram prefetch deterministic kernel resi"
+          }
+        }
+      },
+      "p3_off": {
+        "K8": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 63,
+            "prompt_ms": 2441.59,
+            "prompt_tok_s": 25.8,
+            "predicted_tok_s": 26.75,
+            "output_prefix": " jitter roofline_19 fragmentation memory telemetry coherence jitter roofline_19"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "prompt_ms": 2895.76,
+            "prompt_tok_s": 43.86,
+            "predicted_tok_s": 26.55,
+            "output_prefix": " pipeline workload footprint node bandwidth instrumentation pipeline workload footprint node.\nlayer synchronization grad"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 3608.79,
+            "prompt_tok_s": 70.66,
+            "predicted_tok_s": 24.97,
+            "output_prefix": " footprint node_68 bandwidth instrumentation pipeline workload footprint node bandwidth instrumentation pipeline workloa"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 383,
+            "prompt_ms": 3970.58,
+            "prompt_tok_s": 96.46,
+            "predicted_tok_s": 24.59,
+            "output_prefix": " fragmentation memory.\nkernel residency allocation histogram_64 prefetch deterministic kernel residency allocation"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "prompt_ms": 4213.78,
+            "prompt_tok_s": 118.42,
+            "predicted_tok_s": 23.96,
+            "output_prefix": " mirror architecture_48 heterogeneous overlap variance entropy mirror architecture heterogeneous overlap variance entrop"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 4228.11,
+            "prompt_tok_s": 120.86,
+            "predicted_tok_s": 27.07,
+            "output_prefix": " overlap variance entropy mirror architecture.\nroofline fragmentation memory telemetry_64 coherence"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "prompt_ms": 4357.54,
+            "prompt_tok_s": 120.02,
+            "predicted_tok_s": 23.1,
+            "output_prefix": "_64 coherence jitter roofline fragmentation memory telemetry coherence jitter roof noise.\n\n"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "prompt_ms": 7402.75,
+            "prompt_tok_s": 103.61,
+            "predicted_tok_s": 24.99,
+            "output_prefix": "46 boundary isolation queue execution latency scheduler boundary isolation queue execution latency.\nquant"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 8069.0,
+            "prompt_tok_s": 126.78,
+            "predicted_tok_s": 24.29,
+            "output_prefix": " prefetch deterministic kernel residency.\npipeline workload footprint node_44 bandwidth instrumentation pipeline"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2035,
+            "prompt_ms": 16318.21,
+            "prompt_tok_s": 124.71,
+            "predicted_tok_s": 22.97,
+            "output_prefix": " calibration journal quantization yielding graph benchmark context tag=p3_qwen36 target"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 16351.44,
+            "prompt_tok_s": 125.19,
+            "predicted_tok_s": 23.44,
+            "output_prefix": "ogeneous overlap variance entropy_4 mirror coherence jitter roofline fragmentation memory telemetry coherence jitter"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2059,
+            "prompt_ms": 16485.92,
+            "prompt_tok_s": 124.89,
+            "predicted_tok_s": 23.7,
+            "output_prefix": " mirror architecture heterogeneous\n\n<think>\nHere's a thinking process:\n\n1. "
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 20030.05,
+            "prompt_tok_s": 114.98,
+            "predicted_tok_s": 23.35,
+            "output_prefix": " unified dispatch layer synchronization gradient\n\n<think>\nHere's a thinking process:\n\n1"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4083,
+            "prompt_ms": 33249.19,
+            "prompt_tok_s": 122.8,
+            "predicted_tok_s": 23.74,
+            "output_prefix": " mirror.\njitter roofline fragmentation memory_21 telemetry coherence jitter roof"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 33267.08,
+            "prompt_tok_s": 123.09,
+            "predicted_tok_s": 23.96,
+            "output_prefix": " telemetry coherence jitter timing jitter roofline fragmentation memory telemetry coherence jitter roofline fragmentatio"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4107,
+            "prompt_ms": 33408.85,
+            "prompt_tok_s": 122.93,
+            "predicted_tok_s": 24.19,
+            "output_prefix": " fragmentation memory.\nkernel residency allocation histogram_37 prefetch deterministic domains\n\n<think>"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 38016.71,
+            "prompt_tok_s": 122.03,
+            "predicted_tok_s": 22.8,
+            "output_prefix": " scheduler boundary_33 isolation queue execution\n\n<think>\nHere's a thinking process"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "prompt_ms": 44763.48,
+            "prompt_tok_s": 116.14,
+            "predicted_tok_s": 24.56,
+            "output_prefix": " allocation\n\n<think>\n\n</think>\n\nBased on the technical observations provided, the input data"
+          }
+        },
+        "K4": {
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "prompt_ms": 1894.41,
+            "prompt_tok_s": 67.04,
+            "predicted_tok_s": 36.96,
+            "output_prefix": "ing pipeline workload footprint node bandwidth instrumentation pipeline workload footprint node.\ntelemetry coherence"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 2467.47,
+            "prompt_tok_s": 103.34,
+            "predicted_tok_s": 35.73,
+            "output_prefix": " node_65 pipeline bandwidth instrumentation pipeline workload node pipeline bandwidth instrumentation pipeline workload "
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "prompt_ms": 3118.1,
+            "prompt_tok_s": 160.03,
+            "predicted_tok_s": 35.42,
+            "output_prefix": " mirror architecture_48 heterogeneous overlap variance entropy mirror architecture heterogeneous overlap variance entrop"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 3128.85,
+            "prompt_tok_s": 163.32,
+            "predicted_tok_s": 35.06,
+            "output_prefix": " overlap variance entropy mirror architecture.\nroofline fragmentation memory telemetry_64 coherence"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "prompt_ms": 3198.33,
+            "prompt_tok_s": 163.52,
+            "predicted_tok_s": 33.91,
+            "output_prefix": "_64 coherence jitter roofline fragmentation memory telemetry coherence jitter roofline fragmentation memory"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 5959.83,
+            "prompt_tok_s": 171.65,
+            "predicted_tok_s": 37.17,
+            "output_prefix": " prefetch deterministic kernel residency.\npipeline workload footprint node_44 bandwidth instrumentation pipeline"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 12454.46,
+            "prompt_tok_s": 164.36,
+            "predicted_tok_s": 33.43,
+            "output_prefix": "ogeneous overlap variance entropy_4 mirror architecture heterogeneous overlap variance entropy mirror architecture heter"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 15281.23,
+            "prompt_tok_s": 150.71,
+            "predicted_tok_s": 36.26,
+            "output_prefix": " unified dispatch layer synchronization\n\n<think>\n\n</think>\n\nBased on the technical observations provided,"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 26266.07,
+            "prompt_tok_s": 155.9,
+            "predicted_tok_s": 34.96,
+            "output_prefix": " telemetry coherence jitter roofline fragmentation memory telemetry coherence jitter roofline fragmentation memory.\n"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 30016.02,
+            "prompt_tok_s": 154.55,
+            "predicted_tok_s": 35.12,
+            "output_prefix": " scheduler boundary_33 isolation queue execution latency scheduler boundary isolation queue execution lots of"
+          }
+        },
+        "K2": {
+          "64": {
+            "target_tokens": 64,
+            "prompt_n": 63,
+            "prompt_ms": 1037.69,
+            "prompt_tok_s": 60.71,
+            "predicted_tok_s": 49.88,
+            "output_prefix": " variance_3 entropy mirror architecture heterogeneous overlap\n\n<think>\n\n</think>\n\n**\n\nrun"
+          },
+          "128": {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "prompt_ms": 1321.97,
+            "prompt_tok_s": 96.07,
+            "predicted_tok_s": 48.98,
+            "output_prefix": " queue network_60 network_60 unified dispatch queue network_60"
+          },
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 1716.54,
+            "prompt_tok_s": 148.55,
+            "predicted_tok_s": 45.15,
+            "output_prefix": " node bandwidth_bandwidth_16 workload node_bandwidth_16_bandwidth"
+          },
+          "384": {
+            "target_tokens": 384,
+            "prompt_n": 383,
+            "prompt_ms": 2001.13,
+            "prompt_tok_s": 191.39,
+            "predicted_tok_s": 47.47,
+            "output_prefix": " fragmentation memory.\n\n<think>\nHere's a thinking process (assuming the user wants"
+          },
+          "500": {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "prompt_ms": 2259.13,
+            "prompt_tok_s": 220.88,
+            "predicted_tok_s": 43.3,
+            "output_prefix": " mirror_34 mirror architecture heterogeneous overlap variance variance entropy mirror architecture heterogeneous overlap"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 2272.73,
+            "prompt_tok_s": 224.84,
+            "predicted_tok_s": 42.2,
+            "output_prefix": " overlap variance entropy mirror architecture.\ndeterministic kernel residency_49_pref"
+          },
+          "524": {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "prompt_ms": 2325.07,
+            "prompt_tok_s": 224.94,
+            "predicted_tok_s": 46.72,
+            "output_prefix": "_19_teeth.\n\n<think>\n<think>\n\n</think>\nThe following is"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "prompt_ms": 3813.75,
+            "prompt_tok_s": 201.11,
+            "predicted_tok_s": 43.72,
+            "output_prefix": "24676 <think>\nHere's a thinking sequence\n\n# The"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 4394.91,
+            "prompt_tok_s": 232.77,
+            "predicted_tok_s": 44.2,
+            "output_prefix": " prefetch deterministic kernel residency.\nnode bandwidth instrumentation pipeline_37 pipeline pipeline pipeline"
+          },
+          "2036": {
+            "target_tokens": 2036,
+            "prompt_n": 2035,
+            "prompt_ms": 9309.53,
+            "prompt_tok_s": 218.59,
+            "predicted_tok_s": 43.07,
+            "output_prefix": " calibration journal quantomir (descentralicentralizado e no inicio do tempo"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 9276.7,
+            "prompt_tok_s": 220.66,
+            "predicted_tok_s": 46.43,
+            "output_prefix": "ogeneous overlap variance_14 mirror architecture heterogeneous overlap variance entropy mirror architecture heterogeneou"
+          },
+          "2060": {
+            "target_tokens": 2060,
+            "prompt_n": 2059,
+            "prompt_ms": 9378.06,
+            "prompt_tok_s": 219.56,
+            "predicted_tok_s": 44.06,
+            "output_prefix": " mirror architecture heterogeneous overlap variance entropy mirror.\n<think>\n\n\n\n\n[10"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 11353.79,
+            "prompt_tok_s": 202.84,
+            "predicted_tok_s": 43.39,
+            "output_prefix": " unified dispatch layer synchronization gradient a a a a a a a a a a a"
+          },
+          "4084": {
+            "target_tokens": 4084,
+            "prompt_n": 4083,
+            "prompt_ms": 20058.74,
+            "prompt_tok_s": 203.55,
+            "predicted_tok_s": 43.69,
+            "output_prefix": " mirror.\n<think>\n<think>: The user wants to identify the main bottleneck from"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 20040.64,
+            "prompt_tok_s": 204.33,
+            "predicted_tok_s": 41.53,
+            "output_prefix": " telemetry coherence jitter roofline fragmentation memory telemetry coherence jitter roof\n\n<think>\n<think>\n\n"
+          },
+          "4108": {
+            "target_tokens": 4108,
+            "prompt_n": 4107,
+            "prompt_ms": 20065.58,
+            "prompt_tok_s": 204.68,
+            "predicted_tok_s": 42.82,
+            "output_prefix": " fragmentation memory.\nkernel residency allocation histogram_46 prefetch deterministic kernel residency allocation"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 22949.94,
+            "prompt_tok_s": 202.14,
+            "predicted_tok_s": 42.68,
+            "output_prefix": " scheduler boundary_46 isolation queue execution latency scheduler boundary isolation queue execution latency scheduler"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "prompt_ms": 26918.0,
+            "prompt_tok_s": 193.14,
+            "predicted_tok_s": 41.73,
+            "output_prefix": " allocation histogram prefetch_91 determinis\n\n<think>\nThe following is a series"
+          }
+        }
+      },
+      "matrix": {
+        "K8": [
+          {
+            "target_tokens": 64,
+            "prompt_n": 63,
+            "p3_on_ms": 6023.63,
+            "p3_off_ms": 2441.59,
+            "p3_speedup_x": 0.405,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "p3_on_ms": 6034.15,
+            "p3_off_ms": 2895.76,
+            "p3_speedup_x": 0.48,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "p3_on_ms": 6055.84,
+            "p3_off_ms": 3608.79,
+            "p3_speedup_x": 0.596,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 384,
+            "prompt_n": 383,
+            "p3_on_ms": 6121.97,
+            "p3_off_ms": 3970.58,
+            "p3_speedup_x": 0.649,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "p3_on_ms": 6108.53,
+            "p3_off_ms": 4213.78,
+            "p3_speedup_x": 0.69,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "p3_on_ms": 6115.07,
+            "p3_off_ms": 4228.11,
+            "p3_speedup_x": 0.691,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "p3_on_ms": 6285.46,
+            "p3_off_ms": 4357.54,
+            "p3_speedup_x": 0.693,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "p3_on_ms": 12099.61,
+            "p3_off_ms": 7402.75,
+            "p3_speedup_x": 0.612,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "p3_on_ms": 12148.72,
+            "p3_off_ms": 8069.0,
+            "p3_speedup_x": 0.664,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 2036,
+            "prompt_n": 2035,
+            "p3_on_ms": 12377.61,
+            "p3_off_ms": 16318.21,
+            "p3_speedup_x": 1.318,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "p3_on_ms": 12405.86,
+            "p3_off_ms": 16351.44,
+            "p3_speedup_x": 1.318,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 2060,
+            "prompt_n": 2059,
+            "p3_on_ms": 12465.64,
+            "p3_off_ms": 16485.92,
+            "p3_speedup_x": 1.323,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "p3_on_ms": 12592.37,
+            "p3_off_ms": 20030.05,
+            "p3_speedup_x": 1.591,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 4084,
+            "prompt_n": 4083,
+            "p3_on_ms": 13092.44,
+            "p3_off_ms": 33249.19,
+            "p3_speedup_x": 2.54,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "p3_on_ms": 12966.53,
+            "p3_off_ms": 33267.08,
+            "p3_speedup_x": 2.566,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4108,
+            "prompt_n": 4107,
+            "p3_on_ms": 13033.61,
+            "p3_off_ms": 33408.85,
+            "p3_speedup_x": 2.563,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "p3_on_ms": 13131.52,
+            "p3_off_ms": 38016.71,
+            "p3_speedup_x": 2.895,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "p3_on_ms": 13388.62,
+            "p3_off_ms": 44763.48,
+            "p3_speedup_x": 3.343,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          }
+        ],
+        "K4": [
+          {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "p3_on_ms": 6083.88,
+            "p3_off_ms": 1894.41,
+            "p3_speedup_x": 0.311,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "p3_on_ms": 6065.33,
+            "p3_off_ms": 2467.47,
+            "p3_speedup_x": 0.407,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "p3_on_ms": 6168.23,
+            "p3_off_ms": 3118.1,
+            "p3_speedup_x": 0.506,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "p3_on_ms": 6112.03,
+            "p3_off_ms": 3128.85,
+            "p3_speedup_x": 0.512,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "p3_on_ms": 6236.89,
+            "p3_off_ms": 3198.33,
+            "p3_speedup_x": 0.513,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "p3_on_ms": 12189.2,
+            "p3_off_ms": 5959.83,
+            "p3_speedup_x": 0.489,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "p3_on_ms": 12508.59,
+            "p3_off_ms": 12454.46,
+            "p3_speedup_x": 0.996,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "p3_on_ms": 12609.82,
+            "p3_off_ms": 15281.23,
+            "p3_speedup_x": 1.212,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "p3_on_ms": 13064.98,
+            "p3_off_ms": 26266.07,
+            "p3_speedup_x": 2.01,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "p3_on_ms": 13227.62,
+            "p3_off_ms": 30016.02,
+            "p3_speedup_x": 2.269,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          }
+        ],
+        "K2": [
+          {
+            "target_tokens": 64,
+            "prompt_n": 63,
+            "p3_on_ms": 5994.42,
+            "p3_off_ms": 1037.69,
+            "p3_speedup_x": 0.173,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 128,
+            "prompt_n": 127,
+            "p3_on_ms": 6022.7,
+            "p3_off_ms": 1321.97,
+            "p3_speedup_x": 0.219,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "p3_on_ms": 6046.47,
+            "p3_off_ms": 1716.54,
+            "p3_speedup_x": 0.284,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 384,
+            "prompt_n": 383,
+            "p3_on_ms": 6064.01,
+            "p3_off_ms": 2001.13,
+            "p3_speedup_x": 0.33,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 500,
+            "prompt_n": 499,
+            "p3_on_ms": 6170.25,
+            "p3_off_ms": 2259.13,
+            "p3_speedup_x": 0.366,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "p3_on_ms": 6077.42,
+            "p3_off_ms": 2272.73,
+            "p3_speedup_x": 0.374,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 524,
+            "prompt_n": 523,
+            "p3_on_ms": 6178.69,
+            "p3_off_ms": 2325.07,
+            "p3_speedup_x": 0.376,
+            "p3_faster": false,
+            "p3_invocations": 1,
+            "tail_double_transfer": false,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "p3_on_ms": 12099.86,
+            "p3_off_ms": 3813.75,
+            "p3_speedup_x": 0.315,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "p3_on_ms": 12162.35,
+            "p3_off_ms": 4394.91,
+            "p3_speedup_x": 0.361,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": true
+          },
+          {
+            "target_tokens": 2036,
+            "prompt_n": 2035,
+            "p3_on_ms": 12438.43,
+            "p3_off_ms": 9309.53,
+            "p3_speedup_x": 0.748,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "p3_on_ms": 12401.88,
+            "p3_off_ms": 9276.7,
+            "p3_speedup_x": 0.748,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2060,
+            "prompt_n": 2059,
+            "p3_on_ms": 12467.88,
+            "p3_off_ms": 9378.06,
+            "p3_speedup_x": 0.752,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "p3_on_ms": 12503.51,
+            "p3_off_ms": 11353.79,
+            "p3_speedup_x": 0.908,
+            "p3_faster": false,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4084,
+            "prompt_n": 4083,
+            "p3_on_ms": 13159.1,
+            "p3_off_ms": 20058.74,
+            "p3_speedup_x": 1.524,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "p3_on_ms": 12859.0,
+            "p3_off_ms": 20040.64,
+            "p3_speedup_x": 1.558,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4108,
+            "prompt_n": 4107,
+            "p3_on_ms": 12918.64,
+            "p3_off_ms": 20065.58,
+            "p3_speedup_x": 1.553,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "p3_on_ms": 13032.97,
+            "p3_off_ms": 22949.94,
+            "p3_speedup_x": 1.761,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "p3_on_ms": 13180.51,
+            "p3_off_ms": 26918.0,
+            "p3_speedup_x": 2.042,
+            "p3_faster": true,
+            "p3_invocations": 2,
+            "tail_double_transfer": true,
+            "greedy_parity": false
+          }
+        ]
+      },
+      "p3_on_coalesce": {
+        "K8": {
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 6136.44,
+            "prompt_tok_s": 41.56,
+            "predicted_tok_s": 23.68,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5935.2,
+                "wait_load_ms": 5599.2,
+                "compute_ms": 336.0
+              }
+            ],
+            "output_prefix": " footprint node_68 bandwidth instrumentation pipeline workload footprint node bandwidth instrumentation pipeline workloa"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 6188.5,
+            "prompt_tok_s": 82.57,
+            "predicted_tok_s": 24.5,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5996.4,
+                "wait_load_ms": 5486.7,
+                "compute_ms": 509.7
+              }
+            ],
+            "output_prefix": " overlap variance entropy mirror architecture.\nroofline fragmentation memory telemetry_64 coherence"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "prompt_ms": 6262.39,
+            "prompt_tok_s": 122.48,
+            "predicted_tok_s": 23.9,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 6059.4,
+                "wait_load_ms": 5218.0,
+                "compute_ms": 841.3
+              }
+            ],
+            "output_prefix": "46 boundary isolation queue execution latency scheduler boundary isolation queue execution latency scheduler.\n"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 6298.98,
+            "prompt_tok_s": 162.41,
+            "predicted_tok_s": 23.26,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 6091.3,
+                "wait_load_ms": 5085.9,
+                "compute_ms": 1005.4
+              }
+            ],
+            "output_prefix": " prefetch deterministic kernel residency.\npipeline workload footprint node_44 bandwidth instrumentation pipeline"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 6601.55,
+            "prompt_tok_s": 310.08,
+            "predicted_tok_s": 24.04,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6373.2,
+                "wait_load_ms": 4332.4,
+                "compute_ms": 2040.7
+              }
+            ],
+            "output_prefix": "ogeneous overlap variance entropy_4 mirror coherence jitter roofline fragmentation memory telemetry coherence jitter"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 6644.97,
+            "prompt_tok_s": 346.58,
+            "predicted_tok_s": 21.09,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 5,
+                "wall_ms": 6424.6,
+                "wait_load_ms": 4036.5,
+                "compute_ms": 2388.1
+              }
+            ],
+            "output_prefix": " unified dispatch layer synchronization jitter.\n\n<think>\nHere's a thinking process:\n\n"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 7042.03,
+            "prompt_tok_s": 581.51,
+            "predicted_tok_s": 23.71,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 6786.3,
+                "wait_load_ms": 2611.2,
+                "compute_ms": 4175.0
+              }
+            ],
+            "output_prefix": " telemetry coherence jitter roofline fragmentation memory telemetry coherence jitter roofline fragmentation memory.\n"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 7236.98,
+            "prompt_tok_s": 641.01,
+            "predicted_tok_s": 23.76,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 6957.2,
+                "wait_load_ms": 2110.9,
+                "compute_ms": 4846.2
+              }
+            ],
+            "output_prefix": " scheduler boundary_33 isolation queue execution\n\n<think>\nHere's a thinking process"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "prompt_ms": 7366.06,
+            "prompt_tok_s": 705.81,
+            "predicted_tok_s": 23.45,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 11,
+                "wall_ms": 7070.6,
+                "wait_load_ms": 1599.0,
+                "compute_ms": 5471.5
+              }
+            ],
+            "output_prefix": " allocation cache_97 allocation histogram prefetch deterministic kernel residency allocation histogram prefetch determin"
+          }
+        },
+        "K4": {
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 6098.53,
+            "prompt_tok_s": 41.81,
+            "predicted_tok_s": 36.76,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5934.3,
+                "wait_load_ms": 5652.7,
+                "compute_ms": 281.6
+              }
+            ],
+            "output_prefix": " node_65 pipeline bandwidth instrumentation pipeline workload node pipeline bandwidth instrumentation pipeline workload "
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 6149.81,
+            "prompt_tok_s": 83.09,
+            "predicted_tok_s": 34.43,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5982.9,
+                "wait_load_ms": 5513.8,
+                "compute_ms": 469.1
+              }
+            ],
+            "output_prefix": " overlap variance entropy mirror architecture.\nroofline fragmentation memory telemetry_64 coherence"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 6276.12,
+            "prompt_tok_s": 163.0,
+            "predicted_tok_s": 33.95,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 6106.2,
+                "wait_load_ms": 5177.9,
+                "compute_ms": 928.3
+              }
+            ],
+            "output_prefix": " prefetch deterministic kernel residency.\npipeline workload footprint node_44 bandwidth instrumentation pipeline"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 6528.72,
+            "prompt_tok_s": 313.54,
+            "predicted_tok_s": 33.09,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6335.3,
+                "wait_load_ms": 4458.8,
+                "compute_ms": 1876.5
+              }
+            ],
+            "output_prefix": "ogeneous overlap variance entropy_4 architecture heterogeneous overlap variance entropy mirror architecture heterogeneou"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 6627.5,
+            "prompt_tok_s": 347.49,
+            "predicted_tok_s": 32.83,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 5,
+                "wall_ms": 6431.4,
+                "wait_load_ms": 4255.0,
+                "compute_ms": 2176.3
+              }
+            ],
+            "output_prefix": " unified dispatch layer synchronization coherence.\nnetwork unified dispatch layer_99 synchronization gradient"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 7056.83,
+            "prompt_tok_s": 580.29,
+            "predicted_tok_s": 32.69,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 6821.5,
+                "wait_load_ms": 2960.2,
+                "compute_ms": 3861.2
+              }
+            ],
+            "output_prefix": " telemetry coherence jitter roof\n\n<think>\nHere's a thinking process:\n\n1."
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 7170.43,
+            "prompt_tok_s": 646.96,
+            "predicted_tok_s": 32.55,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 6923.0,
+                "wait_load_ms": 2486.8,
+                "compute_ms": 4436.2
+              }
+            ],
+            "output_prefix": " scheduler boundary_33 isolation queue execution hardware acceleration"
+          }
+        },
+        "K2": {
+          "256": {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "prompt_ms": 6079.2,
+            "prompt_tok_s": 41.95,
+            "predicted_tok_s": 45.04,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5932.2,
+                "wait_load_ms": 5679.6,
+                "compute_ms": 252.6
+              }
+            ],
+            "output_prefix": " node bandwidth_bandwidth_16 workload node_bandwidth_16_bandwidth"
+          },
+          "512": {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "prompt_ms": 6136.78,
+            "prompt_tok_s": 83.27,
+            "predicted_tok_s": 44.34,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 1,
+                "wall_ms": 5985.9,
+                "wait_load_ms": 5560.0,
+                "compute_ms": 425.8
+              }
+            ],
+            "output_prefix": " overlap variance entropy mirror architecture.\ndeterministic kernel residency_49_pref"
+          },
+          "768": {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "prompt_ms": 6197.59,
+            "prompt_tok_s": 123.76,
+            "predicted_tok_s": 43.44,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 6045.4,
+                "wait_load_ms": 5390.9,
+                "compute_ms": 654.4
+              }
+            ],
+            "output_prefix": "28 boundary isolation queue execution latency scheduler boundary isolation queue execution latency scheduler boundary is"
+          },
+          "1024": {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "prompt_ms": 6252.75,
+            "prompt_tok_s": 163.61,
+            "predicted_tok_s": 41.52,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 2,
+                "wall_ms": 6095.6,
+                "wait_load_ms": 5271.6,
+                "compute_ms": 823.9
+              }
+            ],
+            "output_prefix": " prefetch deterministic kernel.\nnode bandwidth_2_bandwidth instrumentation pipeline_3_pipeline"
+          },
+          "2048": {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "prompt_ms": 6499.16,
+            "prompt_tok_s": 314.96,
+            "predicted_tok_s": 44.63,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 4,
+                "wall_ms": 6325.1,
+                "wait_load_ms": 4671.3,
+                "compute_ms": 1653.8
+              }
+            ],
+            "output_prefix": "ogeneous overlap variance entropy_32 mirror architecture heterogeneous overlap variance entropy mirror architecture hete"
+          },
+          "2304": {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "prompt_ms": 6572.79,
+            "prompt_tok_s": 350.38,
+            "predicted_tok_s": 43.01,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 5,
+                "wall_ms": 6393.5,
+                "wait_load_ms": 4492.6,
+                "compute_ms": 1900.9
+              }
+            ],
+            "output_prefix": " unified dispatch network unified dispatch layer synchronization gradient network.\nboundary isolation queue execution_"
+          },
+          "4096": {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "prompt_ms": 7025.29,
+            "prompt_tok_s": 582.89,
+            "predicted_tok_s": 39.47,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 8,
+                "wall_ms": 6804.3,
+                "wait_load_ms": 3429.7,
+                "compute_ms": 3374.5
+              }
+            ],
+            "output_prefix": " telemetry coherence jitter roofline fragmentation memory telemetry coherence jitter roof<think>\n"
+          },
+          "4640": {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "prompt_ms": 7133.67,
+            "prompt_tok_s": 650.3,
+            "predicted_tok_s": 42.95,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 10,
+                "wall_ms": 6906.1,
+                "wait_load_ms": 2993.6,
+                "compute_ms": 3912.5
+              }
+            ],
+            "output_prefix": " scheduler boundary_22 isolation queue execution latency scheduler boundary isolation queue execution latency scheduler"
+          },
+          "5200": {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "prompt_ms": 7275.97,
+            "prompt_tok_s": 714.54,
+            "predicted_tok_s": 39.98,
+            "p3_invocations": 1,
+            "p3_entries": [
+              {
+                "bufs": 2,
+                "ubatches": 11,
+                "wall_ms": 7034.3,
+                "wait_load_ms": 2641.5,
+                "compute_ms": 4392.8
+              }
+            ],
+            "output_prefix": " allocation histogram prefetch_65 deterministic kernel residency allocation histogram prefetch deterministic kernel resi"
+          }
+        }
+      },
+      "matrix_coalesce": {
+        "K8": [
+          {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "p3_coalesce_ms": 6136.44,
+            "p3_uncoalesced_ms": 6055.84,
+            "coalesce_saved_ms": -80.6,
+            "p3_off_ms": 3608.79,
+            "p3_coalesce_speedup_vs_off_x": 0.588,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "p3_coalesce_ms": 6188.5,
+            "p3_uncoalesced_ms": 6115.07,
+            "coalesce_saved_ms": -73.43,
+            "p3_off_ms": 4228.11,
+            "p3_coalesce_speedup_vs_off_x": 0.683,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "p3_coalesce_ms": 6262.39,
+            "p3_uncoalesced_ms": 12099.61,
+            "coalesce_saved_ms": 5837.22,
+            "p3_off_ms": 7402.75,
+            "p3_coalesce_speedup_vs_off_x": 1.182,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "p3_coalesce_ms": 6298.98,
+            "p3_uncoalesced_ms": 12148.72,
+            "coalesce_saved_ms": 5849.74,
+            "p3_off_ms": 8069.0,
+            "p3_coalesce_speedup_vs_off_x": 1.281,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "p3_coalesce_ms": 6601.55,
+            "p3_uncoalesced_ms": 12405.86,
+            "coalesce_saved_ms": 5804.31,
+            "p3_off_ms": 16351.44,
+            "p3_coalesce_speedup_vs_off_x": 2.477,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "p3_coalesce_ms": 6644.97,
+            "p3_uncoalesced_ms": 12592.37,
+            "coalesce_saved_ms": 5947.4,
+            "p3_off_ms": 20030.05,
+            "p3_coalesce_speedup_vs_off_x": 3.014,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "p3_coalesce_ms": 7042.03,
+            "p3_uncoalesced_ms": 12966.53,
+            "coalesce_saved_ms": 5924.5,
+            "p3_off_ms": 33267.08,
+            "p3_coalesce_speedup_vs_off_x": 4.724,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "p3_coalesce_ms": 7236.98,
+            "p3_uncoalesced_ms": 13131.52,
+            "coalesce_saved_ms": 5894.54,
+            "p3_off_ms": 38016.71,
+            "p3_coalesce_speedup_vs_off_x": 5.253,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "p3_coalesce_ms": 7366.06,
+            "p3_uncoalesced_ms": 13388.62,
+            "coalesce_saved_ms": 6022.56,
+            "p3_off_ms": 44763.48,
+            "p3_coalesce_speedup_vs_off_x": 6.077,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          }
+        ],
+        "K4": [
+          {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "p3_coalesce_ms": 6098.53,
+            "p3_uncoalesced_ms": 6065.33,
+            "coalesce_saved_ms": -33.2,
+            "p3_off_ms": 2467.47,
+            "p3_coalesce_speedup_vs_off_x": 0.405,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "p3_coalesce_ms": 6149.81,
+            "p3_uncoalesced_ms": 6112.03,
+            "coalesce_saved_ms": -37.78,
+            "p3_off_ms": 3128.85,
+            "p3_coalesce_speedup_vs_off_x": 0.509,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "p3_coalesce_ms": 6276.12,
+            "p3_uncoalesced_ms": 12189.2,
+            "coalesce_saved_ms": 5913.08,
+            "p3_off_ms": 5959.83,
+            "p3_coalesce_speedup_vs_off_x": 0.95,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "p3_coalesce_ms": 6528.72,
+            "p3_uncoalesced_ms": 12508.59,
+            "coalesce_saved_ms": 5979.87,
+            "p3_off_ms": 12454.46,
+            "p3_coalesce_speedup_vs_off_x": 1.908,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "p3_coalesce_ms": 6627.5,
+            "p3_uncoalesced_ms": 12609.82,
+            "coalesce_saved_ms": 5982.32,
+            "p3_off_ms": 15281.23,
+            "p3_coalesce_speedup_vs_off_x": 2.306,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "p3_coalesce_ms": 7056.83,
+            "p3_uncoalesced_ms": 13064.98,
+            "coalesce_saved_ms": 6008.15,
+            "p3_off_ms": 26266.07,
+            "p3_coalesce_speedup_vs_off_x": 3.722,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "p3_coalesce_ms": 7170.43,
+            "p3_uncoalesced_ms": 13227.62,
+            "coalesce_saved_ms": 6057.19,
+            "p3_off_ms": 30016.02,
+            "p3_coalesce_speedup_vs_off_x": 4.186,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          }
+        ],
+        "K2": [
+          {
+            "target_tokens": 256,
+            "prompt_n": 255,
+            "p3_coalesce_ms": 6079.2,
+            "p3_uncoalesced_ms": 6046.47,
+            "coalesce_saved_ms": -32.73,
+            "p3_off_ms": 1716.54,
+            "p3_coalesce_speedup_vs_off_x": 0.282,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 512,
+            "prompt_n": 511,
+            "p3_coalesce_ms": 6136.78,
+            "p3_uncoalesced_ms": 6077.42,
+            "coalesce_saved_ms": -59.36,
+            "p3_off_ms": 2272.73,
+            "p3_coalesce_speedup_vs_off_x": 0.37,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 768,
+            "prompt_n": 767,
+            "p3_coalesce_ms": 6197.59,
+            "p3_uncoalesced_ms": 12099.86,
+            "coalesce_saved_ms": 5902.27,
+            "p3_off_ms": 3813.75,
+            "p3_coalesce_speedup_vs_off_x": 0.615,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 1024,
+            "prompt_n": 1023,
+            "p3_coalesce_ms": 6252.75,
+            "p3_uncoalesced_ms": 12162.35,
+            "coalesce_saved_ms": 5909.6,
+            "p3_off_ms": 4394.91,
+            "p3_coalesce_speedup_vs_off_x": 0.703,
+            "p3_faster_than_off": false,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2048,
+            "prompt_n": 2047,
+            "p3_coalesce_ms": 6499.16,
+            "p3_uncoalesced_ms": 12401.88,
+            "coalesce_saved_ms": 5902.72,
+            "p3_off_ms": 9276.7,
+            "p3_coalesce_speedup_vs_off_x": 1.427,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 2304,
+            "prompt_n": 2303,
+            "p3_coalesce_ms": 6572.79,
+            "p3_uncoalesced_ms": 12503.51,
+            "coalesce_saved_ms": 5930.72,
+            "p3_off_ms": 11353.79,
+            "p3_coalesce_speedup_vs_off_x": 1.727,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4096,
+            "prompt_n": 4095,
+            "p3_coalesce_ms": 7025.29,
+            "p3_uncoalesced_ms": 12859.0,
+            "coalesce_saved_ms": 5833.71,
+            "p3_off_ms": 20040.64,
+            "p3_coalesce_speedup_vs_off_x": 2.853,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 4640,
+            "prompt_n": 4639,
+            "p3_coalesce_ms": 7133.67,
+            "p3_uncoalesced_ms": 13032.97,
+            "coalesce_saved_ms": 5899.3,
+            "p3_off_ms": 22949.94,
+            "p3_coalesce_speedup_vs_off_x": 3.217,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          },
+          {
+            "target_tokens": 5200,
+            "prompt_n": 5199,
+            "p3_coalesce_ms": 7275.97,
+            "p3_uncoalesced_ms": 13180.51,
+            "coalesce_saved_ms": 5904.54,
+            "p3_off_ms": 26918.0,
+            "p3_coalesce_speedup_vs_off_x": 3.7,
+            "p3_faster_than_off": true,
+            "p3_invocations": 1
+          }
+        ]
+      },
+      "natural_language_parity": {
+        "prompt": "Answer concisely in plain English: what are the three primary bottlenecks when running a 30B sparse Mixture-of-Experts language model on a 4 GB GPU over PCIe Gen3 x4 with DDR4 host memory?",
+        "p3_on_output": "\n\n<think>\n\n</think>\n\n1. **Insufficient VRAM**: 4 GB is too small to store the 30B model\u2019s weights and activations,",
+        "p3_off_output": "\n\n<think>\n\n</think>\n\n1. **Insufficient VRAM**: 4 GB is too small to store the 30B model\u2019s weights and activations,",
+        "exact_match": true
+      }
+    }
+  }
+}
