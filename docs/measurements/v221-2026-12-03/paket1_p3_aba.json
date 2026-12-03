@@ -1,0 +1,371 @@
+{
+  "suite": "paket1_p3_aba",
+  "models": {
+    "gemma4": {
+      "runs": {
+        "A1_legacy": {
+          "p3_coalesce_reported": false,
+          "cases": {
+            "short_256_K8": {
+              "prompt_n": 256,
+              "prompt_ms": 3348.24,
+              "prompt_tok_s": 76.46,
+              "p3_invocations": 0
+            },
+            "short_512_K8": {
+              "prompt_n": 512,
+              "prompt_ms": 7756.51,
+              "prompt_tok_s": 66.01,
+              "p3_invocations": 1
+            },
+            "short_512_K2": {
+              "prompt_n": 512,
+              "prompt_ms": 6504.99,
+              "prompt_tok_s": 78.71,
+              "p3_invocations": 1
+            },
+            "mid_768_K2": {
+              "prompt_n": 768,
+              "prompt_ms": 8832.68,
+              "prompt_tok_s": 86.95,
+              "p3_invocations": 2
+            },
+            "long_2048_K8": {
+              "prompt_n": 2048,
+              "prompt_ms": 9607.84,
+              "prompt_tok_s": 213.16,
+              "p3_invocations": 2
+            },
+            "tail_4640_K8": {
+              "prompt_n": 4640,
+              "prompt_ms": 11368.6,
+              "prompt_tok_s": 408.14,
+              "p3_invocations": 2
+            }
+          }
+        },
+        "B_paket1": {
+          "p3_coalesce_reported": true,
+          "cases": {
+            "short_256_K8": {
+              "prompt_n": 256,
+              "prompt_ms": 3296.21,
+              "prompt_tok_s": 77.66,
+              "p3_invocations": 0
+            },
+            "short_512_K8": {
+              "prompt_n": 512,
+              "prompt_ms": 3636.48,
+              "prompt_tok_s": 140.8,
+              "p3_invocations": 0
+            },
+            "short_512_K2": {
+              "prompt_n": 512,
+              "prompt_ms": 2609.05,
+              "prompt_tok_s": 196.24,
+              "p3_invocations": 0
+            },
+            "mid_768_K2": {
+              "prompt_n": 768,
+              "prompt_ms": 4556.37,
+              "prompt_tok_s": 168.56,
+              "p3_invocations": 0
+            },
+            "long_2048_K8": {
+              "prompt_n": 2048,
+              "prompt_ms": 5437.21,
+              "prompt_tok_s": 376.66,
+              "p3_invocations": 1
+            },
+            "tail_4640_K8": {
+              "prompt_n": 4640,
+              "prompt_ms": 6679.26,
+              "prompt_tok_s": 694.69,
+              "p3_invocations": 1
+            }
+          }
+        },
+        "A2_legacy": {
+          "p3_coalesce_reported": false,
+          "cases": {
+            "short_256_K8": {
+              "prompt_n": 256,
+              "prompt_ms": 3310.84,
+              "prompt_tok_s": 77.32,
+              "p3_invocations": 0
+            },
+            "short_512_K8": {
+              "prompt_n": 512,
+              "prompt_ms": 4565.19,
+              "prompt_tok_s": 112.15,
+              "p3_invocations": 1
+            },
+            "short_512_K2": {
+              "prompt_n": 512,
+              "prompt_ms": 4681.36,
+              "prompt_tok_s": 109.37,
+              "p3_invocations": 1
+            },
+            "mid_768_K2": {
+              "prompt_n": 768,
+              "prompt_ms": 6512.33,
+              "prompt_tok_s": 117.93,
+              "p3_invocations": 1
+            },
+            "long_2048_K8": {
+              "prompt_n": 2048,
+              "prompt_ms": 9466.48,
+              "prompt_tok_s": 216.34,
+              "p3_invocations": 2
+            },
+            "tail_4640_K8": {
+              "prompt_n": 4640,
+              "prompt_ms": 10991.69,
+              "prompt_tok_s": 422.14,
+              "p3_invocations": 2
+            }
+          }
+        }
+      },
+      "summary": {
+        "short_256_K8": {
+          "A_avg_ms": 3329.54,
+          "B_paket1_ms": 3296.21,
+          "speedup_x": 1.01,
+          "saved_ms": 33.33,
+          "A1_inv": 0,
+          "B_inv": 0
+        },
+        "short_512_K8": {
+          "A_avg_ms": 6160.85,
+          "B_paket1_ms": 3636.48,
+          "speedup_x": 1.694,
+          "saved_ms": 2524.37,
+          "A1_inv": 1,
+          "B_inv": 0
+        },
+        "short_512_K2": {
+          "A_avg_ms": 5593.17,
+          "B_paket1_ms": 2609.05,
+          "speedup_x": 2.144,
+          "saved_ms": 2984.12,
+          "A1_inv": 1,
+          "B_inv": 0
+        },
+        "mid_768_K2": {
+          "A_avg_ms": 7672.51,
+          "B_paket1_ms": 4556.37,
+          "speedup_x": 1.684,
+          "saved_ms": 3116.14,
+          "A1_inv": 2,
+          "B_inv": 0
+        },
+        "long_2048_K8": {
+          "A_avg_ms": 9537.16,
+          "B_paket1_ms": 5437.21,
+          "speedup_x": 1.754,
+          "saved_ms": 4099.95,
+          "A1_inv": 2,
+          "B_inv": 1
+        },
+        "tail_4640_K8": {
+          "A_avg_ms": 11180.15,
+          "B_paket1_ms": 6679.26,
+          "speedup_x": 1.674,
+          "saved_ms": 4500.89,
+          "A1_inv": 2,
+          "B_inv": 1
+        }
+      }
+    },
+    "qwen36": {
+      "runs": {
+        "A1_legacy": {
+          "p3_coalesce_reported": false,
+          "cases": {
+            "short_256_K8": {
+              "prompt_n": 255,
+              "prompt_ms": 3580.94,
+              "prompt_tok_s": 71.21,
+              "p3_invocations": 0
+            },
+            "short_512_K8": {
+              "prompt_n": 511,
+              "prompt_ms": 6128.38,
+              "prompt_tok_s": 83.38,
+              "p3_invocations": 1
+            },
+            "short_512_K2": {
+              "prompt_n": 511,
+              "prompt_ms": 6169.44,
+              "prompt_tok_s": 82.83,
+              "p3_invocations": 1
+            },
+            "mid_768_K2": {
+              "prompt_n": 767,
+              "prompt_ms": 7968.01,
+              "prompt_tok_s": 96.26,
+              "p3_invocations": 1
+            },
+            "long_2048_K8": {
+              "prompt_n": 2047,
+              "prompt_ms": 13027.67,
+              "prompt_tok_s": 157.13,
+              "p3_invocations": 2
+            },
+            "tail_4640_K8": {
+              "prompt_n": 4639,
+              "prompt_ms": 13929.74,
+              "prompt_tok_s": 333.03,
+              "p3_invocations": 2
+            }
+          }
+        },
+        "B_paket1": {
+          "p3_coalesce_reported": true,
+          "cases": {
+            "short_256_K8": {
+              "prompt_n": 255,
+              "prompt_ms": 3572.09,
+              "prompt_tok_s": 71.39,
+              "p3_invocations": 0
+            },
+            "short_512_K8": {
+              "prompt_n": 511,
+              "prompt_ms": 4226.98,
+              "prompt_tok_s": 120.89,
+              "p3_invocations": 0
+            },
+            "short_512_K2": {
+              "prompt_n": 511,
+              "prompt_ms": 2225.89,
+              "prompt_tok_s": 229.57,
+              "p3_invocations": 0
+            },
+            "mid_768_K2": {
+              "prompt_n": 767,
+              "prompt_ms": 3761.92,
+              "prompt_tok_s": 203.89,
+              "p3_invocations": 0
+            },
+            "long_2048_K8": {
+              "prompt_n": 2047,
+              "prompt_ms": 6468.25,
+              "prompt_tok_s": 316.47,
+              "p3_invocations": 1
+            },
+            "tail_4640_K8": {
+              "prompt_n": 4639,
+              "prompt_ms": 7135.32,
+              "prompt_tok_s": 650.15,
+              "p3_invocations": 1
+            }
+          }
+        },
+        "A2_legacy": {
+          "p3_coalesce_reported": false,
+          "cases": {
+            "short_256_K8": {
+              "prompt_n": 255,
+              "prompt_ms": 3581.84,
+              "prompt_tok_s": 71.19,
+              "p3_invocations": 0
+            },
+            "short_512_K8": {
+              "prompt_n": 511,
+              "prompt_ms": 6312.98,
+              "prompt_tok_s": 80.94,
+              "p3_invocations": 1
+            },
+            "short_512_K2": {
+              "prompt_n": 511,
+              "prompt_ms": 6091.25,
+              "prompt_tok_s": 83.89,
+              "p3_invocations": 1
+            },
+            "mid_768_K2": {
+              "prompt_n": 767,
+              "prompt_ms": 7749.02,
+              "prompt_tok_s": 98.98,
+              "p3_invocations": 1
+            },
+            "long_2048_K8": {
+              "prompt_n": 2047,
+              "prompt_ms": 12426.98,
+              "prompt_tok_s": 164.72,
+              "p3_invocations": 2
+            },
+            "tail_4640_K8": {
+              "prompt_n": 4639,
+              "prompt_ms": 13198.27,
+              "prompt_tok_s": 351.49,
+              "p3_invocations": 2
+            }
+          }
+        }
+      },
+      "summary": {
+        "short_256_K8": {
+          "A_avg_ms": 3581.39,
+          "B_paket1_ms": 3572.09,
+          "speedup_x": 1.003,
+          "saved_ms": 9.3,
+          "A1_inv": 0,
+          "B_inv": 0
+        },
+        "short_512_K8": {
+          "A_avg_ms": 6220.68,
+          "B_paket1_ms": 4226.98,
+          "speedup_x": 1.472,
+          "saved_ms": 1993.7,
+          "A1_inv": 1,
+          "B_inv": 0
+        },
+        "short_512_K2": {
+          "A_avg_ms": 6130.34,
+          "B_paket1_ms": 2225.89,
+          "speedup_x": 2.754,
+          "saved_ms": 3904.45,
+          "A1_inv": 1,
+          "B_inv": 0
+        },
+        "mid_768_K2": {
+          "A_avg_ms": 7858.52,
+          "B_paket1_ms": 3761.92,
+          "speedup_x": 2.089,
+          "saved_ms": 4096.6,
+          "A1_inv": 1,
+          "B_inv": 0
+        },
+        "long_2048_K8": {
+          "A_avg_ms": 12727.33,
+          "B_paket1_ms": 6468.25,
+          "speedup_x": 1.968,
+          "saved_ms": 6259.08,
+          "A1_inv": 2,
+          "B_inv": 1
+        },
+        "tail_4640_K8": {
+          "A_avg_ms": 13564.01,
+          "B_paket1_ms": 7135.32,
+          "speedup_x": 1.901,
+          "saved_ms": 6428.69,
+          "A1_inv": 2,
+          "B_inv": 1
+        }
+      }
+    }
+  },
+  "voc_probe": {
+    "p3_coalesce_default": true,
+    "embedding_returned": true,
+    "followup_cache_n": 425,
+    "followup_prompt_n": 2,
+    "followup_prompt_ms": 66.74,
+    "preserve_kv_reused": true
+  },
+  "fallback_policy_proof": {
+    "fallback_repack": "ARGUS P3: batch engaged (n_tokens=1020, ubatch=512, min_tok=512, k=8/8, policy=fallback_repack, residency=100%)",
+    "fallback_mmap": "ARGUS P3: batch engaged (n_tokens=1020, ubatch=512, min_tok=256, k=8/8, policy=fallback_mmap, residency=100%)"
+  }
+}

@@ -43,6 +43,7 @@ struct Cache {
 std::mutex cache_lock;
 Cache cache;  // one per process: prefill runs one context at a time on this machine
 std::atomic<uint64_t> stat_p3_engaged_calls{0};
+std::atomic<bool> stat_moe_uses_cpu_repack{false};
 
 bool is_layer_expert(const std::string & name, int layer) {
     const std::string prefix = "blk." + std::to_string(layer) + ".";
@@ -90,31 +91,39 @@ bool argus_layer_prefill_requested() {
     return argus_get_config().layer_prefill;
 }
 
+bool argus_p3_coalesce_enabled() {
+    return argus_p3_coalesce_from_config(argus_get_config());
+}
+
+bool argus_moe_uses_cpu_repack() {
+    return stat_moe_uses_cpu_repack.load(std::memory_order_relaxed);
+}
+
 uint64_t argus_p3_engaged_calls() {
     return stat_p3_engaged_calls.load(std::memory_order_relaxed);
 }
 
-bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch) {
+bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
+                            int32_t k_active, int32_t k_default) {
     if (!argus_layer_prefill_requested() || !argus_expert_cache_ready()) {
         return false;
     }
     const ArgusConfig cfg = argus_get_config();
-    uint32_t eff_min = static_cast<uint32_t>(std::max<int64_t>(1, cfg.p3_min_tokens));
+    if (cfg.p3_adaptive && n_tokens_all < 64) {
+        return false;
+    }
+    const bool is_repack = stat_moe_uses_cpu_repack.load(std::memory_order_relaxed);
+    const bool is_file_mapped = argus_moe_is_file_mapped();
     double residency = 1.0;
-    if (cfg.p3_adaptive) {
-        if (n_tokens_all < 64) {
-            return false;
-        }
-        if (n_tokens_all < eff_min && argus_moe_is_file_mapped() && argus_moe_active_layer_count() > 0) {
-            const ArgusMoeLayerResidency r = argus_moe_probe_avg_residency();
-            if (r.total_pages > 0) {
-                residency = static_cast<double>(r.resident_pages) / static_cast<double>(r.total_pages);
-                if (residency < 0.50) {
-                    eff_min = 64;
-                }
-            }
+    if (cfg.p3_adaptive && is_file_mapped && !is_repack && argus_moe_active_layer_count() > 0) {
+        const ArgusMoeLayerResidency r = argus_moe_probe_avg_residency();
+        if (r.total_pages > 0) {
+            residency = static_cast<double>(r.resident_pages) / static_cast<double>(r.total_pages);
         }
     }
+    const char * policy = "explicit";
+    const uint32_t eff_min = argus_p3_effective_min_tokens(
+        cfg, is_repack, is_file_mapped, residency, k_active, k_default, &policy);
     if (n_tokens_all < eff_min) {
         return false;
     }
@@ -124,8 +133,10 @@ bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch) {
     tel.p3_tokens_total.fetch_add(n_tokens_all, std::memory_order_relaxed);
     if (cfg.p3_log) {
         std::fprintf(stderr,
-                     "ARGUS P3: batch engaged (n_tokens=%u, ubatch=%u, min_tok=%u, residency=%.0f%%%s)\n",
-                     n_tokens_all, n_ubatch, eff_min, residency * 100.0, cfg.p3_adaptive ? ", adaptive" : "");
+                     "ARGUS P3: batch engaged (n_tokens=%u, ubatch=%u, min_tok=%u, k=%d/%d, policy=%s, residency=%.0f%%)\n",
+                     n_tokens_all, n_ubatch, eff_min,
+                     k_active > 0 ? k_active : k_default, k_default,
+                     policy, residency * 100.0);
     }
     return true;
 }
@@ -172,6 +183,16 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         return true;
     }
     if (!bytes) { return false; }
+    bool any_repack = false;
+    for (int layer = 0; layer < n_layer && !any_repack; ++layer) {
+        for (ggml_tensor * t : argus_layer_experts(model_tensors, layer)) {
+            if (detect_repack_kind(t) != argus_unrepack_none) {
+                any_repack = true;
+                break;
+            }
+        }
+    }
+    stat_moe_uses_cpu_repack.store(any_repack, std::memory_order_relaxed);
     cache.dev = dev;
     auto & tel = argus_telemetry_state();
     // On stderr whatever the log level: runs can prove which prefill path they took.

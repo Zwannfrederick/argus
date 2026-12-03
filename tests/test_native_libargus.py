@@ -420,6 +420,7 @@ def test_q4_0_kv_rotation_gpu_placement_and_p3_telemetry_fields(tmp_path):
         assert out.get("content")
         props = _get("/props")
         argus = props["argus"]
+        assert argus.get("p3_coalesce") is True, f"expected p3_coalesce default ON under ARGUS_AUTO=1: {argus}"
         assert "p3_buffers_active" in argus and argus["p3_buffers_active"] in (0, 1, 2)
         assert "p3_dma_overlapped_layers" in argus and argus["p3_dma_overlapped_layers"] >= 0
         prof = argus["profile"]
@@ -429,3 +430,12 @@ def test_q4_0_kv_rotation_gpu_placement_and_p3_telemetry_fields(tmp_path):
     finally:
         process.terminate()
         process.wait(timeout=30)
+
+
+def test_argus_p3_policy_unit(tmp_path):
+    """C++ unit check: ARGUS_P3_COALESCE default ON/explicit OFF, K-curve interpolation,
+    and separate CPU_REPACK vs mmap fallback policies."""
+    binary = _compile(tmp_path, "tests/cpp/test_argus_p3_policy.cpp", [], [])
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "ALL PASS" in result.stdout

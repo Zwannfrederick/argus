@@ -1,0 +1,3302 @@
+{
+  "model": "gemma4",
+  "modes": {
+    "p3_on_coal1_repack": {
+      "short_chat": {
+        "content": "",
+        "reasoning": "*   Question: \"What is the capital of France?\"\n    *   Constraint: \"Answer in one short sentence.\"\n\n    *   ",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Question",
+          ":",
+          " \"",
+          "What",
+          " is",
+          " the",
+          " capital",
+          " of",
+          " France",
+          "?\"",
+          "\n",
+          "    ",
+          "*",
+          "   ",
+          "Constraint",
+          ":",
+          " \"",
+          "Answer",
+          " in",
+          " one",
+          " short",
+          " sentence",
+          ".\"",
+          "\n\n",
+          "    ",
+          "*",
+          "   "
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -8.344653679159819e-07
+          },
+          {
+            "id": 569,
+            "token": " de",
+            "bytes": [
+              32,
+              100,
+              101
+            ],
+            "logprob": -14.978650093078613
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -16.013595581054688
+          },
+          {
+            "id": 6114,
+            "token": " eyes",
+            "bytes": [
+              32,
+              101,
+              121,
+              101,
+              115
+            ],
+            "logprob": -16.11927032470703
+          },
+          {
+            "id": 2438,
+            "token": "men",
+            "bytes": [
+              109,
+              101,
+              110
+            ],
+            "logprob": -16.541709899902344
+          }
+        ],
+        "first_logprobs": [
+          -1e-06,
+          -1.3e-05,
+          -3e-06,
+          -0.030253,
+          -2e-05,
+          -0.002088,
+          -3e-06,
+          -0.005405,
+          0.0,
+          -1.5e-05,
+          -1.1e-05,
+          -1.3e-05,
+          -2e-06,
+          -0.0,
+          -1e-06,
+          -1e-06
+        ],
+        "prompt_n": 29,
+        "cache_n": 0,
+        "prompt_ms": 1561.26
+      },
+      "med_512_chat": {
+        "content": "",
+        "reasoning": "*   Context: A series of technical observations/tags (e.g., `architecture heterogeneous overlap variance_3 entropy mirror`, `telemetry",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n\n",
+          "*",
+          "   ",
+          "Context",
+          ":",
+          " A",
+          " series",
+          " of",
+          " technical",
+          " observations",
+          "/",
+          "tags",
+          " (",
+          "e",
+          ".",
+          "g",
+          ".,",
+          " `",
+          "architecture",
+          " heterogeneous",
+          " overlap",
+          " variance",
+          "_",
+          "3",
+          " entropy",
+          " mirror",
+          "`,",
+          " `",
+          "tele",
+          "metry"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -5.602852525044e-06
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -13.952272415161133
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.297027587890625
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -14.468111991882324
+          },
+          {
+            "id": 1595,
+            "token": " way",
+            "bytes": [
+              32,
+              119,
+              97,
+              121
+            ],
+            "logprob": -14.918822288513184
+          }
+        ],
+        "first_logprobs": [
+          -6e-06,
+          -1.2e-05,
+          -0.14658,
+          -0.019891,
+          -9e-06,
+          -0.468669,
+          -0.089259,
+          -0.00359,
+          -0.616373,
+          -0.000381,
+          -0.515536,
+          -0.607481,
+          -0.79682,
+          -1.152846,
+          -0.314178,
+          -0.869862
+        ],
+        "prompt_n": 549,
+        "cache_n": 0,
+        "prompt_ms": 4535.91
+      },
+      "long_1200_chat": {
+        "content": "",
+        "reasoning": "*   Input Document: A list of technical observations (repetitive, seemingly nonsensical strings of words like \"architecture heterogeneous overlap variance_3 entropy",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Input",
+          " Document",
+          ":",
+          " A",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          " strings",
+          " of",
+          " words",
+          " like",
+          " \"",
+          "architecture",
+          " heterogeneous",
+          " overlap",
+          " variance",
+          "_",
+          "3",
+          " entropy"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -9.179157132166438e-06
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.27023696899414
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.984613418579102
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.207279205322266
+          },
+          {
+            "id": 1071,
+            "token": "to",
+            "bytes": [
+              116,
+              111
+            ],
+            "logprob": -14.451924324035645
+          }
+        ],
+        "first_logprobs": [
+          -9e-06,
+          -9e-06,
+          -0.103634,
+          -0.009424,
+          -2.7e-05,
+          -0.679718,
+          -0.669151,
+          -0.000875,
+          -0.000955,
+          -0.714469,
+          -6.1e-05,
+          -0.244271,
+          -0.534635,
+          -0.802083,
+          -1.232438,
+          -3.9e-05
+        ],
+        "prompt_n": 1215,
+        "cache_n": 0,
+        "prompt_ms": 4836.52
+      },
+      "multiturn_t1": {
+        "content": "",
+        "reasoning": "*   Secret key: `ARGUS-PARITY-9",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Secret",
+          " key",
+          ":",
+          " `",
+          "ARG",
+          "US",
+          "-",
+          "PAR",
+          "ITY",
+          "-",
+          "9"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -9.536747711536009e-07
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -14.872584342956543
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -15.767939567565918
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -16.063617706298828
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -16.206600189208984
+          }
+        ],
+        "first_logprobs": [
+          -1e-06,
+          -5e-06,
+          -0.298954,
+          -0.001131,
+          -7e-06,
+          -0.000756,
+          -0.413787,
+          -0.178481,
+          -0.199415,
+          0.0,
+          -2e-06,
+          -3e-06,
+          -8e-06,
+          -8e-06,
+          -2e-06,
+          -1.1e-05
+        ],
+        "prompt_n": 559,
+        "cache_n": 0,
+        "prompt_ms": 4536.45
+      },
+      "multiturn_t2": {
+        "content": "",
+        "reasoning": "The user is asking me to repeat the exact secret key I was asked to remember in the previous turn.",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "The",
+          " user",
+          " is",
+          " asking",
+          " me",
+          " to",
+          " repeat",
+          " the",
+          " exact",
+          " secret",
+          " key",
+          " I",
+          " was",
+          " asked",
+          " to",
+          " remember",
+          " in",
+          " the",
+          " previous",
+          " turn",
+          "."
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -1.8835246009984985e-05
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -12.641029357910156
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.336588859558105
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -13.547985076904297
+          },
+          {
+            "id": 236770,
+            "token": "1",
+            "bytes": [
+              49
+            ],
+            "logprob": -13.667352676391602
+          }
+        ],
+        "first_logprobs": [
+          -1.9e-05,
+          -1.2e-05,
+          0.0,
+          -0.407394,
+          -2e-06,
+          -0.07802,
+          -7.5e-05,
+          -0.032417,
+          -1e-06,
+          -0.004964,
+          -0.083822,
+          -0.638837,
+          -0.001065,
+          -1.1e-05,
+          -0.829491,
+          -9.7e-05
+        ],
+        "prompt_n": 37,
+        "cache_n": 554,
+        "prompt_ms": 4350.98
+      }
+    },
+    "p3_on_coal0_repack": {
+      "short_chat": {
+        "content": "",
+        "reasoning": "*   Question: \"What is the capital of France?\"\n    *   Constraint: \"Answer in one short sentence.\"\n\n    *   ",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Question",
+          ":",
+          " \"",
+          "What",
+          " is",
+          " the",
+          " capital",
+          " of",
+          " France",
+          "?\"",
+          "\n",
+          "    ",
+          "*",
+          "   ",
+          "Constraint",
+          ":",
+          " \"",
+          "Answer",
+          " in",
+          " one",
+          " short",
+          " sentence",
+          ".\"",
+          "\n\n",
+          "    ",
+          "*",
+          "   "
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -3.576279254957626e-07
+          },
+          {
+            "id": 569,
+            "token": " de",
+            "bytes": [
+              32,
+              100,
+              101
+            ],
+            "logprob": -16.064407348632812
+          },
+          {
+            "id": 6114,
+            "token": " eyes",
+            "bytes": [
+              32,
+              101,
+              121,
+              101,
+              115
+            ],
+            "logprob": -16.1167049407959
+          },
+          {
+            "id": 2438,
+            "token": "men",
+            "bytes": [
+              109,
+              101,
+              110
+            ],
+            "logprob": -16.538448333740234
+          },
+          {
+            "id": 237323,
+            "token": "\ub85c",
+            "bytes": [
+              235,
+              161,
+              156
+            ],
+            "logprob": -16.9725284576416
+          }
+        ],
+        "first_logprobs": [
+          -0.0,
+          -1.8e-05,
+          -3e-06,
+          -0.037515,
+          -1.5e-05,
+          -0.005041,
+          -5e-06,
+          -0.007659,
+          -0.0,
+          -1.5e-05,
+          -1.2e-05,
+          -5e-06,
+          -2e-06,
+          -3e-06,
+          -1e-06,
+          -0.0
+        ],
+        "prompt_n": 29,
+        "cache_n": 0,
+        "prompt_ms": 1128.16
+      },
+      "med_512_chat": {
+        "content": "",
+        "reasoning": "*   Context: A series of technical observations (repetitive, seemingly nonsensical or highly specialized jargon-heavy strings).\n*   Benchmark context",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n\n",
+          "*",
+          "   ",
+          "Context",
+          ":",
+          " A",
+          " series",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          " or",
+          " highly",
+          " specialized",
+          " jargon",
+          "-",
+          "heavy",
+          " strings",
+          ").",
+          "\n",
+          "*",
+          "   ",
+          "Benchmark",
+          " context"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -7.271793037944008e-06
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -13.844411849975586
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -14.136987686157227
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -14.792869567871094
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -14.906926155090332
+          }
+        ],
+        "first_logprobs": [
+          -7e-06,
+          -1.1e-05,
+          -0.173388,
+          -0.01451,
+          -1e-05,
+          -0.545313,
+          -0.090224,
+          -0.005755,
+          -0.613328,
+          -0.000109,
+          -0.351281,
+          -0.744673,
+          -0.758599,
+          -1.724529,
+          -3.1e-05,
+          -0.740164
+        ],
+        "prompt_n": 549,
+        "cache_n": 0,
+        "prompt_ms": 6407.99
+      },
+      "long_1200_chat": {
+        "content": "",
+        "reasoning": "*   Input Document: A list of technical observations (repetitive phrases with numbers/tags).\n    *   Context Tag: `gemma",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Input",
+          " Document",
+          ":",
+          " A",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          " phrases",
+          " with",
+          " numbers",
+          "/",
+          "tags",
+          ").",
+          "\n",
+          "    ",
+          "*",
+          "   ",
+          "Context",
+          " Tag",
+          ":",
+          " `",
+          "g",
+          "emma"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -9.298368240706623e-06
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.267139434814453
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.538117408752441
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.036633491516113
+          },
+          {
+            "id": 669,
+            "token": " The",
+            "bytes": [
+              32,
+              84,
+              104,
+              101
+            ],
+            "logprob": -14.676218032836914
+          }
+        ],
+        "first_logprobs": [
+          -9e-06,
+          -1e-05,
+          -0.08788,
+          -0.012138,
+          -3.3e-05,
+          -0.57008,
+          -0.752791,
+          -0.000307,
+          -0.000816,
+          -0.852466,
+          -6.9e-05,
+          -0.299381,
+          -0.651035,
+          -0.874763,
+          -1.476706,
+          -3.2e-05
+        ],
+        "prompt_n": 1215,
+        "cache_n": 0,
+        "prompt_ms": 9246.64
+      },
+      "multiturn_t1": {
+        "content": "",
+        "reasoning": "*   Secret key: `ARGUS-PARITY-9",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Secret",
+          " key",
+          ":",
+          " `",
+          "ARG",
+          "US",
+          "-",
+          "PAR",
+          "ITY",
+          "-",
+          "9"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -4.768372718899627e-07
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -15.809861183166504
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -16.047035217285156
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -16.051494598388672
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -16.229211807250977
+          }
+        ],
+        "first_logprobs": [
+          -0.0,
+          -4e-06,
+          -0.409905,
+          -0.000959,
+          -8e-06,
+          -0.000739,
+          -0.386537,
+          -0.191045,
+          -0.159522,
+          0.0,
+          -3e-06,
+          -3e-06,
+          -7e-06,
+          -3e-06,
+          -1e-06,
+          -1e-05
+        ],
+        "prompt_n": 552,
+        "cache_n": 7,
+        "prompt_ms": 8718.51
+      },
+      "multiturn_t2": {
+        "content": "",
+        "reasoning": "The user is asking me to repeat the exact secret key provided in the previous turn.\n\n    *   ",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "The",
+          " user",
+          " is",
+          " asking",
+          " me",
+          " to",
+          " repeat",
+          " the",
+          " exact",
+          " secret",
+          " key",
+          " provided",
+          " in",
+          " the",
+          " previous",
+          " turn",
+          ".",
+          "\n\n",
+          "    ",
+          "*",
+          "   "
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -2.396135460003279e-05
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -12.06644344329834
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.388919830322266
+          },
+          {
+            "id": 236770,
+            "token": "1",
+            "bytes": [
+              49
+            ],
+            "logprob": -13.397071838378906
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -13.52927017211914
+          }
+        ],
+        "first_logprobs": [
+          -2.4e-05,
+          -1.5e-05,
+          -0.0,
+          -0.501162,
+          -3e-06,
+          -0.070093,
+          -4.2e-05,
+          -0.033458,
+          -1e-06,
+          -0.006713,
+          -0.097887,
+          -0.637266,
+          -0.001005,
+          -1.4e-05,
+          -1.024869,
+          -0.004246
+        ],
+        "prompt_n": 37,
+        "cache_n": 554,
+        "prompt_ms": 1144.89
+      }
+    },
+    "p3_on_coal1_mmap": {
+      "short_chat": {
+        "content": "",
+        "reasoning": "*   Question: \"What is the capital of France?\"\n    *   Constraint: \"Answer in one short sentence.\"\n\n    *   ",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Question",
+          ":",
+          " \"",
+          "What",
+          " is",
+          " the",
+          " capital",
+          " of",
+          " France",
+          "?\"",
+          "\n",
+          "    ",
+          "*",
+          "   ",
+          "Constraint",
+          ":",
+          " \"",
+          "Answer",
+          " in",
+          " one",
+          " short",
+          " sentence",
+          ".\"",
+          "\n\n",
+          "    ",
+          "*",
+          "   "
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -8.344653679159819e-07
+          },
+          {
+            "id": 569,
+            "token": " de",
+            "bytes": [
+              32,
+              100,
+              101
+            ],
+            "logprob": -14.978650093078613
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -16.013595581054688
+          },
+          {
+            "id": 6114,
+            "token": " eyes",
+            "bytes": [
+              32,
+              101,
+              121,
+              101,
+              115
+            ],
+            "logprob": -16.11927032470703
+          },
+          {
+            "id": 2438,
+            "token": "men",
+            "bytes": [
+              109,
+              101,
+              110
+            ],
+            "logprob": -16.541709899902344
+          }
+        ],
+        "first_logprobs": [
+          -1e-06,
+          -1.3e-05,
+          -3e-06,
+          -0.030253,
+          -2e-05,
+          -0.002088,
+          -3e-06,
+          -0.005405,
+          0.0,
+          -1.5e-05,
+          -1.1e-05,
+          -1.3e-05,
+          -2e-06,
+          -0.0,
+          -1e-06,
+          -1e-06
+        ],
+        "prompt_n": 29,
+        "cache_n": 0,
+        "prompt_ms": 875.66
+      },
+      "med_512_chat": {
+        "content": "",
+        "reasoning": "*   Context: A series of technical observations/tags (e.g., `architecture heterogeneous overlap variance_3 entropy mirror`, `telemetry",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n\n",
+          "*",
+          "   ",
+          "Context",
+          ":",
+          " A",
+          " series",
+          " of",
+          " technical",
+          " observations",
+          "/",
+          "tags",
+          " (",
+          "e",
+          ".",
+          "g",
+          ".,",
+          " `",
+          "architecture",
+          " heterogeneous",
+          " overlap",
+          " variance",
+          "_",
+          "3",
+          " entropy",
+          " mirror",
+          "`,",
+          " `",
+          "tele",
+          "metry"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -5.602852525044e-06
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -13.952272415161133
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.297027587890625
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -14.468111991882324
+          },
+          {
+            "id": 1595,
+            "token": " way",
+            "bytes": [
+              32,
+              119,
+              97,
+              121
+            ],
+            "logprob": -14.918822288513184
+          }
+        ],
+        "first_logprobs": [
+          -6e-06,
+          -1.2e-05,
+          -0.14658,
+          -0.019891,
+          -9e-06,
+          -0.468669,
+          -0.089259,
+          -0.00359,
+          -0.616373,
+          -0.000381,
+          -0.515536,
+          -0.607481,
+          -0.79682,
+          -1.152846,
+          -0.314178,
+          -0.869862
+        ],
+        "prompt_n": 549,
+        "cache_n": 0,
+        "prompt_ms": 4719.28
+      },
+      "long_1200_chat": {
+        "content": "",
+        "reasoning": "*   Input Document: A list of technical observations (repetitive, seemingly nonsensical strings of words like \"architecture heterogeneous overlap variance_3 entropy",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Input",
+          " Document",
+          ":",
+          " A",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          " strings",
+          " of",
+          " words",
+          " like",
+          " \"",
+          "architecture",
+          " heterogeneous",
+          " overlap",
+          " variance",
+          "_",
+          "3",
+          " entropy"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -9.179157132166438e-06
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.27023696899414
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.984613418579102
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.207279205322266
+          },
+          {
+            "id": 1071,
+            "token": "to",
+            "bytes": [
+              116,
+              111
+            ],
+            "logprob": -14.451924324035645
+          }
+        ],
+        "first_logprobs": [
+          -9e-06,
+          -9e-06,
+          -0.103634,
+          -0.009424,
+          -2.7e-05,
+          -0.679718,
+          -0.669151,
+          -0.000875,
+          -0.000955,
+          -0.714469,
+          -6.1e-05,
+          -0.244271,
+          -0.534635,
+          -0.802083,
+          -1.232438,
+          -3.9e-05
+        ],
+        "prompt_n": 1215,
+        "cache_n": 0,
+        "prompt_ms": 4971.43
+      },
+      "multiturn_t1": {
+        "content": "",
+        "reasoning": "*   Secret key: `ARGUS-PARITY-9",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Secret",
+          " key",
+          ":",
+          " `",
+          "ARG",
+          "US",
+          "-",
+          "PAR",
+          "ITY",
+          "-",
+          "9"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -9.536747711536009e-07
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -14.872584342956543
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -15.767939567565918
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -16.063617706298828
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -16.206600189208984
+          }
+        ],
+        "first_logprobs": [
+          -1e-06,
+          -5e-06,
+          -0.298954,
+          -0.001131,
+          -7e-06,
+          -0.000756,
+          -0.413787,
+          -0.178481,
+          -0.199415,
+          0.0,
+          -2e-06,
+          -3e-06,
+          -8e-06,
+          -8e-06,
+          -2e-06,
+          -1.1e-05
+        ],
+        "prompt_n": 559,
+        "cache_n": 0,
+        "prompt_ms": 4655.95
+      },
+      "multiturn_t2": {
+        "content": "",
+        "reasoning": "The user is asking me to repeat the exact secret key I was asked to remember in the previous turn.",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "The",
+          " user",
+          " is",
+          " asking",
+          " me",
+          " to",
+          " repeat",
+          " the",
+          " exact",
+          " secret",
+          " key",
+          " I",
+          " was",
+          " asked",
+          " to",
+          " remember",
+          " in",
+          " the",
+          " previous",
+          " turn",
+          "."
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -1.8835246009984985e-05
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -12.641029357910156
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.336588859558105
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -13.547985076904297
+          },
+          {
+            "id": 236770,
+            "token": "1",
+            "bytes": [
+              49
+            ],
+            "logprob": -13.667352676391602
+          }
+        ],
+        "first_logprobs": [
+          -1.9e-05,
+          -1.2e-05,
+          0.0,
+          -0.407394,
+          -2e-06,
+          -0.07802,
+          -7.5e-05,
+          -0.032417,
+          -1e-06,
+          -0.004964,
+          -0.083822,
+          -0.638837,
+          -0.001065,
+          -1.1e-05,
+          -0.829491,
+          -9.7e-05
+        ],
+        "prompt_n": 37,
+        "cache_n": 554,
+        "prompt_ms": 4469.52
+      }
+    },
+    "p3_off_repack": {
+      "short_chat": {
+        "content": "",
+        "reasoning": "*   Question: \"What is the capital of France?\"\n    *   Constraint: \"Answer in one short sentence.\"\n\n    *   ",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Question",
+          ":",
+          " \"",
+          "What",
+          " is",
+          " the",
+          " capital",
+          " of",
+          " France",
+          "?\"",
+          "\n",
+          "    ",
+          "*",
+          "   ",
+          "Constraint",
+          ":",
+          " \"",
+          "Answer",
+          " in",
+          " one",
+          " short",
+          " sentence",
+          ".\"",
+          "\n\n",
+          "    ",
+          "*",
+          "   "
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -3.576279254957626e-07
+          },
+          {
+            "id": 569,
+            "token": " de",
+            "bytes": [
+              32,
+              100,
+              101
+            ],
+            "logprob": -16.064407348632812
+          },
+          {
+            "id": 6114,
+            "token": " eyes",
+            "bytes": [
+              32,
+              101,
+              121,
+              101,
+              115
+            ],
+            "logprob": -16.1167049407959
+          },
+          {
+            "id": 2438,
+            "token": "men",
+            "bytes": [
+              109,
+              101,
+              110
+            ],
+            "logprob": -16.538448333740234
+          },
+          {
+            "id": 237323,
+            "token": "\ub85c",
+            "bytes": [
+              235,
+              161,
+              156
+            ],
+            "logprob": -16.9725284576416
+          }
+        ],
+        "first_logprobs": [
+          -0.0,
+          -1.8e-05,
+          -3e-06,
+          -0.037515,
+          -1.5e-05,
+          -0.005041,
+          -5e-06,
+          -0.007659,
+          -0.0,
+          -1.5e-05,
+          -1.2e-05,
+          -5e-06,
+          -2e-06,
+          -3e-06,
+          -1e-06,
+          -0.0
+        ],
+        "prompt_n": 29,
+        "cache_n": 0,
+        "prompt_ms": 3043.45
+      },
+      "med_512_chat": {
+        "content": "",
+        "reasoning": "*   Context: A list of technical observations (repetitive, seemingly nonsensical or highly specialized jargon-heavy strings).\n*   Benchmark context",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n\n",
+          "*",
+          "   ",
+          "Context",
+          ":",
+          " A",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          " or",
+          " highly",
+          " specialized",
+          " jargon",
+          "-",
+          "heavy",
+          " strings",
+          ").",
+          "\n",
+          "*",
+          "   ",
+          "Benchmark",
+          " context"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -8.225474630307872e-06
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.891106605529785
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.14110279083252
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -14.163047790527344
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -14.274299621582031
+          }
+        ],
+        "first_logprobs": [
+          -8e-06,
+          -1.8e-05,
+          -0.247566,
+          -0.010198,
+          -1e-05,
+          -0.623432,
+          -0.098282,
+          -0.004559,
+          -0.839041,
+          -2.9e-05,
+          -0.193972,
+          -0.630658,
+          -0.654532,
+          -1.702975,
+          -2.2e-05,
+          -0.822855
+        ],
+        "prompt_n": 549,
+        "cache_n": 0,
+        "prompt_ms": 5152.62
+      },
+      "long_1200_chat": {
+        "content": "",
+        "reasoning": "*   Input: A document containing a list of technical observations (repetitive, seemingly nonsensical/jumbled phrases) and a \"Benchmark context",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Input",
+          ":",
+          " A",
+          " document",
+          " containing",
+          " a",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          "/",
+          "j",
+          "umbled",
+          " phrases",
+          ")",
+          " and",
+          " a",
+          " \"",
+          "Benchmark",
+          " context"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -1.4662849935120903e-05
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.283700942993164
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -13.337380409240723
+          },
+          {
+            "id": 1071,
+            "token": "to",
+            "bytes": [
+              116,
+              111
+            ],
+            "logprob": -13.899060249328613
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.988859176635742
+          }
+        ],
+        "first_logprobs": [
+          -1.5e-05,
+          -1e-05,
+          -0.06639,
+          -0.014473,
+          -3.5e-05,
+          -0.51423,
+          -0.745743,
+          -0.003582,
+          -1.38004,
+          -0.054344,
+          -0.764606,
+          -1.107391,
+          -4.7e-05,
+          -0.392445,
+          -0.438153,
+          -0.070996
+        ],
+        "prompt_n": 1215,
+        "cache_n": 0,
+        "prompt_ms": 10004.79
+      },
+      "multiturn_t1": {
+        "content": "",
+        "reasoning": "*   Secret key: `ARGUS-PARITY-9",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Secret",
+          " key",
+          ":",
+          " `",
+          "ARG",
+          "US",
+          "-",
+          "PAR",
+          "ITY",
+          "-",
+          "9"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -4.768372718899627e-07
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -15.074898719787598
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -16.371532440185547
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -16.62923812866211
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -16.73040008544922
+          }
+        ],
+        "first_logprobs": [
+          -0.0,
+          -2e-06,
+          -0.496214,
+          -0.000899,
+          -1.1e-05,
+          -0.001407,
+          -0.442934,
+          -0.181191,
+          -0.23492,
+          0.0,
+          -1e-06,
+          -1e-06,
+          -2.5e-05,
+          -4.6e-05,
+          -0.0,
+          -1e-05
+        ],
+        "prompt_n": 552,
+        "cache_n": 7,
+        "prompt_ms": 5591.76
+      },
+      "multiturn_t2": {
+        "content": "",
+        "reasoning": "The user is asking me to repeat the exact secret key they provided in the previous turn.\n\n    *",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "The",
+          " user",
+          " is",
+          " asking",
+          " me",
+          " to",
+          " repeat",
+          " the",
+          " exact",
+          " secret",
+          " key",
+          " they",
+          " provided",
+          " in",
+          " the",
+          " previous",
+          " turn",
+          ".",
+          "\n\n",
+          "    ",
+          "*"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -2.47958396357717e-05
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -12.506672859191895
+          },
+          {
+            "id": 236770,
+            "token": "1",
+            "bytes": [
+              49
+            ],
+            "logprob": -13.20898151397705
+          },
+          {
+            "id": 236812,
+            "token": "4",
+            "bytes": [
+              52
+            ],
+            "logprob": -13.274202346801758
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.496344566345215
+          }
+        ],
+        "first_logprobs": [
+          -2.5e-05,
+          -1.1e-05,
+          0.0,
+          -0.455223,
+          -3e-06,
+          -0.060644,
+          -5.7e-05,
+          -0.035649,
+          -1e-06,
+          -0.0071,
+          -0.072445,
+          -0.653184,
+          -0.001,
+          -9e-06,
+          -0.699574,
+          -0.247684
+        ],
+        "prompt_n": 37,
+        "cache_n": 554,
+        "prompt_ms": 1419.3
+      }
+    },
+    "p3_off_mmap": {
+      "short_chat": {
+        "content": "",
+        "reasoning": "*   Question: \"What is the capital of France?\"\n    *   Constraint: \"Answer in one short sentence.\"\n\n    *   ",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Question",
+          ":",
+          " \"",
+          "What",
+          " is",
+          " the",
+          " capital",
+          " of",
+          " France",
+          "?\"",
+          "\n",
+          "    ",
+          "*",
+          "   ",
+          "Constraint",
+          ":",
+          " \"",
+          "Answer",
+          " in",
+          " one",
+          " short",
+          " sentence",
+          ".\"",
+          "\n\n",
+          "    ",
+          "*",
+          "   "
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -3.576279254957626e-07
+          },
+          {
+            "id": 569,
+            "token": " de",
+            "bytes": [
+              32,
+              100,
+              101
+            ],
+            "logprob": -16.064407348632812
+          },
+          {
+            "id": 6114,
+            "token": " eyes",
+            "bytes": [
+              32,
+              101,
+              121,
+              101,
+              115
+            ],
+            "logprob": -16.1167049407959
+          },
+          {
+            "id": 2438,
+            "token": "men",
+            "bytes": [
+              109,
+              101,
+              110
+            ],
+            "logprob": -16.538448333740234
+          },
+          {
+            "id": 237323,
+            "token": "\ub85c",
+            "bytes": [
+              235,
+              161,
+              156
+            ],
+            "logprob": -16.9725284576416
+          }
+        ],
+        "first_logprobs": [
+          -0.0,
+          -1.8e-05,
+          -3e-06,
+          -0.037515,
+          -1.5e-05,
+          -0.005041,
+          -5e-06,
+          -0.007659,
+          -0.0,
+          -1.5e-05,
+          -1.2e-05,
+          -5e-06,
+          -2e-06,
+          -3e-06,
+          -1e-06,
+          -0.0
+        ],
+        "prompt_n": 29,
+        "cache_n": 0,
+        "prompt_ms": 955.14
+      },
+      "med_512_chat": {
+        "content": "",
+        "reasoning": "*   Context: A list of technical observations (repetitive, seemingly nonsensical or highly specialized jargon-heavy strings).\n*   Benchmark context",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n\n",
+          "*",
+          "   ",
+          "Context",
+          ":",
+          " A",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          " or",
+          " highly",
+          " specialized",
+          " jargon",
+          "-",
+          "heavy",
+          " strings",
+          ").",
+          "\n",
+          "*",
+          "   ",
+          "Benchmark",
+          " context"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -8.225474630307872e-06
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.891106605529785
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -14.14110279083252
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -14.163047790527344
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -14.274299621582031
+          }
+        ],
+        "first_logprobs": [
+          -8e-06,
+          -1.8e-05,
+          -0.247566,
+          -0.010198,
+          -1e-05,
+          -0.623432,
+          -0.098282,
+          -0.004559,
+          -0.839041,
+          -2.9e-05,
+          -0.193972,
+          -0.630658,
+          -0.654532,
+          -1.702975,
+          -2.2e-05,
+          -0.822855
+        ],
+        "prompt_n": 549,
+        "cache_n": 0,
+        "prompt_ms": 4697.52
+      },
+      "long_1200_chat": {
+        "content": "",
+        "reasoning": "*   Input: A document containing a list of technical observations (repetitive, seemingly nonsensical/jumbled phrases) and a \"Benchmark context",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Input",
+          ":",
+          " A",
+          " document",
+          " containing",
+          " a",
+          " list",
+          " of",
+          " technical",
+          " observations",
+          " (",
+          "repet",
+          "itive",
+          ",",
+          " seemingly",
+          " nons",
+          "ensical",
+          "/",
+          "j",
+          "umbled",
+          " phrases",
+          ")",
+          " and",
+          " a",
+          " \"",
+          "Benchmark",
+          " context"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -1.4662849935120903e-05
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.283700942993164
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -13.337380409240723
+          },
+          {
+            "id": 1071,
+            "token": "to",
+            "bytes": [
+              116,
+              111
+            ],
+            "logprob": -13.899060249328613
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -13.988859176635742
+          }
+        ],
+        "first_logprobs": [
+          -1.5e-05,
+          -1e-05,
+          -0.06639,
+          -0.014473,
+          -3.5e-05,
+          -0.51423,
+          -0.745743,
+          -0.003582,
+          -1.38004,
+          -0.054344,
+          -0.764606,
+          -1.107391,
+          -4.7e-05,
+          -0.392445,
+          -0.438153,
+          -0.070996
+        ],
+        "prompt_n": 1215,
+        "cache_n": 0,
+        "prompt_ms": 10524.81
+      },
+      "multiturn_t1": {
+        "content": "",
+        "reasoning": "*   Secret key: `ARGUS-PARITY-9",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "*",
+          "   ",
+          "Secret",
+          " key",
+          ":",
+          " `",
+          "ARG",
+          "US",
+          "-",
+          "PAR",
+          "ITY",
+          "-",
+          "9"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -4.768372718899627e-07
+          },
+          {
+            "id": 101,
+            "token": "<channel|>",
+            "bytes": [
+              60,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              124,
+              62
+            ],
+            "logprob": -15.074898719787598
+          },
+          {
+            "id": 236751,
+            "token": "s",
+            "bytes": [
+              115
+            ],
+            "logprob": -16.371532440185547
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -16.62923812866211
+          },
+          {
+            "id": 45518,
+            "token": "thought",
+            "bytes": [
+              116,
+              104,
+              111,
+              117,
+              103,
+              104,
+              116
+            ],
+            "logprob": -16.73040008544922
+          }
+        ],
+        "first_logprobs": [
+          -0.0,
+          -2e-06,
+          -0.496214,
+          -0.000899,
+          -1.1e-05,
+          -0.001407,
+          -0.442934,
+          -0.181191,
+          -0.23492,
+          0.0,
+          -1e-06,
+          -1e-06,
+          -2.5e-05,
+          -4.6e-05,
+          -0.0,
+          -1e-05
+        ],
+        "prompt_n": 552,
+        "cache_n": 7,
+        "prompt_ms": 5788.95
+      },
+      "multiturn_t2": {
+        "content": "",
+        "reasoning": "The user is asking me to repeat the exact secret key they provided in the previous turn.\n\n    *",
+        "tokens": [
+          "<|channel>",
+          "thought",
+          "\n",
+          "The",
+          " user",
+          " is",
+          " asking",
+          " me",
+          " to",
+          " repeat",
+          " the",
+          " exact",
+          " secret",
+          " key",
+          " they",
+          " provided",
+          " in",
+          " the",
+          " previous",
+          " turn",
+          ".",
+          "\n\n",
+          "    ",
+          "*"
+        ],
+        "top0": [
+          {
+            "id": 100,
+            "token": "<|channel>",
+            "bytes": [
+              60,
+              124,
+              99,
+              104,
+              97,
+              110,
+              110,
+              101,
+              108,
+              62
+            ],
+            "logprob": -2.47958396357717e-05
+          },
+          {
+            "id": 236820,
+            "token": "<",
+            "bytes": [
+              60
+            ],
+            "logprob": -12.506672859191895
+          },
+          {
+            "id": 236770,
+            "token": "1",
+            "bytes": [
+              49
+            ],
+            "logprob": -13.20898151397705
+          },
+          {
+            "id": 236812,
+            "token": "4",
+            "bytes": [
+              52
+            ],
+            "logprob": -13.274202346801758
+          },
+          {
+            "id": 7243,
+            "token": "---",
+            "bytes": [
+              45,
+              45,
+              45
+            ],
+            "logprob": -13.496344566345215
+          }
+        ],
+        "first_logprobs": [
+          -2.5e-05,
+          -1.1e-05,
+          0.0,
+          -0.455223,
+          -3e-06,
+          -0.060644,
+          -5.7e-05,
+          -0.035649,
+          -1e-06,
+          -0.0071,
+          -0.072445,
+          -0.653184,
+          -0.001,
+          -9e-06,
+          -0.699574,
+          -0.247684
+        ],
+        "prompt_n": 37,
+        "cache_n": 554,
+        "prompt_ms": 1241.65
+      }
+    }
+  },
+  "comparisons": {
+    "coal1_vs_coal0_repack": {
+      "short_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 1.085757,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 1561.26,
+        "b_prompt_ms": 1128.16
+      },
+      "med_512_chat": {
+        "exact_content": false,
+        "common_prefix_tokens": 12,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.840597,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4535.91,
+        "b_prompt_ms": 6407.99
+      },
+      "long_1200_chat": {
+        "exact_content": false,
+        "common_prefix_tokens": 16,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.446496,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4836.52,
+        "b_prompt_ms": 9246.64
+      },
+      "multiturn_t1": {
+        "exact_content": true,
+        "common_prefix_tokens": 16,
+        "total_tokens": 16,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 1.356627,
+        "a_cache_n": 0,
+        "b_cache_n": 7,
+        "a_prompt_ms": 4536.45,
+        "b_prompt_ms": 8718.51
+      },
+      "multiturn_t2": {
+        "exact_content": false,
+        "common_prefix_tokens": 14,
+        "total_tokens": 24,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.574586,
+        "a_cache_n": 554,
+        "b_cache_n": 554,
+        "a_prompt_ms": 4350.98,
+        "b_prompt_ms": 1144.89
+      }
+    },
+    "p3_repack_vs_p3_mmap": {
+      "short_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 1561.26,
+        "b_prompt_ms": 875.66
+      },
+      "med_512_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4535.91,
+        "b_prompt_ms": 4719.28
+      },
+      "long_1200_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4836.52,
+        "b_prompt_ms": 4971.43
+      },
+      "multiturn_t1": {
+        "exact_content": true,
+        "common_prefix_tokens": 16,
+        "total_tokens": 16,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4536.45,
+        "b_prompt_ms": 4655.95
+      },
+      "multiturn_t2": {
+        "exact_content": true,
+        "common_prefix_tokens": 24,
+        "total_tokens": 24,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 554,
+        "b_cache_n": 554,
+        "a_prompt_ms": 4350.98,
+        "b_prompt_ms": 4469.52
+      }
+    },
+    "p3_on_vs_off_repack": {
+      "short_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 1.085757,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 1561.26,
+        "b_prompt_ms": 3043.45
+      },
+      "med_512_chat": {
+        "exact_content": false,
+        "common_prefix_tokens": 8,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.577005,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4535.91,
+        "b_prompt_ms": 5152.62
+      },
+      "long_1200_chat": {
+        "exact_content": false,
+        "common_prefix_tokens": 6,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.869899,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4836.52,
+        "b_prompt_ms": 10004.79
+      },
+      "multiturn_t1": {
+        "exact_content": true,
+        "common_prefix_tokens": 16,
+        "total_tokens": 16,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.56562,
+        "a_cache_n": 0,
+        "b_cache_n": 7,
+        "a_prompt_ms": 4536.45,
+        "b_prompt_ms": 5591.76
+      },
+      "multiturn_t2": {
+        "exact_content": false,
+        "common_prefix_tokens": 14,
+        "total_tokens": 24,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.458371,
+        "a_cache_n": 554,
+        "b_cache_n": 554,
+        "a_prompt_ms": 4350.98,
+        "b_prompt_ms": 1419.3
+      }
+    },
+    "p3_on_vs_off_mmap": {
+      "short_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 1.085757,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 875.66,
+        "b_prompt_ms": 955.14
+      },
+      "med_512_chat": {
+        "exact_content": false,
+        "common_prefix_tokens": 8,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.577005,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4719.28,
+        "b_prompt_ms": 4697.52
+      },
+      "long_1200_chat": {
+        "exact_content": false,
+        "common_prefix_tokens": 6,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.869899,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 4971.43,
+        "b_prompt_ms": 10524.81
+      },
+      "multiturn_t1": {
+        "exact_content": true,
+        "common_prefix_tokens": 16,
+        "total_tokens": 16,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.56562,
+        "a_cache_n": 0,
+        "b_cache_n": 7,
+        "a_prompt_ms": 4655.95,
+        "b_prompt_ms": 5788.95
+      },
+      "multiturn_t2": {
+        "exact_content": false,
+        "common_prefix_tokens": 14,
+        "total_tokens": 24,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 4,
+        "first_tok_max_logprob_diff": 0.458371,
+        "a_cache_n": 554,
+        "b_cache_n": 554,
+        "a_prompt_ms": 4469.52,
+        "b_prompt_ms": 1241.65
+      }
+    },
+    "p3off_repack_vs_mmap": {
+      "short_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 3043.45,
+        "b_prompt_ms": 955.14
+      },
+      "med_512_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 5152.62,
+        "b_prompt_ms": 4697.52
+      },
+      "long_1200_chat": {
+        "exact_content": true,
+        "common_prefix_tokens": 32,
+        "total_tokens": 32,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 0,
+        "b_cache_n": 0,
+        "a_prompt_ms": 10004.79,
+        "b_prompt_ms": 10524.81
+      },
+      "multiturn_t1": {
+        "exact_content": true,
+        "common_prefix_tokens": 16,
+        "total_tokens": 16,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 7,
+        "b_cache_n": 7,
+        "a_prompt_ms": 5591.76,
+        "b_prompt_ms": 5788.95
+      },
+      "multiturn_t2": {
+        "exact_content": true,
+        "common_prefix_tokens": 24,
+        "total_tokens": 24,
+        "top1_token_same": true,
+        "first_tok_top5_shared": 5,
+        "first_tok_max_logprob_diff": 0.0,
+        "a_cache_n": 554,
+        "b_cache_n": 554,
+        "a_prompt_ms": 1419.3,
+        "b_prompt_ms": 1241.65
+      }
+    }
+  },
+  "end_to_end_answer_and_swa_recall": {
+    "p3_on_coal1": {
+      "fact_has_paris": true,
+      "fact_content": "The capital of France is Paris.",
+      "t1_prompt_ms": 4496.72,
+      "t2_cache_n": 554,
+      "t2_prompt_ms": 1968.75,
+      "t2_has_secret_key": false,
+      "t2_content": ""
+    },
+    "p3_on_coal0": {
+      "fact_has_paris": true,
+      "fact_content": "The capital of France is Paris.",
+      "t1_prompt_ms": 6570.89,
+      "t2_cache_n": 554,
+      "t2_prompt_ms": 1161.25,
+      "t2_has_secret_key": false,
+      "t2_content": "ARGUS-"
+    },
+    "p3_off": {
+      "fact_has_paris": true,
+      "fact_content": "The capital of France is Paris.",
+      "t1_prompt_ms": 5721.9,
+      "t2_cache_n": 554,
+      "t2_prompt_ms": 1278.64,
+      "t2_has_secret_key": false,
+      "t2_content": ""
+    }
+  },
+  "no_thinking_exact_swa_recall": {
+    "p3_on_coal1": {
+      "t1_prompt_ms": 4658.63,
+      "t1_content": "OK",
+      "t2_cache_n": 550,
+      "t2_prompt_ms": 795.39,
+      "t2_content": "ARGUS-PARITY-9472",
+      "t2_exact_key": true
+    },
+    "p3_on_coal0": {
+      "t1_prompt_ms": 6691.11,
+      "t1_content": "OK",
+      "t2_cache_n": 550,
+      "t2_prompt_ms": 903.13,
+      "t2_content": "ARGUS-PARITY-9472",
+      "t2_exact_key": true
+    },
+    "p3_off": {
+      "t1_prompt_ms": 5966.66,
+      "t1_content": "OK",
+      "t2_cache_n": 550,
+      "t2_prompt_ms": 953.95,
+      "t2_content": "ARGUS-PARITY-9472",
+      "t2_exact_key": true
+    }
+  }
+}

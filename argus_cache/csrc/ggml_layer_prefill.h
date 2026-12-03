@@ -28,10 +28,14 @@ struct ArgusMoeLayerResidency {
 
 // ARGUS_PREFILL=layers.
 bool argus_layer_prefill_requested();
+bool argus_p3_coalesce_enabled();
+bool argus_moe_uses_cpu_repack();
 
 // Decide whether a prompt batch of `n_tokens_all` should engage P3 GPU layer-major prefill,
-// honoring ARGUS_P3_MIN_TOKENS (explicit integer >= threshold or residency-adaptive 64..256).
-bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch);
+// honoring ARGUS_P3_MIN_TOKENS, fingerprint-calibrated ARGUS_P3_MIN_TOKENS_BY_K, and
+// separate CPU_REPACK vs mmap residency-aware fallback policies.
+bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
+                            int32_t k_active = 0, int32_t k_default = 0);
 uint64_t argus_p3_engaged_calls();
 
 // Record each layer's host-resident MoE expert tensors and apply the configured madvise policy

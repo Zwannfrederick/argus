@@ -10,7 +10,10 @@ use crate::config::{runtime_dir, ArgusConfig, LLAMA_KV_CACHE_TYPES};
 use crate::error::{ArgusError, Result};
 use crate::gguf::inspect_gguf_layout;
 use crate::lora::{estimate_lora_vram_mib, plan_multi_lora_scales, MultiLoraPlanRequest};
-use crate::telemetry::GpuTelemetry;
+use crate::p3_profiles::{
+    build_p3_fingerprint, default_p3_profiles_path, format_min_tokens_by_k_env, P3ProfileStore,
+};
+use crate::telemetry::{detect_cpu_features, read_ram_metrics, GpuTelemetry, HostTelemetry};
 use crate::vram_planner::{
     estimate_kv_offload_needed, plan_mmproj_cpu_fallback, plan_vram_budget, VramBudgetPlan,
     VramPlanRequest,
@@ -649,6 +652,7 @@ pub fn plan_llama_server_launch(
     })?;
 
     let mut env = BTreeMap::new();
+    let mut p3_calibrated = false;
     if is_local_cuda_bin {
         if let Some(bin_dir) = Path::new(&binary).parent().and_then(|p| p.to_str()) {
             let cur_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
@@ -657,7 +661,12 @@ pub fn plan_llama_server_launch(
                 format!("{bin_dir}:/opt/cuda/lib64:{cur_ld}"),
             );
         }
-        env.insert("ARGUS_P3_COALESCE".into(), "1".into());
+        if let Some(coalesce) = cfg.p3_coalesce {
+            env.insert(
+                "ARGUS_P3_COALESCE".into(),
+                if coalesce { "1" } else { "0" }.into(),
+            );
+        }
     }
     if has_libargus {
         env.insert("ARGUS_AUTO".into(), "1".into());
@@ -666,8 +675,43 @@ pub fn plan_llama_server_launch(
         if let Some(b) = effective_p3_bufs.filter(|&v| v == 1 || v == 2) {
             env.insert("ARGUS_P3_BUFFERS".into(), b.to_string());
         }
-        if let Some(min_t) = cfg.p3_min_tokens.as_ref().and_then(|v| v.as_env_string()) {
+        let explicit_min_str = cfg.p3_min_tokens.as_ref().and_then(|v| v.as_env_string());
+        let is_auto_min = explicit_min_str
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("auto"))
+            .unwrap_or(true);
+        if let Some(min_t) = explicit_min_str {
             env.insert("ARGUS_P3_MIN_TOKENS".into(), min_t);
+        }
+        if is_auto_min {
+            if let (Some(ref l), Ok(meta)) = (&layout, fs::metadata(model_p)) {
+                let host = HostTelemetry {
+                    gpu: gpu.clone(),
+                    ram: read_ram_metrics(),
+                    cpu: detect_cpu_features(),
+                };
+                let fp = build_p3_fingerprint(
+                    l,
+                    meta.len(),
+                    &host,
+                    load_mode.as_deref(),
+                    effective_no_host,
+                );
+                let prof_path = cfg
+                    .p3_profiles_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(default_p3_profiles_path);
+                let store = P3ProfileStore::load_optional(&prof_path);
+                if let Some(matched) = store.lookup(&fp) {
+                    if let Some(curve_env) = format_min_tokens_by_k_env(&matched.min_tokens_by_k) {
+                        env.insert("ARGUS_P3_MIN_TOKENS_BY_K".into(), curve_env);
+                        p3_calibrated = true;
+                    }
+                }
+            }
         }
         env.insert(
             "ARGUS_MMAP_POLICY".into(),
@@ -701,9 +745,13 @@ pub fn plan_llama_server_launch(
         })
         .unwrap_or_default();
     let p3_desc = if has_libargus {
-        effective_p3_bufs
+        let mut s = effective_p3_bufs
             .map(|b| format!(", p3buf={b}"))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if p3_calibrated {
+            s.push_str(", p3=cal");
+        }
+        s
     } else {
         String::new()
     };

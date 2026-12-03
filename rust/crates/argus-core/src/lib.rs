@@ -5,6 +5,7 @@ pub mod gguf;
 pub mod lora;
 pub mod model_registry;
 pub mod npz;
+pub mod p3_profiles;
 pub mod telemetry;
 pub mod vram_planner;
 

@@ -16,6 +16,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 struct ArgusConfig {
     bool auto_mode = false;          // ARGUS_AUTO=1: zero-config autonomous orchestration
@@ -27,11 +29,14 @@ struct ArgusConfig {
     bool margin_explicit = false;    // True when ARGUS_KV_VRAM_MARGIN was set by caller
     bool prefill_on_gpu = false;     // ARGUS_KV_PREFILL=gpu (or auto_mode)
     bool layer_prefill = false;      // ARGUS_PREFILL=layers (or auto_mode)
+    bool p3_coalesce = false;        // ARGUS_P3_COALESCE: defaults ON when layer_prefill is active; explicit 0/off disables
+    bool p3_coalesce_explicit = false;
     bool madv_random = false;        // ARGUS_MADV_RANDOM=1: apply POSIX_MADV_RANDOM to host MoE expert tensors
     bool hetero_sched = false;       // ARGUS_HETERO_SCHED=1: adaptive VRAM/ubatch reservation + async split DMA (or auto_mode)
     bool hetero_overlap = false;     // ARGUS_HETERO_OVERLAP=1: parallel GPU shared-expert & CPU routed-expert execution (or auto_mode)
-    int64_t p3_min_tokens = 256;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (64/128/256/512 or "auto")
-    bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto" (residency-aware 64..256)
+    int64_t p3_min_tokens = 256;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (integer or "auto")
+    bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto"
+    std::vector<std::pair<int32_t, uint32_t>> p3_min_tokens_by_k; // ARGUS_P3_MIN_TOKENS_BY_K: sorted (k, min_tokens) calibration curve
     int p3_buffers = 0;              // ARGUS_P3_BUFFERS: 0=auto (2 if VRAM permits), 1=single, 2=double-buffered async DMA
     bool p3_log = false;             // ARGUS_P3_LOG=1: log every P3 sub-batch engagement to stderr for benchmarking
     int mmap_policy = 0;             // ARGUS_MMAP_POLICY: 0=default(madv_random), 1=normal, 2=sequential
@@ -81,6 +86,41 @@ inline bool parse_auto_flag() {
     if (!text || !*text || str_eq(text, "0") || str_eq(text, "off")) { return false; }
     if (str_eq(text, "1") || str_eq(text, "on")) { return true; }
     throw std::invalid_argument("ARGUS_AUTO must be 0, 1, off, or on");
+}
+
+inline std::vector<std::pair<int32_t, uint32_t>> parse_p3_min_tokens_by_k(const char * text) {
+    std::vector<std::pair<int32_t, uint32_t>> out;
+    if (!text || !*text) { return out; }
+    const char * p = text;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') { ++p; }
+        if (!*p) { break; }
+        const char * colon = std::strchr(p, ':');
+        if (!colon || colon == p) {
+            throw std::runtime_error("ARGUS_P3_MIN_TOKENS_BY_K entries must have format K:MIN_TOKENS");
+        }
+        int32_t k = 0;
+        const auto pk = std::from_chars(p, colon, k);
+        if (pk.ec != std::errc{} || pk.ptr != colon || k <= 0 || k > 512) {
+            throw std::runtime_error("ARGUS_P3_MIN_TOKENS_BY_K K must be an integer in 1..512");
+        }
+        const char * val_start = colon + 1;
+        const char * val_end = val_start;
+        while (*val_end && *val_end != ',' && *val_end != ' ' && *val_end != '\t') { ++val_end; }
+        uint32_t min_tok = 0;
+        const auto pv = std::from_chars(val_start, val_end, min_tok);
+        if (pv.ec != std::errc{} || pv.ptr != val_end || min_tok == 0 || min_tok > 65536) {
+            throw std::runtime_error("ARGUS_P3_MIN_TOKENS_BY_K MIN_TOKENS must be an integer in 1..65536");
+        }
+        bool updated = false;
+        for (auto & kv : out) {
+            if (kv.first == k) { kv.second = min_tok; updated = true; break; }
+        }
+        if (!updated) { out.emplace_back(k, min_tok); }
+        p = val_end;
+    }
+    std::sort(out.begin(), out.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
+    return out;
 }
 } // namespace argus_detail
 
@@ -150,6 +190,21 @@ inline ArgusConfig argus_get_config() {
         cfg.layer_prefill = cfg.auto_mode;
     }
 
+    if (const char * pc = std::getenv("ARGUS_P3_COALESCE"); pc && *pc) {
+        if (str_eq(pc, "1") || str_eq(pc, "on") || str_eq(pc, "true")) {
+            cfg.p3_coalesce = true;
+            cfg.p3_coalesce_explicit = true;
+        } else if (str_eq(pc, "0") || str_eq(pc, "off") || str_eq(pc, "false")) {
+            cfg.p3_coalesce = false;
+            cfg.p3_coalesce_explicit = true;
+        } else {
+            throw std::runtime_error("ARGUS_P3_COALESCE must be 0, 1, off, on, false, or true");
+        }
+    } else {
+        cfg.p3_coalesce = cfg.layer_prefill;
+        cfg.p3_coalesce_explicit = false;
+    }
+
     // Removed in 1.0 (approximate attention, hot-expert pinning): refuse rather than run exact
     // while the caller believes otherwise.
     for (const char * gone : {"ARGUS_KV_SKIP_EPS", "ARGUS_E1", "ARGUS_MULTIPOLE", "ARGUS_TOP_R", "ARGUS_MOE_CACHE",
@@ -198,6 +253,10 @@ inline ArgusConfig argus_get_config() {
         }
     }
 
+    if (const char * pmk = std::getenv("ARGUS_P3_MIN_TOKENS_BY_K"); pmk && *pmk) {
+        cfg.p3_min_tokens_by_k = argus_detail::parse_p3_min_tokens_by_k(pmk);
+    }
+
     if (const char * pb = std::getenv("ARGUS_P3_BUFFERS"); pb && *pb) {
         if (str_eq(pb, "auto")) { cfg.p3_buffers = 0; }
         else if (str_eq(pb, "1")) { cfg.p3_buffers = 1; }
@@ -234,6 +293,78 @@ inline ArgusConfig argus_get_config() {
     }
 
     return cfg;
+}
+
+inline bool argus_p3_coalesce_from_config(const ArgusConfig & cfg) {
+    return cfg.p3_coalesce_explicit ? cfg.p3_coalesce : cfg.layer_prefill;
+}
+
+inline uint32_t argus_p3_round_32(double v) {
+    return static_cast<uint32_t>(std::llround(v / 32.0)) * 32u;
+}
+
+// Compute effective minimum prompt batch tokens required to engage P3 layer-major prefill.
+// Separation of policies:
+//   1. Explicit integer ARGUS_P3_MIN_TOKENS always takes precedence.
+//   2. Cold file-backed mmap (residency < 50%) stays at 64 tokens to prevent random page faults.
+//   3. Fingerprint-matched calibration curve (ARGUS_P3_MIN_TOKENS_BY_K) interpolates across K.
+//   4. Uncalibrated safe fallbacks separate CPU_REPACK (RAM-resident) vs warm mmap without
+//      hardcoding machine-specific thresholds.
+inline uint32_t argus_p3_effective_min_tokens(
+        const ArgusConfig & cfg,
+        bool is_repack,
+        bool is_file_mapped,
+        double residency,
+        int32_t k_active,
+        int32_t k_default,
+        const char ** policy_out = nullptr) {
+    if (!cfg.p3_adaptive) {
+        if (policy_out) { *policy_out = "explicit"; }
+        return static_cast<uint32_t>(std::clamp<int64_t>(cfg.p3_min_tokens, 1, 65536));
+    }
+    if (is_file_mapped && !is_repack && residency < 0.50) {
+        if (policy_out) { *policy_out = "mmap_cold"; }
+        return 64u;
+    }
+    const int32_t eff_k = (k_active > 0) ? k_active : k_default;
+    if (!cfg.p3_min_tokens_by_k.empty()) {
+        if (policy_out) { *policy_out = "calibrated"; }
+        const auto & curve = cfg.p3_min_tokens_by_k;
+        const int32_t qk = (eff_k > 0) ? eff_k : curve.back().first;
+        uint32_t raw = curve.back().second;
+        if (qk <= curve.front().first) {
+            raw = curve.front().second;
+        } else if (qk >= curve.back().first) {
+            raw = curve.back().second;
+        } else {
+            for (size_t i = 1; i < curve.size(); ++i) {
+                if (qk <= curve[i].first) {
+                    const int32_t k0 = curve[i - 1].first;
+                    const int32_t k1 = curve[i].first;
+                    const double t0 = static_cast<double>(curve[i - 1].second);
+                    const double t1 = static_cast<double>(curve[i].second);
+                    const double frac = (k1 > k0) ? static_cast<double>(qk - k0) / static_cast<double>(k1 - k0) : 0.0;
+                    raw = static_cast<uint32_t>(std::llround(t0 + frac * (t1 - t0)));
+                    break;
+                }
+            }
+        }
+        return std::clamp<uint32_t>(raw, 64u, 4096u);
+    }
+    if (is_repack || !is_file_mapped) {
+        if (policy_out) { *policy_out = "fallback_repack"; }
+        double base = 512.0;
+        if (k_active > 0 && k_default > k_active) {
+            base *= std::sqrt(static_cast<double>(k_default) / static_cast<double>(k_active));
+        }
+        return std::clamp<uint32_t>(argus_p3_round_32(base), 256u, 1536u);
+    }
+    if (policy_out) { *policy_out = "fallback_mmap"; }
+    double base = 256.0;
+    if (k_active > 0 && k_default > k_active) {
+        base *= std::min(2.0, static_cast<double>(k_default) / static_cast<double>(k_active));
+    }
+    return std::clamp<uint32_t>(argus_p3_round_32(base), 256u, 512u);
 }
 
 // Compute the phase-shared VRAM arena budget after GGML compute buffers are already reserved.
