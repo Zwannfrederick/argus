@@ -117,20 +117,22 @@ fn query_nvml_details(active_bus_ids: &[String]) -> BTreeMap<String, NvmlExtra> 
         let Ok(shutdown) = lib.get::<unsafe extern "C" fn() -> NvmlReturn>(b"nvmlShutdown") else {
             return map;
         };
-        let Ok(by_bus) = lib.get::<unsafe extern "C" fn(*const c_char, *mut NvmlDevice) -> NvmlReturn>(
-            b"nvmlDeviceGetHandleByPciBusId_v2",
-        ) else {
+        let Ok(by_bus) = lib
+            .get::<unsafe extern "C" fn(*const c_char, *mut NvmlDevice) -> NvmlReturn>(
+                b"nvmlDeviceGetHandleByPciBusId_v2",
+            )
+        else {
             return map;
         };
-        let Ok(get_name) =
-            lib.get::<unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn>(
+        let Ok(get_name) = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn>(
                 b"nvmlDeviceGetName",
             )
         else {
             return map;
         };
-        let Ok(get_mem) =
-            lib.get::<unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn>(
+        let Ok(get_mem) = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn>(
                 b"nvmlDeviceGetMemoryInfo",
             )
         else {

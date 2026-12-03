@@ -420,7 +420,11 @@ async fn detect_target_arch_flags(
         if resp.status().is_success() {
             if let Ok(st) = resp.json::<Value>().await {
                 if mp.is_none() {
-                    if let Some(s) = st.get("model_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    if let Some(s) = st
+                        .get("model_path")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
                         mp = Some(PathBuf::from(s));
                     }
                 }
@@ -457,8 +461,14 @@ fn extract_pcie_kib_per_tok(argus_val: &Value) -> Option<f64> {
         .get("profile")
         .or_else(|| argus_val.get("decode_profile"))?
         .as_object()?;
-    let h2d = dp.get("h2d_kib_per_tok").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let d2h = dp.get("d2h_kib_per_tok").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let h2d = dp
+        .get("h2d_kib_per_tok")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let d2h = dp
+        .get("d2h_kib_per_tok")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     Some(((h2d + d2h) * 100.0).round() / 100.0)
 }
 
@@ -482,7 +492,11 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
     let temp_start = gpu_temp_now();
     let mut temp_peak = temp_start;
     let mut peak_vram_mib = tel_start.gpu.used_mib;
-    let mut min_avail_ram_mib = tel_start.ram.as_ref().map(|r| r.available_mib).unwrap_or(0.0);
+    let mut min_avail_ram_mib = tel_start
+        .ram
+        .as_ref()
+        .map(|r| r.available_mib)
+        .unwrap_or(0.0);
 
     let mut per_k = serde_json::Map::new();
     let mut p3_sweep_results = Vec::new();
@@ -492,7 +506,9 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
     if effective_mode == "embeddings" {
         for w in 0..opts.warmups {
             let txt = build_synthetic_prompt(opts.prompt_tokens.min(64), &format!("ew{w}"));
-            if let Err(e) = run_embedding_call(&client, &opts.url, opts.api_token.as_deref(), &txt).await {
+            if let Err(e) =
+                run_embedding_call(&client, &opts.url, opts.api_token.as_deref(), &txt).await
+            {
                 eprintln!("Embedding warmup hatası: {e}");
                 return 1;
             }
@@ -507,7 +523,11 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
             match run_embedding_call(&client, &opts.url, opts.api_token.as_deref(), &txt).await {
                 Ok(m) => {
                     wall_ms_list.push(m.wall_ms);
-                    req_s_list.push(if m.wall_ms > 0.0 { 1000.0 / m.wall_ms } else { 0.0 });
+                    req_s_list.push(if m.wall_ms > 0.0 {
+                        1000.0 / m.wall_ms
+                    } else {
+                        0.0
+                    });
                     last_dim = m.dim;
                     last_norm = (m.l2_norm * 10_000.0).round() / 10_000.0;
                     last_prompt_toks = m.prompt_tokens;
@@ -541,14 +561,18 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                 eprintln!("MoE modeli için --ks boş olamaz.");
                 return 2;
             }
-            opts.ks.iter().map(|&k| (format!("K{k}"), Some(k))).collect()
+            opts.ks
+                .iter()
+                .map(|&k| (format!("K{k}"), Some(k)))
+                .collect()
         } else {
             vec![("native".into(), None)]
         };
 
         for (label, k_opt) in &profiles {
             for w in 0..opts.warmups {
-                let wp = build_synthetic_prompt(opts.prompt_tokens.min(64), &format!("w{label}_{w}"));
+                let wp =
+                    build_synthetic_prompt(opts.prompt_tokens.min(64), &format!("w{label}_{w}"));
                 if let Err(e) = run_streaming_call(
                     &client,
                     StreamCallParams {
@@ -568,7 +592,9 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                 }
             }
 
-            let _ = reset_remote_profile(&client, &opts.url, opts.api_token.as_deref(), true, false).await;
+            let _ =
+                reset_remote_profile(&client, &opts.url, opts.api_token.as_deref(), true, false)
+                    .await;
 
             let mut decode_tps = Vec::with_capacity(opts.repeats);
             let mut prompt_tps = Vec::with_capacity(opts.repeats);
@@ -579,7 +605,8 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
             let mut pred_ns = Vec::with_capacity(opts.repeats);
 
             for r_idx in 0..opts.repeats {
-                let prompt = build_synthetic_prompt(opts.prompt_tokens, &format!("{label}_r{r_idx}"));
+                let prompt =
+                    build_synthetic_prompt(opts.prompt_tokens, &format!("{label}_r{r_idx}"));
                 match run_streaming_call(
                     &client,
                     StreamCallParams {
@@ -648,7 +675,8 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
         }
 
         if opts.check_parity {
-            let p_fixed = "Compute 17 * 23 and list three prime numbers after 10 in one short line.";
+            let p_fixed =
+                "Compute 17 * 23 and list three prime numbers after 10 in one short line.";
             let k_first = if has_routed_moe {
                 opts.ks.first().copied()
             } else {
@@ -695,11 +723,12 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                 let mut best_k_thresh: Option<u32> = None;
                 for &ptok in &opts.p3_sweep {
                     let prompt = build_synthetic_prompt(ptok, &format!("p3_k{k}_{ptok}"));
-                    let before_p3 = fetch_remote_profile(&client, &opts.url, opts.api_token.as_deref())
-                        .await
-                        .ok()
-                        .and_then(|v| v.pointer("/argus/p3_calls").and_then(|c| c.as_u64()))
-                        .unwrap_or(0);
+                    let before_p3 =
+                        fetch_remote_profile(&client, &opts.url, opts.api_token.as_deref())
+                            .await
+                            .ok()
+                            .and_then(|v| v.pointer("/argus/p3_calls").and_then(|c| c.as_u64()))
+                            .unwrap_or(0);
                     match run_streaming_call(
                         &client,
                         StreamCallParams {
@@ -719,7 +748,9 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                                 fetch_remote_profile(&client, &opts.url, opts.api_token.as_deref())
                                     .await
                                     .ok()
-                                    .and_then(|v| v.pointer("/argus/p3_calls").and_then(|c| c.as_u64()))
+                                    .and_then(|v| {
+                                        v.pointer("/argus/p3_calls").and_then(|c| c.as_u64())
+                                    })
                                     .unwrap_or(before_p3);
                             if after_p3 > before_p3 && best_k_thresh.is_none() {
                                 best_k_thresh = Some(m.prompt_n.min(u32::MAX as u64) as u32);
@@ -755,7 +786,8 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                 let file_size = fs::metadata(mp).map(|m| m.len()).unwrap_or(0);
                 let is_repack = opts.load_mode != "mmap";
                 let lm_opt = if is_repack { "none" } else { "mmap" };
-                let fp = build_p3_fingerprint(&layout, file_size, &tel_start, Some(lm_opt), is_repack);
+                let fp =
+                    build_p3_fingerprint(&layout, file_size, &tel_start, Some(lm_opt), is_repack);
                 let prof = P3CalibrationProfile {
                     fingerprint: fp,
                     min_tokens_by_k: suggested_min_by_k.clone(),
@@ -786,9 +818,8 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
     if let Some(t) = temp_end {
         temp_peak = Some(temp_peak.map_or(t, |p| p.max(t)));
     }
-    let thermal_drift = temp_peak.is_some_and(|p| {
-        p >= 83 || temp_start.is_some_and(|s| p.saturating_sub(s) >= 12)
-    });
+    let thermal_drift =
+        temp_peak.is_some_and(|p| p >= 83 || temp_start.is_some_and(|s| p.saturating_sub(s) >= 12));
     let ts_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -857,18 +888,42 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
         );
         if effective_mode == "embeddings" {
             if let Some(entry) = report.pointer("/results/embeddings") {
-                let lat = entry.pointer("/wall_ms/median").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let rps = entry.pointer("/req_per_sec/median").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let dim = entry.pointer("/vector_dim").and_then(|v| v.as_u64()).unwrap_or(0);
+                let lat = entry
+                    .pointer("/wall_ms/median")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let rps = entry
+                    .pointer("/req_per_sec/median")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let dim = entry
+                    .pointer("/vector_dim")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 println!("  Embeddings | med={lat:6.2} ms ({rps:6.1} req/s) | dim={dim}");
             }
         } else if let Some(res_map) = report.get("results").and_then(|v| v.as_object()) {
             for (key, entry) in res_map {
-                let d_med = entry.pointer("/decode_tok_s/median").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let d_p95 = entry.pointer("/decode_tok_s/p95").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let d_iqr = entry.pointer("/decode_tok_s/iqr").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let ttft_med = entry.pointer("/ttft_ms/median").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let p_med = entry.pointer("/prompt_tok_s/median").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let d_med = entry
+                    .pointer("/decode_tok_s/median")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let d_p95 = entry
+                    .pointer("/decode_tok_s/p95")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let d_iqr = entry
+                    .pointer("/decode_tok_s/iqr")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let ttft_med = entry
+                    .pointer("/ttft_ms/median")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let p_med = entry
+                    .pointer("/prompt_tok_s/median")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
                 println!(
                     "  {key:<6} | decode med={d_med:6.2} tok/s (p95={d_p95:6.2}, IQR={d_iqr:5.2}) | prefill={p_med:6.1} tok/s | TTFT={ttft_med:7.1} ms"
                 );

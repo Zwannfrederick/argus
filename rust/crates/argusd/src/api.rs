@@ -397,7 +397,9 @@ async fn api_capabilities(State(state): State<AppState>) -> Json<Value> {
                 .llama_server_bin
                 .clone()
                 .unwrap_or_else(|| "llama-server".into());
-            let is_moe = active_layout.as_ref().map(|l| l.capabilities.has_routed_moe());
+            let is_moe = active_layout
+                .as_ref()
+                .map(|l| l.capabilities.has_routed_moe());
             let caps = probe_capabilities_from_props(bin, &pval, has_loras, is_moe);
             state.supervisor.set_capabilities(caps.clone()).await;
             return Json(json!({

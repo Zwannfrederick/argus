@@ -440,7 +440,12 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     for il in 0..42 {
         dtensors.push((format!("blk.{il}.attn_q.weight"), vec![2560, 2560], 12, off));
         off += 25 * mib;
-        dtensors.push((format!("blk.{il}.ffn_up.weight"), vec![2560, 10240], 12, off));
+        dtensors.push((
+            format!("blk.{il}.ffn_up.weight"),
+            vec![2560, 10240],
+            12,
+            off,
+        ));
         off += 75 * mib;
     }
     let drefs: Vec<(&str, &[u64], u32, u64)> = dtensors
@@ -456,7 +461,10 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
             ("gemma4.attention.head_count_kv", KvVal::U32(2)),
             ("gemma4.attention.key_length", KvVal::U32(256)),
             ("gemma4.attention.sliding_window", KvVal::U32(512)),
-            ("gemma4.attention.sliding_window_pattern", KvVal::BoolArr(&swa)),
+            (
+                "gemma4.attention.sliding_window_pattern",
+                KvVal::BoolArr(&swa),
+            ),
         ],
         &drefs,
         off + mib,

@@ -239,9 +239,9 @@ impl QuantGroupHistogram {
     }
 
     pub fn has_p3_incompatible_repack(&self, is_neon_only: bool) -> bool {
-        self.bytes_by_type
-            .keys()
-            .any(|&t| ggml_type_repack_supported(t, is_neon_only) && !ggml_type_p3_unrepack_supported(t))
+        self.bytes_by_type.keys().any(|&t| {
+            ggml_type_repack_supported(t, is_neon_only) && !ggml_type_p3_unrepack_supported(t)
+        })
     }
 
     pub fn summary_tag(&self) -> String {

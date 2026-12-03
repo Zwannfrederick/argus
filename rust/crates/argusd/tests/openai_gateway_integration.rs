@@ -546,7 +546,7 @@ fn write_synthetic_dense_gguf(path: &std::path::Path) {
     buf.extend_from_slice(&3u32.to_le_bytes());
     buf.extend_from_slice(&1u64.to_le_bytes()); // 1 tensor
     buf.extend_from_slice(&4u64.to_le_bytes()); // 4 KV pairs
-    // general.architecture = "qwen2"
+                                                // general.architecture = "qwen2"
     push_str(&mut buf, "general.architecture");
     buf.extend_from_slice(&8u32.to_le_bytes());
     push_str(&mut buf, "qwen2");
@@ -655,5 +655,8 @@ async fn non_moe_model_rejects_moe_params_with_http_400_and_reports_capabilities
     assert!(st["hardware_profile"]["fingerprint"]
         .as_str()
         .is_some_and(|s| !s.is_empty()));
-    assert_eq!(st["supervisor"]["capabilities"]["supports_dynamic_k"], false);
+    assert_eq!(
+        st["supervisor"]["capabilities"]["supports_dynamic_k"],
+        false
+    );
 }

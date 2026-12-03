@@ -578,7 +578,8 @@ pub fn plan_llama_server_launch(
     let eff_ngl_override = cfg
         .n_gpu_layers
         .or_else(|| cal_entry.as_ref().and_then(|e| e.n_gpu_layers));
-    let eff_kv_override = explicit_kv_offload.or_else(|| cal_entry.as_ref().and_then(|e| e.kv_offload));
+    let eff_kv_override =
+        explicit_kv_offload.or_else(|| cal_entry.as_ref().and_then(|e| e.kv_offload));
     let eff_no_mmproj_override =
         explicit_no_mmproj.or_else(|| cal_entry.as_ref().and_then(|e| e.no_mmproj_offload));
     let eff_p3_buf_override =
@@ -682,15 +683,16 @@ pub fn plan_llama_server_launch(
 
     let effective_cache_ram = cfg.cache_ram.or_else(|| is_local_cuda_bin.then_some(1536));
     let slot_dir = runtime_dir().join("slots");
-    let slot_save_path = if cfg.slot_cache_enabled && is_local_cuda_bin && !placement.embeddings_only {
-        Some(
-            cfg.slot_save_path
-                .clone()
-                .unwrap_or_else(|| slot_dir.to_string_lossy().into_owned()),
-        )
-    } else {
-        None
-    };
+    let slot_save_path =
+        if cfg.slot_cache_enabled && is_local_cuda_bin && !placement.embeddings_only {
+            Some(
+                cfg.slot_save_path
+                    .clone()
+                    .unwrap_or_else(|| slot_dir.to_string_lossy().into_owned()),
+            )
+        } else {
+            None
+        };
     let fallback_lora_paths = if planned_loras.is_empty() {
         cfg.lora_paths.clone().unwrap_or_default()
     } else {
@@ -842,7 +844,8 @@ pub fn plan_llama_server_launch(
                         .unwrap_or_else(default_p3_profiles_path);
                     let store = P3ProfileStore::load_optional(&prof_path);
                     if let Some(matched) = store.lookup(&fp) {
-                        if let Some(curve_env) = format_min_tokens_by_k_env(&matched.min_tokens_by_k)
+                        if let Some(curve_env) =
+                            format_min_tokens_by_k_env(&matched.min_tokens_by_k)
                         {
                             env.insert("ARGUS_P3_MIN_TOKENS_BY_K".into(), curve_env);
                             p3_calibrated = true;

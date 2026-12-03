@@ -213,10 +213,7 @@ pub fn lookup_calibration_for_config(
         lora_vram_mib,
     );
     let store = CalibrationStore::load_with_recovery(&store_path);
-    store
-        .lookup(&key)
-        .filter(|e| !e.noise_limited)
-        .cloned()
+    store.lookup(&key).filter(|e| !e.noise_limited).cloned()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -467,8 +464,14 @@ mod tests {
         assert!(has_quarantine);
 
         // Precedence check: CLI > env > config > calibration > safe
-        assert_eq!(resolve_with_precedence(Some(1), Some(2), Some(3), Some(4), 5), 1);
-        assert_eq!(resolve_with_precedence(None, Some(2), Some(3), Some(4), 5), 2);
+        assert_eq!(
+            resolve_with_precedence(Some(1), Some(2), Some(3), Some(4), 5),
+            1
+        );
+        assert_eq!(
+            resolve_with_precedence(None, Some(2), Some(3), Some(4), 5),
+            2
+        );
         assert_eq!(resolve_with_precedence(None, None, Some(3), Some(4), 5), 3);
         assert_eq!(resolve_with_precedence(None, None, None, Some(4), 5), 4);
         assert_eq!(resolve_with_precedence(None, None, None, None, 5), 5);

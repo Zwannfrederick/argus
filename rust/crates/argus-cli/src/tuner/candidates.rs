@@ -161,7 +161,11 @@ pub fn generate_candidates(
                 no_host: Some(false),
                 ..out[0].clone()
             });
-        } else if caps.quants.moe_exps.repackable_ratio(hw.cpu.isa.is_neon_only()) >= 0.5
+        } else if caps
+            .quants
+            .moe_exps
+            .repackable_ratio(hw.cpu.isa.is_neon_only())
+            >= 0.5
             && hw.cpu.isa.supports_cpu_repack()
             && free_ram > pl.host_weights_mib * 1.15 + 1024.0
         {
@@ -222,7 +226,10 @@ pub fn generate_candidates(
     // Partial-GPU or CPU-only Dense / Hybrid-Recurrent-Dense / Pure-SSM:
     // Directly test CPU_REPACK vs mmap GO/NO-GO when quant+ISA+RAM allow.
     let free_ram = hw.system.ram_available_mib;
-    let can_repack = caps.quants.dense_repackable_ratio(hw.cpu.isa.is_neon_only()) >= 0.5
+    let can_repack = caps
+        .quants
+        .dense_repackable_ratio(hw.cpu.isa.is_neon_only())
+        >= 0.5
         && hw.cpu.isa.supports_cpu_repack()
         && free_ram > pl.host_weights_mib * 1.15 + 1024.0;
     if can_repack && !pl.no_host {
@@ -293,7 +300,10 @@ pub fn generate_candidates(
 /// Returns `(winning_index, noise_limited, thermal_drift, notes)`.
 pub fn select_winner_with_gates(evals: &[CandidateEval]) -> (usize, bool, bool, String) {
     let any_thermal = evals.iter().any(|e| e.thermal_drift);
-    let baseline = match evals.first().filter(|e| e.accepted && e.score_primary > 0.0) {
+    let baseline = match evals
+        .first()
+        .filter(|e| e.accepted && e.score_primary > 0.0)
+    {
         Some(b) => b,
         None => {
             if let Some((idx, _)) = evals
@@ -347,7 +357,8 @@ pub fn select_winner_with_gates(evals: &[CandidateEval]) -> (usize, bool, bool, 
     }
 
     let winner = &evals[best_idx];
-    let gain_pct = ((winner.score_primary - baseline.score_primary) / baseline.score_primary) * 100.0;
+    let gain_pct =
+        ((winner.score_primary - baseline.score_primary) / baseline.score_primary) * 100.0;
     let iqr_pct = winner
         .decode_tok_s
         .as_ref()
@@ -431,13 +442,17 @@ mod tests {
             launch_ms: 1000,
         };
 
-        let (idx, noisy, _, _) =
-            select_winner_with_gates(&[mk("safe", true, 20.0, 1.0, false), mk("cand", true, 20.2, 1.0, false)]);
+        let (idx, noisy, _, _) = select_winner_with_gates(&[
+            mk("safe", true, 20.0, 1.0, false),
+            mk("cand", true, 20.2, 1.0, false),
+        ]);
         assert_eq!(idx, 0);
         assert!(noisy);
 
-        let (idx2, noisy2, _, _) =
-            select_winner_with_gates(&[mk("safe", true, 20.0, 1.0, false), mk("repack", true, 23.0, 1.5, false)]);
+        let (idx2, noisy2, _, _) = select_winner_with_gates(&[
+            mk("safe", true, 20.0, 1.0, false),
+            mk("repack", true, 23.0, 1.5, false),
+        ]);
         assert_eq!(idx2, 1);
         assert!(!noisy2);
 

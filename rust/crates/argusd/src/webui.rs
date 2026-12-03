@@ -50,12 +50,18 @@ fn cache_bust_index_html(html: String, tag: &str) -> String {
     .replace("/static/app.js\"", &format!("/static/app.js?v={tag}\""))
 }
 
-fn static_response(body: String, content_type: &'static str, cache_control: &'static str) -> Response {
+fn static_response(
+    body: String,
+    content_type: &'static str,
+    cache_control: &'static str,
+) -> Response {
     let mut resp = (StatusCode::OK, body).into_response();
     resp.headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
     resp
 }
 
@@ -75,8 +81,7 @@ pub async fn index_page(State(state): State<AppState>) -> Response {
             .unwrap_or_else(|| STYLES_CSS.to_string());
         let md = read_override(&state.static_dir, "markdown.js")
             .unwrap_or_else(|| MARKDOWN_JS.to_string());
-        let app =
-            read_override(&state.static_dir, "app.js").unwrap_or_else(|| APP_JS.to_string());
+        let app = read_override(&state.static_dir, "app.js").unwrap_or_else(|| APP_JS.to_string());
         format!(
             "{}-{}",
             argus_core::VERSION,

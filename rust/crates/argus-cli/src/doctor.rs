@@ -121,7 +121,10 @@ pub fn run_doctor(
         checks.push(DoctorCheck {
             name: "gpu".into(),
             status: "warn".into(),
-            detail: format!("no PCIe GPUs detected (primary_backend={:?})", hw.primary_backend),
+            detail: format!(
+                "no PCIe GPUs detected (primary_backend={:?})",
+                hw.primary_backend
+            ),
         });
     } else {
         for g in &hw.gpus {

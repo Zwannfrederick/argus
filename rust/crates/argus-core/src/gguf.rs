@@ -132,7 +132,9 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     let has_per_layer_embd = tensors
         .iter()
         .any(|(_, name, _)| name.contains("per_layer") || name.contains("per_layer_token_embd"));
-    let has_kv_sharing = tensors.iter().any(|(_, name, _)| name.contains("kv_shared"));
+    let has_kv_sharing = tensors
+        .iter()
+        .any(|(_, name, _)| name.contains("kv_shared"));
 
     let mut non_moe_bytes: u64 = 0;
     let mut embd_bytes: u64 = 0;
@@ -387,8 +389,11 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     } else {
         256
     };
-    let k_len =
-        get_int(&format!("{arch}.attention.key_length"), default_head_dim as i64).max(0) as u64;
+    let k_len = get_int(
+        &format!("{arch}.attention.key_length"),
+        default_head_dim as i64,
+    )
+    .max(0) as u64;
     let v_len = get_int(&format!("{arch}.attention.value_length"), k_len as i64).max(0) as u64;
     let k_len_swa =
         get_int(&format!("{arch}.attention.key_length_swa"), k_len as i64).max(0) as u64;

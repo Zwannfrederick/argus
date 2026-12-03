@@ -78,7 +78,9 @@ fn format_ram_line_from_status(status: &Value) -> Option<String> {
         .and_then(|v| v.as_f64())
         .map(|m| m / 1024.0);
     match avail_gib {
-        Some(avail) => Some(format!("RAM: {used:.1} / {total:.1} GiB ({avail:.1} GiB boş)")),
+        Some(avail) => Some(format!(
+            "RAM: {used:.1} / {total:.1} GiB ({avail:.1} GiB boş)"
+        )),
         None => Some(format!("RAM: {used:.1} / {total:.1} GiB")),
     }
 }

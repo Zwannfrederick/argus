@@ -230,7 +230,10 @@ impl BoundedReader {
     }
 }
 
-pub(crate) fn parse_gguf_header(path: &Path, include_tensor_shapes: bool) -> Result<ParsedGgufHeader> {
+pub(crate) fn parse_gguf_header(
+    path: &Path,
+    include_tensor_shapes: bool,
+) -> Result<ParsedGgufHeader> {
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < 24 {

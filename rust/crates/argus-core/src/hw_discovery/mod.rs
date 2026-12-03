@@ -2,7 +2,9 @@
 //! memory pressure (Linux PSI), swap, storage class, and desktop reserve estimation.
 
 pub mod gpu;
-pub use gpu::{discover_gpus_from, estimate_pcie_bw_gbs, gpu_vendor_summary, GpuBackendKind, GpuProfile};
+pub use gpu::{
+    discover_gpus_from, estimate_pcie_bw_gbs, gpu_vendor_summary, GpuBackendKind, GpuProfile,
+};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -247,7 +249,11 @@ pub fn discover_cpu_topology_from(
     let mut cpu_ids: Vec<usize> = Vec::new();
     if let Ok(entries) = fs::read_dir(cpu_sysfs) {
         for entry in entries.flatten() {
-            if let Some(num) = entry.file_name().to_str().and_then(|n| n.strip_prefix("cpu")) {
+            if let Some(num) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix("cpu"))
+            {
                 if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
                     if let Ok(id) = num.parse::<usize>() {
                         let online = fs::read_to_string(entry.path().join("online"))
@@ -365,7 +371,11 @@ pub fn discover_cpu_topology_from(
     let mut numa_nodes = 0usize;
     if let Ok(entries) = fs::read_dir(node_sysfs) {
         for entry in entries.flatten() {
-            if let Some(num) = entry.file_name().to_str().and_then(|n| n.strip_prefix("node")) {
+            if let Some(num) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix("node"))
+            {
                 if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
                     let has_cpus = fs::read_to_string(entry.path().join("cpulist"))
                         .map(|s| !parse_cpu_list(&s).is_empty())

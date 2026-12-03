@@ -85,7 +85,10 @@ mod tests {
         assert_eq!(first.path(), lock_path.as_path());
 
         let second = InstanceLock::acquire(&lock_path);
-        assert!(second.is_err(), "second concurrent acquire must be rejected");
+        assert!(
+            second.is_err(),
+            "second concurrent acquire must be rejected"
+        );
         let msg = second.unwrap_err();
         assert!(
             msg.contains("already holds"),

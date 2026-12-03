@@ -1,4 +1,4 @@
-# ARGUS Architecture (v2.3.0-dev)
+# ARGUS Architecture (v2.3.0)
 
 ARGUS is a pure, general-purpose, hardware-adaptive **inference runtime** for Dense, Sparse MoE, Hybrid Attention+SSM/Recurrent, Pure SSM, Multimodal, and Embedding models, built from three cleanly separated layers:
 - **Rust Control Plane & OpenAI Gateway (`rust/` → `argusd` + `argus`):** zero-Python runtime daemon with OS `flock` singleton guard, systemd/Waybar integration (`argus status --waybar`), composable `ModelCapabilities` GGUF inspector, universal hardware discovery (`hw_discovery`: CPU P/E/NUMA/caches/ISA, multi-vendor PCIe root-port-clamped GPU topology, NVML, RAM/swap/PSI), universal `PlacementPlan` (`FullGpu` / `PartialGpu` / `CpuOnly` / `HeteroMoe` / `UnknownUpstreamFit`), `CalibrationStore` + `argus tune` auto-tuner, architecture-gated OpenAI `/v1/*` gateway, embedded bare WebUI, and multi-arch `argus bench` / `argus doctor` / `argus profile` / `argus replay`.

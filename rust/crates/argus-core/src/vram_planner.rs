@@ -8,11 +8,11 @@ use crate::error::Result;
 use crate::gguf::{inspect_gguf_layout, GgufLayout};
 use crate::planner::{plan_universal_placement, PlacementPlan, UniversalPlanRequest};
 
+pub use crate::planner::policies::LLM_FFN_EXPS_REGEX;
 pub use crate::planner::{
     kv_bytes_per_elem, COEXIST_VRAM_RESERVE_MIB, CPU_REPACK_MIN_FREE_RAM_MIB,
     DEFAULT_VRAM_RESERVE_MIB, GPU_MOE_COMPUTE_OVERHEAD_MIB,
 };
-pub use crate::planner::policies::LLM_FFN_EXPS_REGEX;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VramBudgetPlan {
@@ -244,10 +244,7 @@ pub fn estimate_kv_offload_needed(
     prefer_p3_prefill: bool,
     extra_vram_mib: f64,
 ) -> bool {
-    if free_vram_mib <= 0.0
-        || layout.is_next_gen()
-        || !layout.capabilities.has_attention()
-    {
+    if free_vram_mib <= 0.0 || layout.is_next_gen() || !layout.capabilities.has_attention() {
         return false;
     }
     let bpe = kv_bytes_per_elem(kv_cache_type);

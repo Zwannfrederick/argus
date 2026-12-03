@@ -218,16 +218,14 @@ async fn evaluate_candidate(
             .insert("ARGUS_RS_GPU_OPT".into(), if rs { "1" } else { "0" }.into());
     }
     if cand.cuda_graph_disable == Some(true) {
-        plan.env.insert("GGML_CUDA_DISABLE_GRAPHS".into(), "1".into());
+        plan.env
+            .insert("GGML_CUDA_DISABLE_GRAPHS".into(), "1".into());
     } else {
         plan.env.remove("GGML_CUDA_DISABLE_GRAPHS");
     }
 
-    let log_path = std::env::temp_dir().join(format!(
-        "argus-tune-{}-{}.log",
-        std::process::id(),
-        cand.id
-    ));
+    let log_path =
+        std::env::temp_dir().join(format!("argus-tune-{}-{}.log", std::process::id(), cand.id));
     let t_spawn = Instant::now();
     let mut guard = match TempServerGuard::spawn(&plan, log_path) {
         Ok(g) => g,
@@ -271,7 +269,11 @@ async fn evaluate_candidate(
             );
             match run_embedding_call(client, &base_url, None, &txt).await {
                 Ok(m) => {
-                    embed_samples.push(if m.wall_ms > 0.0 { 1000.0 / m.wall_ms } else { 0.0 });
+                    embed_samples.push(if m.wall_ms > 0.0 {
+                        1000.0 / m.wall_ms
+                    } else {
+                        0.0
+                    });
                 }
                 Err(e) => {
                     return fail_eval(format!("embedding call failed: {e}"), launch_ms, temp_peak);
@@ -463,7 +465,8 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
     let ddr_bw_gbs = measure_ddr_bandwidth_gbs();
     let pcie_bw_gbs = hw.primary_cuda_gpu().map(|g| g.pcie_max_bw_gbs);
 
-    let bin = resolve_llama_server_binary(cfg.llama_server_bin.as_deref(), opts.repo_root.as_deref());
+    let bin =
+        resolve_llama_server_binary(cfg.llama_server_bin.as_deref(), opts.repo_root.as_deref());
     let tel = collect_host_telemetry(allow_wake);
     let ram_mib = read_ram_metrics().map(|r| r.available_mib);
 
@@ -546,9 +549,15 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
         if !opts.as_json {
             eprintln!("  -> ölçülüyor: {} [{}]", cand.id, cand.label);
         }
-        let ev =
-            evaluate_candidate(&client, &cfg, cand, &layout, opts.repo_root.as_deref(), repeats)
-                .await;
+        let ev = evaluate_candidate(
+            &client,
+            &cfg,
+            cand,
+            &layout,
+            opts.repo_root.as_deref(),
+            repeats,
+        )
+        .await;
         if !opts.as_json {
             if ev.accepted {
                 eprintln!(

@@ -102,7 +102,9 @@ pub fn plan_cpu_only(layout: Option<&GgufLayout>, req: &UniversalPlanRequest<'_>
         .or_else(|| layout.map(|l| l.non_moe_mib + l.moe_total_mib))
         .unwrap_or(0.0);
     let bpe = kv_bytes_per_elem(req.kv_cache_type);
-    let kv_mib = caps.map(|c| c.kv_cache_mib(req.num_ctx, bpe)).unwrap_or(0.0);
+    let kv_mib = caps
+        .map(|c| c.kv_cache_mib(req.num_ctx, bpe))
+        .unwrap_or(0.0);
     let rec_mib = caps
         .map(|c| c.recurrent_state_mib(req.n_seq_max))
         .unwrap_or(0.0);
@@ -206,7 +208,10 @@ pub fn plan_unknown_upstream(
         remaining_idle_vram_mib: round1(req.free_vram_mib - mmproj_used),
         remaining_prefill_vram_mib: round1(req.free_vram_mib - mmproj_used),
         host_weights_mib: 0.0,
-        reason: format!("unknown_arch_upstream_fit,target_mib={}", reserve.round() as u32),
+        reason: format!(
+            "unknown_arch_upstream_fit,target_mib={}",
+            reserve.round() as u32
+        ),
     }
 }
 
@@ -386,7 +391,11 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
             kv_mib < 256.0 || (fixed_with_gpu_kv + 2.0 * avg_layer_mib <= budget_for_model)
         }
     };
-    let kv_vram = if has_attn && use_kv_offload { kv_mib } else { 0.0 };
+    let kv_vram = if has_attn && use_kv_offload {
+        kv_mib
+    } else {
+        0.0
+    };
 
     // Account for per-layer KV share if partial layers + GPU KV: llama.cpp puts KV for all attn layers on GPU when kv_offload=true.
     let fixed_vram = runtime_mib + lm_head_gpu_mib + rs_vram + kv_vram;
@@ -437,7 +446,8 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
     let (mmproj_placement, no_mmproj_offload, mmproj_used) =
         decide_mmproj_gate(req, surplus_for_mmproj, false);
 
-    let (load_mode, no_host, lm_reason) = resolve_dense_load_mode(Some(layout), host_layers_mib, req);
+    let (load_mode, no_host, lm_reason) =
+        resolve_dense_load_mode(Some(layout), host_layers_mib, req);
     let idle = used_before_mmproj + req.extra_vram_mib.max(0.0) + mmproj_used;
     let kv_placement = if !has_attn {
         KvPlacement::NotApplicable
@@ -609,8 +619,8 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
     };
 
     let bpe = kv_bytes_per_elem(req.kv_cache_type);
-    let kv_elems =
-        (f64::from(req.num_ctx) * (layout.kv_elems_per_token as f64)) + (layout.swa_kv_elems_fixed as f64);
+    let kv_elems = (f64::from(req.num_ctx) * (layout.kv_elems_per_token as f64))
+        + (layout.swa_kv_elems_fixed as f64);
     let kv_mib = (kv_elems * bpe) / 1_048_576.0;
     let rec_mib = caps.recurrent_state_mib(req.n_seq_max);
     let has_rec = caps.has_recurrent();
@@ -705,10 +715,8 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
     }
 
     // VRAM protection gate for mmproj: only place on GPU if it fits in SURPLUS headroom AFTER p3_buffers & GPU MoE layers!
-    let surplus_after_llm = (headroom
-        - gpu_moe_spent
-        - if p3_buffers == 2 { p3_slot_mib } else { 0.0 })
-    .max(0.0);
+    let surplus_after_llm =
+        (headroom - gpu_moe_spent - if p3_buffers == 2 { p3_slot_mib } else { 0.0 }).max(0.0);
     let (mmproj_placement, no_mmproj_offload, mmproj_used) =
         decide_mmproj_gate(req, surplus_after_llm, false);
     if mmproj_placement == MmprojPlacement::CpuFallback {

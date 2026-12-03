@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.3.0 — 2026-12-03
+
+### Strategic Positioning
+ARGUS transitions from a MoE-only tool to a **general-purpose, hardware-adaptive inference runtime** for Dense, Sparse MoE, Hybrid Attention+SSM/Recurrent, Pure SSM, Multimodal, and Embedding models on heterogeneous and memory-constrained systems, keeping MoE optimizations as architecture-specific modules.
+
+### Added
+- **Composable Model Capabilities & Universal Hardware Discovery (`5a3e8e6`):**
+  - Replaced hardcoded model-family lists with metadata + tensor-topology `ModelCapabilities` (`AttentionTopology`, `RecurrentTopology` with exact O(1) F32 state sizing, `ExpertTopology`, `EmbeddingCapability`, `VisionCapability`, `QuantInventory`, `DetectionConfidence`).
+  - Added Linux `hw_discovery` detecting physical vs logical cores, hybrid P/E topology, L1/L2/L3 caches, NUMA nodes, extended SIMD ISA, multi-vendor PCIe GPUs (clamped against parent PCIe root port wiring, e.g. RTX 3050 Ti laptop Gen3 ×4 `~3.2 GB/s`; Intel/AMD non-CUDA GPUs honestly classified with `cuda_usable=false`), NVML driver/temp/power, RAM/swap, and Linux PSI with strict D3cold protection.
+- **Universal Memory/Placement Planner & Schema v3 Config (`2f52b2e`):**
+  - Unified `PlacementPlan` supporting `FullGpu`, `PartialGpu` (`-ngl k`), `CpuOnly`, `HeteroMoe`, and `UnknownUpstreamFit` (`--fit on --fit-target`) for unrecognized upstream GGUF architectures.
+  - Added VRAM-aware `mmproj` protection gate (`--no-mmproj-offload` CPU fallback) fixing the `mmproj -> p3buf=1 -> mmap` cascade, plus `--no-vision`, `--device`, `--ngl`, `--tuning-mode`, and `--quality-mode` flags with backward-compatible schema v3 config.
+  - Auto-enables `--embeddings --pooling` strictly for dedicated embedding models (`nomic-bert`, `bert`, etc.) and removed legacy forced-embedding side effects during model switches.
+- **Universal Auto-Tuner (`argus tune`), `CalibrationStore`, & Multi-Arch CLI/Gateway (`9b69f37`, `3e02ed9`):**
+  - Added 10-field composite-key `CalibrationStore` (`~/.argus_runtime/calibration_store.json`) with atomic writes, `.corrupt.<ts>` quarantine recovery, strict `CLI > env > config > calibration > Safe` precedence, and backward compatibility with `p3_profiles.json`.
+  - Added `argus tune` (`safe`, `fast`, `comprehensive` modes; quality-preserving `--quality-mode exact` default) with 64 MiB DDR bandwidth micro-probe, RAII ephemeral server teardown, swap-thrash (`>64 MiB`), thermal (`>=83°C` / `+12°C`), noise-limited, and `>=0.85×` prefill-regression safety gates.
+  - Architecture-gated OpenAI `/v1/*` gateway: non-MoE models explicitly reject `moe_top_k > 0`, `moe_top_k_layers`, and MoE-only `argus_routing` (`fast`/`balanced`/`deep`/`hourglass`) with HTTP `400` (`unsupported_for_model_architecture`).
+  - Multi-arch `argus bench` (`--mode auto|chat|embeddings`, `--check-parity`, swap/thermal/PCIe telemetry), enriched `argus doctor` / `argus inspect` / `argus list`, and capability-aware WebUI (hides MoE K selector on non-MoE models, displays architecture, placement, calibration, and Dense Level-2 `CPU MatMul`).
+- **Native Systemd, Singleton Guard, & Pure-Rust Waybar Integration (`fa4fbc1`):**
+  - Exclusive OS `flock(LOCK_EX | LOCK_NB)` singleton guard preventing duplicate `argusd` / `llama-server` instances.
+  - Native `argus status --waybar` JSON output (5 states: `ready`/`generating`/`loading`/`error`/`stopped`, `500 ms` timeout, D3cold-safe, secret redaction, zero Python/`jq`) plus `argus-waybar-toggle` and `scripts/install_systemd_service.sh`.
+- **C++/CUDA Hot-Path Generalization (`0ebde42`):**
+  - Generalized `argus_dynamic_ram.cpp` to track host-resident `blk.<il>.*` weights on Dense/Hybrid models.
+  - Added opt-in Level-2 Dense `GGML_OP_MUL_MAT` profiling (`cpu_mm_compute_ms`, `cpu_mm_calls_per_tok` verified live: `13.138 ms`, `169.0/tok` on `qwen2.5-0.5b` CPU) and `ARGUS_RS_GPU_OPT` hybrid-ISWA parity.
+
+### Fixed
+- **Native CUDA KV-Tier Shutdown Hang / Coredump (`0ebde42`):** Fixed all three root causes — explicit `argus_kv_shutdown()` / `argus_expert_cache_shutdown()` prior to CUDA backend destruction, single `kill(-pid, SIGTERM)` in `supervisor.rs`, and `KillMode=mixed` in `argusd.service` (eliminating double-`SIGTERM` immediate `exit(1)` mid-destructor). Measured shutdown improved from `>25.4 s` / `13.45 s + coredump` to `0.79–1.93 s` with `0` coredumps.
+- **WebUI Hotfix (`2bee2af`):** Fixed `activeId` TDZ startup crash in `app.js`, hardened `loadChats()` against corrupted `localStorage`, and added content-hashed `?v=<ver>-<hash>` static asset cache busting in `webui.rs`.
+- **Non-CUDA Safety (`0ebde42`):** `ggml_kv_tiers.cpp:cuda_backend()` now returns `nullptr` safely instead of throwing on CPU-only / non-CUDA builds.
+
+### Verified Benchmarks & Honest Decisions ([full ledger](docs/measurements/v230-2026-12-03/SUMMARY.md))
+- Measured **only** on RTX 3050 Ti 4 GiB + Intel i5-11300H (4P/8T) + 32 GiB DDR4 across 7 models / 6 architecture classes (`Embedding` `133.0 req/s`, `Pure-Recurrent` RWKV-7 1.5B `103.05 tok/s`, `Small Dense` Qwen2.5-0.5B `239.66` GPU / `56.82` CPU, `Attn+SWA-Dense+Vision` Gemma-4-E4B `39.95 tok/s` matching `--fit` `39.91` with 946 MiB `mmproj` on CPU, `Hybrid-Recurrent-Dense+Vision` UI-Mate-9B `8.23–8.70 tok/s`, and zero-regression `MoE+Vision` Gemma-4-26B `20.79/33.46/45.62` & Qwen3.6-35B `25.94/38.11/48.85 tok/s`).
+- **Dense/Hybrid `CPU_REPACK` NO-GO:** Without P3 weight streaming, `--load-mode none --no-host` regressed Dense/Hybrid prefill `-19.1%` to `-60.2%` for `<= +4.5%` decode change; Dense/Hybrid `Safe` default remains `mmap`.
+- **Physical P-cores vs SMT GO:** `-t 4` outperformed `-t 8` across all non-MoE architectures (`+11.2%` to `7.1×`).
+- **Untested Hardware:** `>=8 GiB` GPUs, AMD ROCm, Intel/AMD Vulkan, Apple Metal, UMA, and Multi-GPU hosts have architectural abstractions only and remain **untested** (no performance claims made).
+
+---
+
 ## 2.2.1 — 2026-12-03
 
 ### Added

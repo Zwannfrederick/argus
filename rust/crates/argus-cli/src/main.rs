@@ -142,11 +142,7 @@ async fn main() {
                     let mark = if m.active { "*" } else { " " };
                     println!(
                         "{mark} {:<36} {:>6.2} GiB  {:<12} {:>3}L  [{}]",
-                        m.name,
-                        m.size_gib,
-                        m.architecture,
-                        m.n_layers,
-                        m.architecture_class
+                        m.name, m.size_gib, m.architecture, m.n_layers, m.architecture_class
                     );
                 }
             }
