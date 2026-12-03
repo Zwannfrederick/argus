@@ -9,6 +9,7 @@ pub mod lora;
 pub mod model_registry;
 pub mod npz;
 pub mod p3_profiles;
+pub mod planner;
 pub mod telemetry;
 pub mod vram_planner;
 

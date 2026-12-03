@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::gguf::{inspect_gguf_layout, GgufLayout};
 
 const EXCLUDED_PREFIXES: &[&str] = &["mmproj-", "mtp-", "dspark-", "dflash-"];
-const MIN_MODEL_BYTES: u64 = 100 * 1024 * 1024;
+/// Allow small dedicated embedding models (~20–90 MiB) while skipping tiny helper files.
+const MIN_MODEL_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LocalModelInfo {
@@ -15,8 +16,14 @@ pub struct LocalModelInfo {
     pub path: String,
     pub size_gib: f64,
     pub architecture: String,
+    #[serde(default)]
+    pub architecture_class: String,
     pub n_layers: usize,
     pub is_moe: bool,
+    #[serde(default)]
+    pub is_recurrent: bool,
+    #[serde(default)]
+    pub is_embedding: bool,
     pub moe_q4_0: bool,
     pub has_vision: bool,
     pub active: bool,
@@ -73,10 +80,30 @@ pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
     if model_tokens.is_empty() {
         return None;
     }
+    let base_embd_dim = inspect_gguf_layout(model_path, false)
+        .ok()
+        .map(|l| l.capabilities.structure.embd_dim)
+        .filter(|&d| d > 0);
 
     let scored: Vec<(usize, PathBuf)> = candidates
         .into_iter()
         .filter_map(|p| {
+            // Primary signal: when both GGUF headers are real & declare dimensions, reject mismatched clip projection_dim!
+            let mut metadata_bonus = 0usize;
+            if let Ok(mm_layout) = inspect_gguf_layout(&p, false) {
+                let vis = &mm_layout.capabilities.vision;
+                if !vis.is_projector_file {
+                    return None;
+                }
+                if let Some(embd) = base_embd_dim {
+                    if vis.projection_dim > 0 && vis.projection_dim != embd {
+                        return None;
+                    }
+                    if vis.projection_dim == embd {
+                        metadata_bonus = 100;
+                    }
+                }
+            }
             let n = p
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -99,7 +126,7 @@ pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
             // so e.g. `gemma-4-12B` never false-matches `mmproj-gemma-4-26B`.
             cand_tokens
                 .is_subset(&model_tokens)
-                .then_some((cand_tokens.len(), p))
+                .then_some((metadata_bonus + cand_tokens.len(), p))
         })
         .collect();
     if scored.is_empty() {
@@ -259,7 +286,7 @@ where
             let Some(layout) = inspect(&rp) else {
                 continue;
             };
-            if layout.is_lora {
+            if layout.is_lora || layout.capabilities.vision.is_projector_file {
                 continue;
             }
             let is_active = active_canon.as_ref().map(|a| a == &rp).unwrap_or(false);
@@ -268,6 +295,10 @@ where
                 .and_then(|s| s.to_str())
                 .unwrap_or("model")
                 .to_string();
+            let architecture_class = layout.capabilities.architecture_class_label();
+            let is_recurrent = layout.capabilities.has_recurrent();
+            let is_embedding = layout.capabilities.embedding.is_embedding_only;
+            let is_moe = layout.capabilities.has_routed_moe() || !layout.moe_layers_mib.is_empty();
             items.push(LocalModelInfo {
                 name,
                 path: rp.to_string_lossy().into_owned(),
@@ -277,8 +308,11 @@ where
                 } else {
                     layout.architecture
                 },
+                architecture_class,
                 n_layers: layout.block_count,
-                is_moe: !layout.moe_layers_mib.is_empty(),
+                is_moe,
+                is_recurrent,
+                is_embedding,
                 moe_q4_0: layout.moe_q4_0,
                 has_vision: match_mmproj_for_model(&rp).is_some(),
                 active: is_active,

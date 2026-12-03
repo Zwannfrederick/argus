@@ -412,6 +412,7 @@ fn golden_llama_server_argv_builder() {
         slot_save_path: Some("/tmp/slots"),
         sleep_idle_seconds: None,
         metrics: true,
+        ..Default::default()
     })
     .unwrap();
 
@@ -420,4 +421,135 @@ fn golden_llama_server_argv_builder() {
     assert!(cmd.contains(&"--no-mmproj-offload".to_string()));
     assert!(cmd.contains(&"--lora-init-without-apply".to_string()));
     assert!(cmd.contains(&"/loras/kat.gguf:1".to_string()));
+}
+
+#[test]
+fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_gate() {
+    use argus_core::planner::{
+        plan_universal_placement, MmprojPlacement, PlacementMode, UniversalPlanRequest,
+    };
+    let tmp = TempDir::new().unwrap();
+    let mib = 1024 * 1024u64;
+
+    // 1. Medium Dense 4.6 GiB (42L, 5:1 SWA) on 4 GiB GPU -> PartialGpu -ngl k (NEVER -ngl 99 or --cpu-moe!)
+    let dense_path = tmp.path().join("dense_4b.gguf");
+    let swa: Vec<bool> = (0..42).map(|i| (i + 1) % 6 != 0).collect();
+    let mut dtensors: Vec<(String, Vec<u64>, u32, u64)> =
+        vec![("token_embd.weight".into(), vec![2560, 262144], 12, 0)];
+    let mut off = 400 * mib;
+    for il in 0..42 {
+        dtensors.push((format!("blk.{il}.attn_q.weight"), vec![2560, 2560], 12, off));
+        off += 25 * mib;
+        dtensors.push((format!("blk.{il}.ffn_up.weight"), vec![2560, 10240], 12, off));
+        off += 75 * mib;
+    }
+    let drefs: Vec<(&str, &[u64], u32, u64)> = dtensors
+        .iter()
+        .map(|(n, d, t, o)| (n.as_str(), d.as_slice(), *t, *o))
+        .collect();
+    write_gguf(
+        &dense_path,
+        &[
+            ("general.architecture", KvVal::Str("gemma4")),
+            ("gemma4.block_count", KvVal::U32(42)),
+            ("gemma4.attention.head_count", KvVal::U32(8)),
+            ("gemma4.attention.head_count_kv", KvVal::U32(2)),
+            ("gemma4.attention.key_length", KvVal::U32(256)),
+            ("gemma4.attention.sliding_window", KvVal::U32(512)),
+            ("gemma4.attention.sliding_window_pattern", KvVal::BoolArr(&swa)),
+        ],
+        &drefs,
+        off + mib,
+    );
+    let dense_lay = inspect_gguf_layout(&dense_path, false).unwrap();
+    let dplan = plan_universal_placement(
+        Some(&dense_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 3754.0,
+            gpu_usable: true,
+            free_ram_mib: Some(24_000.0),
+            num_ctx: 16_384,
+            kv_cache_type: "q4_0",
+            has_libargus: true,
+            mmproj_size_mib: 946.0,
+            vision_enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(dplan.mode, PlacementMode::PartialGpu);
+    assert!(dplan.n_gpu_layers > 0 && dplan.n_gpu_layers < 42);
+    assert!(!dplan.emit_cpu_moe_flag);
+    assert!(dplan.n_cpu_moe.is_none());
+    assert!(!dplan.p3_enabled);
+    assert_eq!(dplan.mmproj_placement, MmprojPlacement::CpuFallback);
+    assert!(dplan.no_mmproj_offload);
+    assert!(dplan.remaining_idle_vram_mib >= 512.0 - 1.0);
+
+    // 2. MoE + 614 MiB mmproj on 4 GiB GPU MUST NOT degrade p3_buffers 2->1 or CPU_REPACK->mmap!
+    let gemma_moe = build_gemma4_fixture(tmp.path());
+    let moe_lay = inspect_gguf_layout(&gemma_moe, false).unwrap();
+    let mplan = plan_universal_placement(
+        Some(&moe_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 3754.0,
+            gpu_usable: true,
+            free_ram_mib: Some(25_000.0),
+            num_ctx: 32_768,
+            kv_cache_type: "q4_0",
+            has_libargus: true,
+            prefer_p3_prefill: true,
+            mmproj_size_mib: 614.0,
+            vision_enabled: true,
+            cpu_supports_repack: Some(true),
+            is_neon_only: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(mplan.mode, PlacementMode::HeteroMoe);
+    assert_eq!(mplan.p3_buffers, 2);
+    assert_eq!(mplan.load_mode.as_deref(), Some("none"));
+    assert!(mplan.no_host);
+    assert_eq!(mplan.mmproj_placement, MmprojPlacement::CpuFallback);
+    assert!(mplan.no_mmproj_offload);
+
+    // 3. CPU-only device mode on any model -> -ngl 0, zero ARGUS_AUTO, zero P3
+    let cpu_plan = plan_universal_placement(
+        Some(&dense_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 3754.0,
+            gpu_usable: true,
+            device_mode: "cpu",
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cpu_plan.mode, PlacementMode::CpuOnly);
+    assert_eq!(cpu_plan.n_gpu_layers, 0);
+    assert!(!cpu_plan.use_libargus_auto);
+    assert!(!cpu_plan.p3_enabled);
+
+    // 4. Unknown architecture -> UnknownUpstreamFit (--fit on, never errors)
+    let unk_path = tmp.path().join("unknown_future.gguf");
+    write_gguf(
+        &unk_path,
+        &[("general.architecture", KvVal::Str("alien_arch_v9"))],
+        &[("weird.weight", &[64, 64], 1, 0)],
+        16 * 1024,
+    );
+    let unk_lay = inspect_gguf_layout(&unk_path, false).unwrap();
+    let uplan = plan_universal_placement(
+        Some(&unk_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 3754.0,
+            gpu_usable: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(uplan.mode, PlacementMode::UnknownUpstreamFit);
+    assert!(uplan.use_upstream_fit);
+    assert!(!uplan.use_libargus_auto);
+    assert!(!uplan.p3_enabled);
 }

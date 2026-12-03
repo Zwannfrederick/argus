@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::LoraScaleEntry;
 use crate::gguf::inspect_gguf_layout;
-use crate::vram_planner::base_vram_usage_mib;
+use crate::planner::{plan_universal_placement, UniversalPlanRequest};
 
 pub const DEFAULT_MAX_LORAS: usize = 4;
 pub const DEFAULT_LORA_VRAM_OVERHEAD_MIB: f64 = 32.0;
@@ -227,7 +227,6 @@ pub fn discover_local_loras(
     }
     if let Some(rr) = repo_root {
         roots.push(rr.join("scratch/models/loras"));
-        roots.push(rr.join("scratch/models/gemma4-kat-v1"));
         roots.push(rr.join("scratch/models"));
     }
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
@@ -288,11 +287,9 @@ pub fn discover_local_loras(
     }
 
     found.sort_by(|a, b| {
-        let a_low = a.name.to_ascii_lowercase();
-        let b_low = b.name.to_ascii_lowercase();
-        let a_pri = usize::from(!a_low.contains("kat"));
-        let b_pri = usize::from(!b_low.contains("kat"));
-        a_pri.cmp(&b_pri).then_with(|| a_low.cmp(&b_low))
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
     });
 
     if max_adapters > 0 {
@@ -389,24 +386,8 @@ pub fn plan_multi_lora_scales(
             None,
             req.max_adapters,
         );
-        let has_kat = discovered
-            .iter()
-            .any(|item| item.name.to_ascii_lowercase().contains("kat"));
-        let mut kat_assigned = false;
         for (idx, item) in discovered.into_iter().enumerate() {
-            let is_kat = item.name.to_ascii_lowercase().contains("kat");
-            let scale = if has_kat {
-                if is_kat && !kat_assigned {
-                    kat_assigned = true;
-                    1.0
-                } else {
-                    0.0
-                }
-            } else if idx == 0 {
-                1.0
-            } else {
-                0.0
-            };
+            let scale = if idx == 0 { 1.0 } else { 0.0 };
             candidates.push((item.path, scale));
         }
     }
@@ -420,20 +401,24 @@ pub fn plan_multi_lora_scales(
     }
 
     let layout = inspect_gguf_layout(base_model_path, false).ok();
-    let base_total_mib = if layout.is_some() {
-        base_vram_usage_mib(
-            layout.as_ref(),
-            req.num_ctx,
-            req.kv_cache_type,
-            req.vram_reserve_mib,
-            true,
-            0.0,
-            true,
-        )
+    let budget_mib = if let Some(ref lay) = layout {
+        let ureq = UniversalPlanRequest {
+            free_vram_mib,
+            gpu_usable: free_vram_mib > 0.0,
+            num_ctx: req.num_ctx,
+            kv_cache_type: req.kv_cache_type,
+            vram_reserve_mib: Some(req.vram_reserve_mib),
+            has_libargus: true,
+            prefer_p3_prefill: true,
+            vision_enabled: false,
+            ..Default::default()
+        };
+        plan_universal_placement(Some(lay), &ureq)
+            .map(|p| (p.remaining_idle_vram_mib - req.vram_reserve_mib).max(0.0))
+            .unwrap_or(0.0)
     } else {
-        req.vram_reserve_mib
+        (free_vram_mib - req.vram_reserve_mib).max(0.0)
     };
-    let budget_mib = (free_vram_mib - base_total_mib).max(0.0);
 
     let mut selected = Vec::new();
     let mut used_mib = DEFAULT_LORA_VRAM_OVERHEAD_MIB;

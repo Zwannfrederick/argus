@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ArgusError, Result};
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_GATEWAY_PORT: u16 = 8090;
 pub const DEFAULT_BACKEND_PORT: u16 = 8080;
 pub const DEFAULT_NUM_CTX: u32 = 131_072;
@@ -19,6 +19,10 @@ pub const LLAMA_KV_CACHE_TYPES: &[&str] = &[
 
 pub const VRAM_PROFILES: &[&str] = &["balanced", "decode", "prefill", "coexist"];
 pub const DYNAMIC_K_POLICIES: &[&str] = &["auto", "fast", "balanced", "deep", "hourglass"];
+pub const DEVICE_MODES: &[&str] = &["auto", "gpu", "cpu"];
+pub const TUNING_MODES: &[&str] = &["safe", "fast", "comprehensive"];
+pub const QUALITY_MODES: &[&str] = &["exact", "balanced_kv", "fast_k"];
+pub const NUMA_POLICIES: &[&str] = &["distribute", "isolate", "numactl"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -169,6 +173,22 @@ pub struct ArgusConfig {
     pub max_restarts: u32,
     pub backoff_initial_ms: u64,
     pub backoff_max_ms: u64,
+    /// Execution device policy (`auto`, `gpu`, or `cpu`).
+    pub device_mode: String,
+    /// Optional explicit `-ngl` override (`0` forces CPU-only).
+    pub n_gpu_layers: Option<i32>,
+    /// Enable/disable multimodal vision projector loading (`false` = `--no-vision`).
+    pub vision_enabled: bool,
+    /// Calibration mode (`safe`, `fast`, or `comprehensive`).
+    pub tuning_mode: String,
+    /// Quality preservation mode (`exact`, `balanced_kv`, or `fast_k`).
+    pub quality_mode: String,
+    /// Optional CPU affinity mask passed to `--cpu-mask`.
+    pub cpu_affinity: Option<String>,
+    /// Optional NUMA policy (`distribute`, `isolate`, `numactl`).
+    pub numa_policy: Option<String>,
+    /// Optional custom path for universal `calibration_store.json`.
+    pub calibration_store_path: Option<String>,
 }
 
 impl Default for ArgusConfig {
@@ -236,6 +256,14 @@ impl Default for ArgusConfig {
             max_restarts: 5,
             backoff_initial_ms: 1000,
             backoff_max_ms: 30_000,
+            device_mode: "auto".into(),
+            n_gpu_layers: None,
+            vision_enabled: true,
+            tuning_mode: "safe".into(),
+            quality_mode: "exact".into(),
+            cpu_affinity: None,
+            numa_policy: None,
+            calibration_store_path: None,
         }
     }
 }
@@ -429,6 +457,45 @@ impl ArgusConfig {
                 )));
             }
         }
+        if !DEVICE_MODES.contains(&self.device_mode.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "device_mode must be one of {}; got {:?}",
+                DEVICE_MODES.join(", "),
+                self.device_mode
+            )));
+        }
+        if let Some(ngl) = self.n_gpu_layers {
+            if !(-1..=1024).contains(&ngl) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "n_gpu_layers must be in -1..=1024; got {ngl}"
+                )));
+            }
+        }
+        if !TUNING_MODES.contains(&self.tuning_mode.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "tuning_mode must be one of {}; got {:?}",
+                TUNING_MODES.join(", "),
+                self.tuning_mode
+            )));
+        }
+        if !QUALITY_MODES.contains(&self.quality_mode.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "quality_mode must be one of {}; got {:?}",
+                QUALITY_MODES.join(", "),
+                self.quality_mode
+            )));
+        }
+        if let Some(ref np) = self.numa_policy {
+            if !NUMA_POLICIES.contains(&np.as_str()) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "numa_policy must be one of {}; got {np:?}",
+                    NUMA_POLICIES.join(", ")
+                )));
+            }
+        }
+        if let Some(ref cs) = self.calibration_store_path {
+            validate_safe_path_str(cs, "calibration_store_path", false)?;
+        }
         Ok(())
     }
 
@@ -513,6 +580,32 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("ARGUS_DYNAMIC_K_POLICY") {
             self.dynamic_k_policy = Some(v);
+        }
+        if let Some(v) = non_empty("ARGUS_DEVICE_MODE") {
+            self.device_mode = v.to_ascii_lowercase();
+        }
+        if let Some(v) = non_empty("ARGUS_N_GPU_LAYERS") {
+            self.n_gpu_layers = Some(v.parse::<i32>().map_err(|_| {
+                ArgusError::InvalidConfig(format!("invalid ARGUS_N_GPU_LAYERS: {v:?}"))
+            })?);
+        }
+        if let Some(v) = non_empty("ARGUS_VISION_ENABLED") {
+            self.vision_enabled = parse_bool("ARGUS_VISION_ENABLED", &v)?;
+        }
+        if let Some(v) = non_empty("ARGUS_TUNING_MODE") {
+            self.tuning_mode = v.to_ascii_lowercase();
+        }
+        if let Some(v) = non_empty("ARGUS_QUALITY_MODE") {
+            self.quality_mode = v.to_ascii_lowercase();
+        }
+        if let Some(v) = non_empty("ARGUS_CPU_AFFINITY") {
+            self.cpu_affinity = Some(v);
+        }
+        if let Some(v) = non_empty("ARGUS_NUMA_POLICY") {
+            self.numa_policy = Some(v.to_ascii_lowercase());
+        }
+        if let Some(v) = non_empty("ARGUS_CALIBRATION_STORE_PATH") {
+            self.calibration_store_path = Some(v);
         }
         self.validate()
     }
