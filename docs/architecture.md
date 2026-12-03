@@ -1,79 +1,81 @@
-# ARGUS Architecture (v2.1.0)
+# ARGUS Architecture (v2.2.1)
 
-ARGUS is a hardware-aware **adaptive compute and memory runtime** compiled into `llama.cpp` (`libargus`), paired with an adaptive VRAM & RAM budget planner, pure-NumPy VoC dynamic-K router, multi-LoRA cassette management, and a bare Ollama-style chat WebUI.
+ARGUS is a pure, model-agnostic, hardware-aware **adaptive compute and memory inference runtime** built from three cleanly separated layers:
+- **Rust Control Plane & OpenAI Gateway (`rust/` → `argusd` + `argus`):** zero-Python runtime daemon, process supervisor, OpenAI-compatible `/v1/*` gateway with internal backend-key isolation, P1 adaptive VRAM/RAM planner, GGUF/LoRA metadata caching, embedded bare WebUI, and native `argus bench` / `argus profile` / `argus replay` tooling.
+- **C++/CUDA Inference Core (`argus_cache/csrc/` → `libargus` + `integrations/llama.cpp/argus.patch`):** P3 double-buffered layer-major MoE prefill (default-ON coalescing + fingerprint-keyed K-aware crossover policies), `K1`/`S1`/`C1` exact tiered KV caches, elastic host RAM watchdog, heterogeneous CPU/GPU overlap, native C++ single-pass VoC routing (`argus_voc.h`), runtime dynamic `moe_top_k`, and opt-in (default-OFF) diagnostic profiler & expert routing telemetry.
+- **Thin Python SDK (`argus_cache.ArgusClient`):** pure-stdlib, zero-dependency HTTP/SSE client for `argusd`.
 
-Its scope is strictly four optimization axes on consumer GPU/RAM hardware (4 GB VRAM + 32 GB DDR4):
-1. **Compute:** runtime per-request `moe_top_k`, per-layer `moe_top_k_layers`, `CPU_REPACK` AVX-512/AVX2 `Q4_0_8x8` MoE decode, and reasoning-budget routing.
+Its optimization scope spans four axes on consumer GPU/RAM hardware (verified on RTX 3050 Ti 4 GB + i5-11300H + 32 GB DDR4, with hardware-agnostic abstractions for larger GPUs):
+1. **Compute:** runtime per-request `moe_top_k`, per-layer `moe_top_k_layers`, `CPU_REPACK` AVX-512/AVX2 `Q4_0_8x8` & eligible `Q4_K` MoE decode, and native C++ VoC reasoning-budget routing.
 2. **Memory:** adaptive VRAM & RAM budget planner (`balanced`/`decode`/`prefill`/`coexist`), elastic host MoE RAM pinning (`Dynamic RAM Watchdog`), non-active GGUF page reclaim, and exact `K1`/`S1`/`C1` tiered quantized KV caches with GPU-resident Hadamard rotation (`k_rot`/`v_rot` on `CUDA0`).
-3. **Bandwidth:** double-buffered async `P3` DMA layer-major MoE prefill (`ARGUS_P3_BUFFERS=auto|1|2`) with cooperative Copy-Engine yielding and bit-exact `Q4_0_8x8` streaming un-repack, `ARGUS_HETERO_OVERLAP` (`qwen35moe`, `gemma4`), watermarked `argus_kv_mirrors_attach()`, and `P0` zero-perturbation decode roofline profiling (`ARGUS_DECODE_PROFILE=1|2`).
-4. **Capability:** single-pass `preserve_kv` VoC routing (`argus_cache/voc.py`) and GGUF-verified multi-LoRA specialist cassette hot-swap (`argus_cache/adapters/lora.py`).
+3. **Bandwidth:** double-buffered async `P3` DMA layer-major MoE prefill (`ARGUS_P3_BUFFERS=auto|1|2`, `ARGUS_P3_COALESCE=1` default ON, separate `CPU_REPACK` vs `mmap` crossover policies, fingerprint-keyed calibration store in `~/.argus_runtime/p3_profiles.json`), cooperative Copy-Engine yielding, bit-exact `Q4_0_8x8` streaming un-repack, `ARGUS_HETERO_OVERLAP`, watermarked `argus_kv_mirrors_attach()`, and opt-in Level-1/Level-2 decode roofline profiling (`ARGUS_DECODE_PROFILE=1|2`).
+4. **Capability & Operations:** OpenAI-compatible `/v1/*` API (`docs/openai-compatibility.md`), GGUF-verified multi-LoRA specialist cassette hot-swap with per-request isolation and KV invalidation, bounded queue backpressure, crash rollback, and zero-Python native benchmarking/profiling.
 
 ---
 
 ## System Map
 
 ```text
+rust/ (argus CLI + argusd daemon — ZERO Python runtime dependency)
+  |
+  +-- argus-core (shared library):
+  |   - config.rs: typed ArgusConfig, schema validation, CLI > Env > config.json > Default precedence, atomic save.
+  |   - gguf.rs + npz.rs: hardened GGUF v2/v3 layout/tensor/quant parser and NPZ VoC archive reader.
+  |   - telemetry.rs: D3cold-safe sysfs GPU discovery, dynamic libnvidia-ml loading, /proc/meminfo & SIMD probe.
+  |   - vram_planner.rs + p3_profiles.rs: P1 adaptive VRAM/RAM planner + fingerprint-keyed P3 K-crossover store.
+  |   - lora.rs + model_registry.rs: GGUF-verified multi-LoRA planner + model-agnostic mmproj family matcher.
+  |   - command.rs: deterministic llama-server argv & ARGUS_* environment planner.
+  |
+  +-- argusd (Axum HTTP/SSE gateway + process supervisor):
+  |   - openai.rs + openai_validate.rs: /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings
+  |     (SSE streaming, include_usage, tools, tool_choice, response_format, stop, seed, strict 400 on unknown params).
+  |   - api.rs + chat_proxy.rs + cache.rs: /api/* management & chat endpoints, (path, len, mtime) GGUF cache,
+  |     TTL + invalidation-backed LoRA registry cache, /api/profile & POST /api/profile/reset.
+  |   - supervisor.rs: managed llama-server lifecycle, ephemeral 0600 backend.key (--api-key-file) preventing
+  |     direct bypass of Rust admission control, rollback on failed model switch, crash backoff.
+  |   - webui.rs + assets/: embedded bare Ollama-style chat UI (HTML/CSS/JS compiled into argusd binary).
+  |
+  +-- argus-cli (native CLI):
+      - start [--wait --wait-timeout] (with config rollback on startup failure), stop, restart, status, ps, logs.
+      - plan, inspect, list, doctor, chat, web, version.
+      - profile.rs (`argus profile`): Level-1/2 roofline & expert telemetry reader/resetter.
+      - bench.rs (`argus bench`): reproducible TTFT/prefill/decode benchmark + P3 crossover sweep + profile saver.
+      - replay.rs + replay_trace.rs (`argus replay`): ARGETRC v1 binary trace parser, distribution/Markov/cache replay.
+
 llama.cpp (5bacb7c) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (libargus)
   |
   +-- [1. Memory & Desktop Coexistence]
-  |   - argus_dynamic_ram.cpp:
-  |     * Reclaims OS page cache for GPU-offloaded GGUF regions on load.
-  |     * Priority-pins host MoE layers (loop-core 3x layers first on inkling2_loop).
-  |     * Runs a 512 MiB hysteresis watchdog under ARGUS_AUTO=1 (both MADV_RANDOM and MADV_NORMAL)
-  |       to yield upper layers when desktop/IDE needs RAM.
-  |   - argus_telemetry.h + argus_decode_profile.h -> GET /props ["argus"]:
-  |     * Lock-free atomic counters (P3, S1/K1, KV mirror cells, RAM pinned/reclaimed, active moe_top_k).
-  |     * Optional P0 decode profiler (ARGUS_DECODE_PROFILE=1|2, GET /props?reset_profile=1):
-  |       non-overlapping host timeline + async CUDA hardware event timings (gpu_pre_hw_ms,
-  |       gpu_post_hw_ms, overlap_upper_bound_ms, event_ring_overflows) + Level-2 CPU
-  |       MUL_MAT_ID/barrier breakdown.
+  |   - argus_dynamic_ram.cpp: GGUF page reclaim, priority pinning, 512 MiB hysteresis watchdog under ARGUS_AUTO=1.
+  |   - argus_telemetry.h + argus_decode_profile.h + argus_expert_stats.h:
+  |     * Lock-free counters exported via GET /props ["argus"], GET /argus/expert-stats, POST /argus/reset.
+  |     * Default-OFF Level-1/2 decode profiler (cpu_split, mmid/barrier, d2h_sync, last_gpu_split, lm_head,
+  |       logits_d2h, sample_ms, gpu_active/idle, event_ring_overflows) and opt-in binary ARGETRC v1 expert trace.
   |
   +-- [2. Prefill Plane]
-  |   - ggml_layer_prefill.cpp + ggml_cuda_external.cu (P3 Double-Buffered Async DMA):
-  |     * Detaches KV mirrors, borrows the phase-shared VRAM arena (slot 0) and leases slot 1
-  |       on-demand only during prefill (freed immediately in argus_expert_cache_unload()).
-  |     * Dedicated low-priority non-blocking dma_stream + 2x2 MiB pinned bounce ring + background
-  |       staging worker (memcpy or bit-exact streaming Q4_0_8x8 un-repack) + cooperative Copy-Engine
-  |       yield during brief ubatch H2D input copies.
-  |     * Sizes slot offsets via ggml_backend_buft_get_alloc_size() (safe for CUDA 512-elem quant pad).
-  |     * Works cleanly alongside --embeddings --pooling last; ARGUS_P3_COALESCE=1 collapses splits.
-  |   - ggml_kv_tiers.cpp (P2 GPU Prefill Attention & Minimal Mirror Re-Attach):
-  |     * Tracks active_cells watermark per KV tensor so argus_kv_mirrors_attach() copies only
-  |       populated rows [0, active_cells) instead of full mirror capacity.
+  |   - ggml_layer_prefill.{h,cpp} + ggml_cuda_external.cu (P3 Double-Buffered Async DMA):
+  |     * Default-ON coalescing (`ARGUS_P3_COALESCE=1`), separate CPU_REPACK vs mmap crossover thresholds,
+  |       per-K threshold map (`ARGUS_P3_MIN_TOKENS_BY_K`), phase-shared VRAM arena + on-demand slot 1.
+  |     * Dedicated low-priority non-blocking dma_stream + 2x2 MiB pinned bounce ring + streaming Q4_0_8x8 un-repack.
+  |   - ggml_kv_tiers.cpp: watermarked argus_kv_mirrors_attach() copying only populated [0, active_cells).
   |
   +-- [3. Decode & Adaptive Compute Plane]
-  |   - ggml_decode_attention.cpp (K1) + ggml_split_attention.cu (S1/C1) + llama-kv-cache.cpp:
-  |     * Exact grouped SIMD CPU decode over host KV + quantized (f16/q8_0/q4_0) GPU mirror,
-  |       merged via exact log-sum-exp. Places Q4_0 Hadamard k_rot/v_rot on CUDA0 under -nkvo
-  |       (eliminating 25 per-layer CPU bounces on Gemma 4: 87 -> 62 splits/tok).
-  |   - Heterogeneous Overlap (qwen35moe.cpp, gemma4.cpp, llama-graph.cpp, ggml-backend.cpp):
-  |     * Pre-launches GPU shared MLP / shared expert asynchronously while CPU runs routed MoE
-  |       (30/30 launches on both mmap and CPU_REPACK Q4_0_8x8).
-  |   - Dynamic & Per-Layer MoE Top-K (llama-graph.{h,cpp}, server-context.cpp):
-  |     * Per-request `moe_top_k` and per-layer `moe_top_k_layers` (up to 128 layers) without restart.
-  |   - Single-Pass KV-Preserving VoC Probe (server-context.cpp + argus_cache/voc.py):
-  |     * `/embeddings` accepts `preserve_kv: true`, creating a single `end-1` SWA-safe checkpoint
-  |       and keeping slot KV intact.
-  |     * Slot tracks `(prompt_moe_top_k, prompt_moe_top_k_layers)`: matching `K=2 -> K=2` reuses
-  |       cached KV (zero double prefill); escalating `K=2 -> K=4/8` invalidates cleanly (zero KV leak).
-  |
-  +-- [4. Python Runtime, Adaptive VRAM Planner, Multi-LoRA & Bare Chat UI]
-      - argus_cache/adapters/llama_server.py: GGUF layout parser (tied-embedding aware, quant types), launcher.
-      - argus_cache/adapters/vram_planner.py: P1 adaptive VRAM & RAM budget planner (balanced/decode/prefill/
-        coexist, -nkvo shared arena, +240 MiB GPU-MoE compute overhead, RAM-gated Q4_0 CPU_REPACK).
-      - argus_cache/adapters/lora.py: GGUF tensor/dim compatibility verifier, VRAM-gated multi-LoRA
-        discovery (max 4, config precedence, configurable via extra_dirs / ARGUS_LORA_DIRS).
-      - argus_cache/voc.py: Pure-NumPy VoC gate loader (`voc_gate_q40.npz`), single-pass router, hourglass profile.
-      - argus_cache/webui/server.py + static/: Bare Ollama-style chat UI (:8090) with serialized slot lock,
-        per-request LoRA isolation, and multi-LoRA cassette switcher.
-      - scripts/argus_service.py + argus_cache/chat_cli.py: Service controller and terminal chat CLI.
+      - ggml_decode_attention.cpp (K1) + ggml_split_attention.cu (S1/C1) + llama-kv-cache.cpp:
+        exact grouped SIMD CPU decode + quantized GPU mirror merge via log-sum-exp, GPU-resident Hadamard rotation.
+      - Heterogeneous Overlap (`gemma4`, `qwen35moe`): async GPU shared MLP/expert overlapped with CPU routed MoE.
+      - Native C++ Single-Pass VoC (`argus_voc.h` + `server-context.cpp`): 1-HTTP `preserve_kv` probe, end-1 SWA
+        checkpoint, strict `(prompt_moe_top_k, prompt_moe_top_k_layers)` KV reuse guard.
+      - `ARGUS_CUDA_GRAPH_EXT`: remains default OFF (verified regression on 4 GB single-stream hetero decode).
+
+argus_cache/ (Thin Python SDK only)
+  - argus_cache/client.py + __init__.py: stdlib-only `ArgusClient` (zero third-party runtime dependencies).
+  - argus_cache/csrc/: canonical C++/CUDA `libargus` source tree.
 ```
 
 ---
 
 ## Design Invariants
 
-1. **Exactness first:** `K1`/`S1`/`C1`, `P3`, and `ARGUS_HETERO_OVERLAP` never approximate attention or logits; every path is tested against reference (`< 2e-6` vs `float64`) and greedy token parity.
-2. **Feature-flagged:** Every runtime lever is toggleable via `ARGUS_*` environment variables or per-request JSON fields for controlled A/B comparisons.
-3. **Graceful fallback:** Unsupported attention features (MLA, ALiBi, soft-cap, sinks, `-np > 1`, fused `kv_rows`) fall back to stock `llama.cpp` KV at load time.
-4. **Zero PyTorch dependency:** `argus_cache` imports only Python stdlib (plus `fastapi`/`uvicorn`/`httpx`/`numpy` for optional WebUI & VoC).
+1. **Exactness first:** `K1`/`S1`/`C1`, `P3`, `ARGUS_P3_COALESCE`, and `ARGUS_HETERO_OVERLAP` never approximate attention or logits; every path is tested against `float64` references and greedy/logprob parity.
+2. **Zero-Python runtime:** `argusd`, `argus`, embedded WebUI, `argus bench`, `argus profile`, and `argus replay` run with no Python interpreter installed.
+3. **Zero silent drops & strict boundaries:** OpenAI `/v1/*` rejects unsupported parameters with HTTP 400 (`unsupported_parameter`), direct `llama-server` access is blocked via ephemeral `0600` `backend.key`, and uncalibrated machines fall back cleanly without hardcoded laptop thresholds.
+4. **Opt-in diagnostics:** `ARGUS_DECODE_PROFILE`, `ARGUS_EXPERT_STATS`, and `ARGUS_EXPERT_TRACE` default to OFF with single relaxed-atomic guards and `POST`-only reset semantics.

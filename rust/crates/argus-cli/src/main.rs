@@ -1,7 +1,12 @@
+mod bench;
 mod chat;
+mod cli;
 mod doctor;
 mod inspect_plan;
 mod lifecycle;
+mod profile;
+mod replay;
+mod replay_trace;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,181 +16,9 @@ use std::time::Duration;
 use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, P3BuffersSetting};
 use argus_core::model_registry::{default_model_scan_dirs, list_local_models};
 use argus_core::telemetry::collect_host_telemetry;
-use clap::{Parser, Subcommand};
+use clap::Parser;
+use cli::{Cli, Commands};
 use serde_json::json;
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "argus",
-    version = argus_core::VERSION,
-    about = "ARGUS adaptive local inference runtime CLI"
-)]
-struct Cli {
-    #[arg(long, global = true)]
-    config: Option<PathBuf>,
-    #[arg(long, global = true)]
-    runtime_dir: Option<PathBuf>,
-    #[command(subcommand)]
-    cmd: Commands,
-}
-
-#[derive(Debug, Subcommand)]
-enum Commands {
-    /// Start ARGUS daemon (`argusd`) and managed `llama-server`.
-    Start {
-        #[arg(long)]
-        model: Option<PathBuf>,
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long)]
-        port: Option<u16>,
-        #[arg(long)]
-        backend_port: Option<u16>,
-        #[arg(long)]
-        num_ctx: Option<u32>,
-        #[arg(long)]
-        kv_cache_type: Option<String>,
-        #[arg(long)]
-        vram_profile: Option<String>,
-        #[arg(long)]
-        vram_reserve_mib: Option<f64>,
-        #[arg(long)]
-        p3_buffers: Option<String>,
-        #[arg(long)]
-        load_mode: Option<String>,
-        #[arg(long)]
-        no_host: Option<bool>,
-        #[arg(long)]
-        ubatch_size: Option<u32>,
-        #[arg(long)]
-        voc_dir: Option<String>,
-        #[arg(long)]
-        cuda_graph_ext: Option<bool>,
-        #[arg(long)]
-        decode_profile: Option<u8>,
-        #[arg(long)]
-        p3_unrepack_threads: Option<u32>,
-        #[arg(long)]
-        p3_coalesce: Option<bool>,
-        #[arg(long)]
-        dynamic_k_policy: Option<String>,
-        #[arg(long, default_value_t = false)]
-        allow_remote: bool,
-        #[arg(long)]
-        api_token: Option<String>,
-        #[arg(long)]
-        poll_secs: Option<u64>,
-        #[arg(long, default_value_t = false)]
-        wait: bool,
-        #[arg(long, default_value_t = 180)]
-        wait_timeout: u64,
-        #[arg(long, default_value_t = false)]
-        foreground: bool,
-    },
-    /// Stop running ARGUS daemon and backend cleanly.
-    Stop,
-    /// Restart ARGUS daemon and backend.
-    Restart,
-    /// Show live daemon, backend, and hardware status.
-    Status {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Simulate P1 VRAM/RAM budget and llama-server launch plan without starting GPU processes.
-    Plan {
-        #[arg(long)]
-        model: Option<PathBuf>,
-        #[arg(long)]
-        vram_profile: Option<String>,
-        #[arg(long)]
-        vram_reserve_mib: Option<f64>,
-        #[arg(long)]
-        p3_buffers: Option<u8>,
-        #[arg(long)]
-        free_vram_mib: Option<f64>,
-        #[arg(long)]
-        free_ram_mib: Option<f64>,
-        #[arg(long)]
-        num_ctx: Option<u32>,
-        #[arg(long)]
-        kv_cache_type: Option<String>,
-        #[arg(long)]
-        load_mode: Option<String>,
-        #[arg(long)]
-        no_host: Option<bool>,
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Interactive or one-shot terminal chat over `argusd`.
-    Chat {
-        prompt: Vec<String>,
-        #[arg(long)]
-        system: Option<String>,
-        #[arg(long, default_value_t = 0.6)]
-        temp: f64,
-        #[arg(long, default_value = "auto")]
-        routing: String,
-        #[arg(short = 'k', long, default_value_t = 0)]
-        moe_top_k: u32,
-        #[arg(long)]
-        lora: Option<i64>,
-        #[arg(long, default_value_t = false)]
-        think: bool,
-        #[arg(long, default_value_t = 2048)]
-        max_tokens: u32,
-        #[arg(long)]
-        url: Option<String>,
-        #[arg(long, env = "ARGUS_API_TOKEN")]
-        api_token: Option<String>,
-    },
-    /// Open the embedded bare WebUI in the default browser.
-    Web {
-        #[arg(long)]
-        port: Option<u16>,
-    },
-    /// List discovered local GGUF models.
-    #[command(visible_alias = "ls")]
-    List {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Show running ARGUS processes and loaded model.
-    Ps {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Inspect GGUF layout/tensors or NPZ archive metadata safely.
-    Inspect {
-        path: PathBuf,
-        #[arg(long, default_value_t = false)]
-        shapes: bool,
-        #[arg(long)]
-        base_model: Option<PathBuf>,
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Show daemon and backend logs.
-    Logs {
-        #[arg(long, default_value = "all")]
-        service: String,
-        #[arg(short = 'n', long, default_value_t = 60)]
-        lines: usize,
-    },
-    /// Diagnose hardware, SIMD, GPU/D3cold, backend binary, model, and config health.
-    Doctor {
-        #[arg(long)]
-        model: Option<PathBuf>,
-        #[arg(long, default_value_t = false)]
-        allow_wake: bool,
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-    /// Print ARGUS CLI and protocol version.
-    Version {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
-}
 
 fn detect_repo_root() -> Option<PathBuf> {
     if let Ok(r) = std::env::var("ARGUS_REPO_ROOT") {
@@ -354,6 +187,107 @@ async fn main() {
                 as_json,
             },
         ),
+
+        Commands::Profile {
+            url,
+            api_token,
+            reset,
+            reset_expert_stats,
+            json: as_json,
+        } => {
+            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
+            profile::run_profile(profile::ProfileOptions {
+                url: target_url,
+                api_token: api_token.or(cfg.api_token),
+                reset,
+                reset_expert_stats,
+                as_json,
+            })
+            .await
+        }
+
+        Commands::Bench {
+            url,
+            api_token,
+            model,
+            ks,
+            repeats,
+            warmups,
+            prompt_tokens,
+            gen_tokens,
+            thinking,
+            cache_prompt,
+            p3_sweep,
+            save_p3_profile,
+            load_mode,
+            out,
+            json: as_json,
+        } => {
+            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
+            let parsed_ks: Vec<u32> = ks
+                .split(',')
+                .filter_map(|s| s.trim().parse::<u32>().ok())
+                .filter(|&k| k > 0)
+                .collect();
+            let parsed_sweep: Vec<usize> = p3_sweep
+                .as_deref()
+                .map(|raw| {
+                    raw.split(',')
+                        .filter_map(|s| s.trim().parse::<usize>().ok())
+                        .filter(|&n| n > 0)
+                        .collect()
+                })
+                .unwrap_or_default();
+            bench::run_bench(bench::BenchOptions {
+                url: target_url,
+                api_token: api_token.or(cfg.api_token),
+                model_path: model.or_else(|| cfg.llama_server_model.map(PathBuf::from)),
+                ks: parsed_ks,
+                repeats,
+                warmups,
+                prompt_tokens,
+                gen_tokens,
+                thinking,
+                cache_prompt,
+                p3_sweep: parsed_sweep,
+                save_p3_profile,
+                load_mode,
+                out_path: out,
+                as_json,
+            })
+            .await
+        }
+
+        Commands::Replay {
+            train,
+            eval,
+            train_meta,
+            eval_meta,
+            expert_mib,
+            profile_json,
+            budgets,
+            compute_overhead_mib,
+            out,
+        } => {
+            let parsed_budgets: Vec<usize> = budgets
+                .split(',')
+                .filter_map(|s| s.trim().parse::<usize>().ok())
+                .filter(|&b| b > 0)
+                .collect();
+            replay::run_replay(replay::ReplayOptions {
+                train_path: train,
+                eval_path: eval,
+                train_meta,
+                eval_meta,
+                expert_mib,
+                profile_json,
+                budgets_mib: parsed_budgets,
+                compute_overhead_mib,
+                out_path: out,
+            })
+        }
 
         Commands::Doctor {
             model,

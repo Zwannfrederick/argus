@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argus_cache"
-version = "2.2.0"
-description = "ARGUS: Adaptive MoE inference runtime for consumer GPUs — Rust control plane, CPU/GPU expert orchestration, C++/CUDA libargus, and zero-dependency Python SDK"
+version = "2.2.1"
+description = "ARGUS: Adaptive MoE inference runtime for consumer GPUs — Rust control plane, OpenAI gateway, CPU/GPU expert orchestration, C++/CUDA libargus, and zero-dependency Python SDK"
 readme = "README.md"
 authors = [
     { name = "Muhammed Emin Çelik" }
@@ -51,8 +51,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-bench = ["httpx", "numpy"]
-dev = ["pytest", "ruff", "httpx", "numpy"]
+dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]
 include = ["argus_cache*"]

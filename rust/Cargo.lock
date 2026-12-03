@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "argus-cli"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "argus-core",
  "clap",
@@ -72,12 +72,13 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "argus-core"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "libloading",
  "serde",
@@ -89,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "argusd"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "argus-core",
  "axum",

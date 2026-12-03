@@ -1,0 +1,114 @@
+{
+  "parity_cases": {
+    "gemma4_K8": {
+      "python_ms": 30243.3,
+      "rust_debug_ms": 110555.1,
+      "speedup_x": 0.27,
+      "eval_decode_records": 30300,
+      "eval_norm_entropy": 0.8871,
+      "eval_gini": 0.5518,
+      "markov_hit_rate": 0.4598,
+      "budget_1536_static_hit": 0.3544,
+      "budget_1536_static_cons_pct": 22.84,
+      "diff_count_gt_1e4": 2,
+      "max_numeric_diff": 0.0002,
+      "non_numeric_diffs": [],
+      "sample_diffs": [
+        [
+          ".replay.prefetch_markov_eval.markov_hit_rate",
+          0.0002,
+          0.46,
+          0.4598
+        ],
+        [
+          ".replay.prefetch_markov_eval.markov_lift_over_static",
+          0.0001,
+          0.1955,
+          0.1954
+        ]
+      ],
+      "parity_pass": true,
+      "rust_release_ms": 10962.0,
+      "release_speedup_vs_python_x": 2.76
+    },
+    "qwen36_K8": {
+      "python_ms": 78601.3,
+      "rust_debug_ms": 289183.8,
+      "speedup_x": 0.27,
+      "eval_decode_records": 40400,
+      "eval_norm_entropy": 0.8717,
+      "eval_gini": 0.6175,
+      "markov_hit_rate": 0.4264,
+      "budget_1536_static_hit": 0.3043,
+      "budget_1536_static_cons_pct": 14.35,
+      "diff_count_gt_1e4": 20,
+      "max_numeric_diff": 0.02,
+      "non_numeric_diffs": [],
+      "sample_diffs": [
+        [
+          ".replay.budgets[0].expert_mib",
+          0.001,
+          1.812,
+          1.813
+        ],
+        [
+          ".replay.budgets[1].expert_mib",
+          0.001,
+          1.812,
+          1.813
+        ],
+        [
+          ".replay.budgets[2].expert_mib",
+          0.001,
+          1.812,
+          1.813
+        ],
+        [
+          ".replay.budgets[3].expert_mib",
+          0.001,
+          1.812,
+          1.813
+        ],
+        [
+          ".replay.budgets[4].expert_mib",
+          0.001,
+          1.812,
+          1.813
+        ],
+        [
+          ".replay.budgets[4].policies.dynamic_lfu_hysteresis.conservative_speedup_pct",
+          0.02,
+          26.58,
+          26.6
+        ],
+        [
+          ".replay.budgets[4].policies.dynamic_lfu_hysteresis.latency_model.scenarios.conservative.est_delta_ms",
+          0.005,
+          9.811,
+          9.816
+        ],
+        [
+          ".replay.budgets[4].policies.dynamic_lfu_hysteresis.latency_model.scenarios.conservative.est_new_wall_ms",
+          0.005,
+          27.096,
+          27.091
+        ],
+        [
+          ".replay.budgets[4].policies.dynamic_lfu_hysteresis.latency_model.scenarios.conservative.est_speedup_pct",
+          0.02,
+          26.58,
+          26.6
+        ],
+        [
+          ".replay.budgets[4].policies.dynamic_lfu_hysteresis.latency_model.scenarios.conservative.promo_dma_ms_per_tok",
+          0.004,
+          0.77,
+          0.766
+        ]
+      ],
+      "parity_pass": true,
+      "rust_release_ms": 29503.4,
+      "release_speedup_vs_python_x": 2.66
+    }
+  }
+}

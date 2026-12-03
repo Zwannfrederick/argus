@@ -1,0 +1,247 @@
+//! CLI argument definitions for the `argus` binary.
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "argus",
+    version = argus_core::VERSION,
+    about = "ARGUS adaptive local inference runtime CLI"
+)]
+pub struct Cli {
+    #[arg(long, global = true)]
+    pub config: Option<PathBuf>,
+    #[arg(long, global = true)]
+    pub runtime_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    pub cmd: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Start ARGUS daemon (`argusd`) and managed `llama-server`.
+    Start {
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        backend_port: Option<u16>,
+        #[arg(long)]
+        num_ctx: Option<u32>,
+        #[arg(long)]
+        kv_cache_type: Option<String>,
+        #[arg(long)]
+        vram_profile: Option<String>,
+        #[arg(long)]
+        vram_reserve_mib: Option<f64>,
+        #[arg(long)]
+        p3_buffers: Option<String>,
+        #[arg(long)]
+        load_mode: Option<String>,
+        #[arg(long)]
+        no_host: Option<bool>,
+        #[arg(long)]
+        ubatch_size: Option<u32>,
+        #[arg(long)]
+        voc_dir: Option<String>,
+        #[arg(long)]
+        cuda_graph_ext: Option<bool>,
+        #[arg(long)]
+        decode_profile: Option<u8>,
+        #[arg(long)]
+        p3_unrepack_threads: Option<u32>,
+        #[arg(long)]
+        p3_coalesce: Option<bool>,
+        #[arg(long)]
+        dynamic_k_policy: Option<String>,
+        #[arg(long, default_value_t = false)]
+        allow_remote: bool,
+        #[arg(long)]
+        api_token: Option<String>,
+        #[arg(long)]
+        poll_secs: Option<u64>,
+        #[arg(long, default_value_t = false)]
+        wait: bool,
+        #[arg(long, default_value_t = 180)]
+        wait_timeout: u64,
+        #[arg(long, default_value_t = false)]
+        foreground: bool,
+    },
+    /// Stop running ARGUS daemon and backend cleanly.
+    Stop,
+    /// Restart ARGUS daemon and backend.
+    Restart,
+    /// Show live daemon, backend, and hardware status.
+    Status {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Simulate P1 VRAM/RAM budget and llama-server launch plan without starting GPU processes.
+    Plan {
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long)]
+        vram_profile: Option<String>,
+        #[arg(long)]
+        vram_reserve_mib: Option<f64>,
+        #[arg(long)]
+        p3_buffers: Option<u8>,
+        #[arg(long)]
+        free_vram_mib: Option<f64>,
+        #[arg(long)]
+        free_ram_mib: Option<f64>,
+        #[arg(long)]
+        num_ctx: Option<u32>,
+        #[arg(long)]
+        kv_cache_type: Option<String>,
+        #[arg(long)]
+        load_mode: Option<String>,
+        #[arg(long)]
+        no_host: Option<bool>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Fetch or reset live Level-1/Level-2 decode profiler, expert stats, and GPU/RAM telemetry.
+    Profile {
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, env = "ARGUS_API_TOKEN")]
+        api_token: Option<String>,
+        #[arg(long, default_value_t = false)]
+        reset: bool,
+        #[arg(long, default_value_t = false)]
+        reset_expert_stats: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Run reproducible native Rust decode/prefill/TTFT/P3 benchmarks with median, p95, IQR, VRAM/RAM, and profiler capture.
+    Bench {
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, env = "ARGUS_API_TOKEN")]
+        api_token: Option<String>,
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Comma-separated `moe_top_k` values to benchmark (e.g. `8,4,2`).
+        #[arg(long, default_value = "8,4,2")]
+        ks: String,
+        #[arg(long, default_value_t = 5)]
+        repeats: usize,
+        #[arg(long, default_value_t = 1)]
+        warmups: usize,
+        #[arg(long, default_value_t = 128)]
+        prompt_tokens: usize,
+        #[arg(long, default_value_t = 64)]
+        gen_tokens: u32,
+        #[arg(long, default_value_t = false)]
+        thinking: bool,
+        #[arg(long, default_value_t = false)]
+        cache_prompt: bool,
+        /// Optional comma-separated prompt token lengths for a P3 crossover sweep (e.g. `256,512,1024,2048`).
+        #[arg(long)]
+        p3_sweep: Option<String>,
+        #[arg(long, default_value_t = false)]
+        save_p3_profile: bool,
+        #[arg(long, default_value = "repack")]
+        load_mode: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Analyze split Train->Eval binary ARGETRC v1 expert traces and simulate VRAM cache residency + Markov prefetch.
+    Replay {
+        #[arg(long)]
+        train: PathBuf,
+        #[arg(long)]
+        eval: PathBuf,
+        #[arg(long)]
+        train_meta: Option<PathBuf>,
+        #[arg(long)]
+        eval_meta: Option<PathBuf>,
+        #[arg(long)]
+        expert_mib: f64,
+        #[arg(long)]
+        profile_json: PathBuf,
+        #[arg(long, default_value = "256,512,768,1536,4096")]
+        budgets: String,
+        #[arg(long, default_value_t = 240.0)]
+        compute_overhead_mib: f64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Interactive or one-shot terminal chat over `argusd`.
+    Chat {
+        prompt: Vec<String>,
+        #[arg(long)]
+        system: Option<String>,
+        #[arg(long, default_value_t = 0.6)]
+        temp: f64,
+        #[arg(long, default_value = "auto")]
+        routing: String,
+        #[arg(short = 'k', long, default_value_t = 0)]
+        moe_top_k: u32,
+        #[arg(long)]
+        lora: Option<i64>,
+        #[arg(long, default_value_t = false)]
+        think: bool,
+        #[arg(long, default_value_t = 2048)]
+        max_tokens: u32,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, env = "ARGUS_API_TOKEN")]
+        api_token: Option<String>,
+    },
+    /// Open the embedded bare WebUI in the default browser.
+    Web {
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// List discovered local GGUF models.
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show running ARGUS processes and loaded model.
+    Ps {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Inspect GGUF layout/tensors or NPZ archive metadata safely.
+    Inspect {
+        path: PathBuf,
+        #[arg(long, default_value_t = false)]
+        shapes: bool,
+        #[arg(long)]
+        base_model: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show daemon and backend logs.
+    Logs {
+        #[arg(long, default_value = "all")]
+        service: String,
+        #[arg(short = 'n', long, default_value_t = 60)]
+        lines: usize,
+    },
+    /// Diagnose hardware, SIMD, GPU/D3cold, backend binary, model, and config health.
+    Doctor {
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        allow_wake: bool,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Print ARGUS CLI and protocol version.
+    Version {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+}

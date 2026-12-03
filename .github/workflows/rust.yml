@@ -58,6 +58,9 @@ jobs:
               echo "python leaked into PATH" >&2; exit 1
             fi
             argus version --json
+            argus profile --help >/dev/null
+            argus bench --help >/dev/null
+            argus replay --help >/dev/null
             argus --runtime-dir "$ARGUS_RUNTIME_DIR" doctor --json || true
             argusd --host 127.0.0.1 --port 18891 --upstream http://127.0.0.1:18899/v1 --runtime-dir "$ARGUS_RUNTIME_DIR" --poll-secs 60 >"$ARGUS_RUNTIME_DIR/d.log" 2>&1 &
             DPID=$!

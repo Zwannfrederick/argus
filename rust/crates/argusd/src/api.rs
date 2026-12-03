@@ -251,6 +251,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/loras", get(api_get_loras).post(api_set_loras))
         .route("/api/chat", post(api_chat))
         .route("/api/chat/stop", post(api_chat_stop))
+        .route("/api/profile", get(api_profile))
         .route("/api/profile/reset", post(api_profile_reset))
         .route("/v1/models", get(v1_models))
         .route("/v1/models/{model_id}", get(v1_model_by_id))
@@ -729,22 +730,75 @@ async fn api_set_loras(State(state): State<AppState>, Json(req): Json<LoraScaleR
     }
 }
 
-async fn api_profile_reset(State(state): State<AppState>) -> Response {
+async fn api_profile(State(state): State<AppState>) -> Response {
+    let props_res = state
+        .client
+        .get(format!("{}/props", state.upstream_base))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await;
+    let props = match props_res {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or_else(|_| json!({})),
+        Ok(r) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "detail": format!("Backend /props HTTP {}", r.status()) })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "detail": format!("Backend /props erişilemedi: {e}") })),
+            )
+                .into_response();
+        }
+    };
+    let expert_stats = match state
+        .client
+        .get(format!("{}/argus/expert-stats", state.upstream_base))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+        _ => None,
+    };
+    let tel = state.telemetry.read().await.clone();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "model_path": props.get("model_path").cloned().unwrap_or(Value::Null),
+            "argus": props.get("argus").cloned().unwrap_or(Value::Null),
+            "expert_stats": expert_stats,
+            "gpu": tel.gpu,
+            "ram": tel.ram,
+        })),
+    )
+        .into_response()
+}
+
+async fn api_profile_reset(State(state): State<AppState>, body: Option<Json<Value>>) -> Response {
+    let payload = body
+        .map(|Json(v)| v)
+        .filter(|v| v.is_object() && !v.as_object().map(|m| m.is_empty()).unwrap_or(true))
+        .unwrap_or_else(|| json!({ "profile": true }));
     match state
         .client
         .post(format!("{}/argus/reset", state.upstream_base))
-        .json(&json!({ "profile": true }))
-        .timeout(Duration::from_secs(2))
+        .json(&payload)
+        .timeout(Duration::from_secs(3))
         .send()
         .await
     {
         Ok(r) if r.status().is_success() => {
-            let argus = r
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|v| v.get("argus").cloned());
-            (StatusCode::OK, Json(json!({ "ok": true, "argus": argus }))).into_response()
+            let v = r.json::<Value>().await.unwrap_or_else(|_| json!({}));
+            let argus = v.get("argus").cloned();
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "argus": argus, "response": v })),
+            )
+                .into_response()
         }
         Ok(r) => (
             StatusCode::BAD_GATEWAY,

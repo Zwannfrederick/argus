@@ -117,6 +117,9 @@ class ArgusClient:
     def stop(self) -> Dict[str, Any]:
         return self._request_json("POST", "/api/chat/stop", {})
 
+    def profile(self) -> Dict[str, Any]:
+        return self._request_json("GET", "/api/profile")
+
     def reset_profile(self) -> Dict[str, Any]:
         return self._request_json("POST", "/api/profile/reset", {})
 

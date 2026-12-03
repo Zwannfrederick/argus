@@ -60,13 +60,16 @@ def test_scratch_is_documented_as_unsupported():
 
 
 def test_package_import_needs_no_torch():
-    """The package is the launcher and Studio; importing it must not pull in torch."""
+    """The Python package is strictly a thin stdlib SDK; legacy runtime modules must not return."""
     code = (
-        "import sys; import argus_cache, argus_cache.adapters.llama_server; "
-        "assert 'torch' not in sys.modules"
+        "import sys; import argus_cache; from argus_cache import ArgusClient; "
+        "banned = {'torch', 'numpy', 'httpx', 'fastapi', 'uvicorn', 'pydantic'}; "
+        "assert not banned.intersection(sys.modules)"
     )
     result = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+    assert not (REPO / "argus_cache" / "adapters").exists(), "legacy argus_cache/adapters/ must stay removed"
+    assert not (REPO / "argus_cache" / "voc.py").exists(), "legacy argus_cache/voc.py must stay removed"
 
 
 def test_ci_llama_cpp_rev_matches_readme():
