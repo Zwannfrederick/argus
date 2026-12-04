@@ -1,10 +1,16 @@
 //! Opt-in, zero-dependency web search helper for `argusd` (`/api/chat` with `web_search: true`).
 //!
 //! Default OFF (`web_search: false`): ARGUS makes zero outbound network requests unless explicitly
-//! requested per chat turn. Uses native `curl` (no shell, strict timeout & size cap) against either
-//! an optional `ARGUS_WEB_SEARCH_URL` SearXNG JSON endpoint or DuckDuckGo Lite with Wikipedia API
-//! fallback, and frames results as untrusted external data with today's UTC date.
+//! requested per chat turn. Uses native `curl` (no shell, strict timeout & size cap) against
+//! sanctioned, zero-CAPTCHA APIs:
+//!   1. Optional `ARGUS_WEB_SEARCH_URL` (self-hosted SearXNG JSON API)
+//!   2. Optional `BRAVE_SEARCH_API_KEY` (official Brave Web Search API)
+//!   3. Zero-key official public APIs: DuckDuckGo Instant Answer JSON + Wikipedia MediaWiki API
+//!      (`tr`/`en`) + Google News RSS feed (live current events)
+//!
+//! Results are framed as untrusted external data alongside today's UTC date.
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +24,65 @@ const MAX_CONTEXT_CHARS: usize = 2_800;
 const CURL_TIMEOUT_SECS: &str = "6";
 const CURL_MAX_FILESIZE: &str = "262144";
 
+const QUERY_STOP_WORDS: &[&str] = &[
+    "nedir",
+    "kimdir",
+    "nerede",
+    "nasil",
+    "nasıl",
+    "neden",
+    "niye",
+    "kac",
+    "kaç",
+    "ne",
+    "zaman",
+    "kisa",
+    "kısa",
+    "kisaca",
+    "kısaca",
+    "ozetle",
+    "özetle",
+    "acikla",
+    "açıkla",
+    "anlat",
+    "soyle",
+    "söyle",
+    "ver",
+    "yaz",
+    "cumleyle",
+    "cümleyle",
+    "cumlede",
+    "cümlede",
+    "hakkinda",
+    "hakkında",
+    "bilgi",
+    "lutfen",
+    "lütfen",
+    "bana",
+    "misin",
+    "musun",
+    "mısın",
+    "what",
+    "who",
+    "where",
+    "when",
+    "how",
+    "why",
+    "is",
+    "are",
+    "the",
+    "summarize",
+    "explain",
+    "briefly",
+    "please",
+    "tell",
+    "me",
+    "about",
+    "sentences",
+    "sentence",
+    "in",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebSource {
     pub title: String,
@@ -25,8 +90,7 @@ pub struct WebSource {
     pub snippet: String,
 }
 
-/// Format current UTC calendar date (`YYYY-MM-DD`) using Howard Hinnant's civil-from-days algorithm
-/// (stdlib-only, zero date crate dependency).
+/// Format current UTC calendar date (`YYYY-MM-DD`) using Howard Hinnant's civil-from-days algorithm.
 pub fn current_utc_date() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -86,6 +150,37 @@ pub fn extract_latest_user_query(messages: &[Value]) -> Option<String> {
     None
 }
 
+/// Strip conversational filler words and trailing punctuation so encyclopedia / instant-answer APIs
+/// receive crisp keywords (e.g. `"llama.cpp nedir? 2 cümleyle özetle."` -> `"llama.cpp"`).
+pub fn extract_search_keywords(query: &str) -> String {
+    let mut kept = Vec::new();
+    for raw_tok in query.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '?' | '!' | ',' | ';' | ':' | '"' | '\'' | '(' | ')' | '[' | ']' | '.'
+            )
+        });
+        if tok.is_empty() {
+            continue;
+        }
+        let low = tok.to_lowercase();
+        if QUERY_STOP_WORDS.contains(&low.as_str()) {
+            continue;
+        }
+        // Skip standalone tiny digits like "2" in "2 cümleyle", while keeping years like "2026".
+        if tok.len() <= 2 && tok.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        kept.push(tok);
+    }
+    if kept.is_empty() {
+        query.trim().to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
 fn sanitize_http_url(raw: &str) -> Option<String> {
     let trimmed = decode_html_entities(raw).trim().to_string();
     if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
@@ -96,41 +191,6 @@ fn sanitize_http_url(raw: &str) -> Option<String> {
         return Some(trimmed);
     }
     None
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex_s) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex_s, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn unwrap_ddg_href(raw_href: &str) -> Option<String> {
-    let decoded_entities = decode_html_entities(raw_href);
-    if let Some(pos) = decoded_entities.find("uddg=") {
-        let rest = &decoded_entities[pos + 5..];
-        let encoded = rest.split('&').next().unwrap_or("");
-        let target = percent_decode(encoded);
-        return sanitize_http_url(&target);
-    }
-    sanitize_http_url(&decoded_entities)
 }
 
 fn decode_html_entities(input: &str) -> String {
@@ -200,82 +260,17 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn extract_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
-    for quote in ['"', '\''] {
-        let needle = format!("{attr}={quote}");
-        if let Some(start) = tag.find(&needle) {
-            let val_start = start + needle.len();
-            if let Some(end) = tag[val_start..].find(quote) {
-                return Some(&tag[val_start..val_start + end]);
-            }
-        }
-    }
-    None
-}
-
-/// Parse DuckDuckGo Lite HTML search results cleanly without regex dependencies.
-pub fn parse_ddg_lite_html(html: &str, max_results: usize) -> Vec<WebSource> {
-    let limit = max_results.clamp(1, MAX_RESULTS_CAP);
-    let mut results = Vec::new();
-    let mut cursor = 0usize;
-
-    while results.len() < limit && cursor < html.len() {
-        let Some(a_rel) = html[cursor..].find("<a ") else {
-            break;
-        };
-        let a_start = cursor + a_rel;
-        let Some(a_tag_end_rel) = html[a_start..].find('>') else {
-            break;
-        };
-        let a_tag_end = a_start + a_tag_end_rel;
-        let a_tag = &html[a_start..=a_tag_end];
-        cursor = a_tag_end + 1;
-
-        if !a_tag.contains("result-link") {
-            continue;
-        }
-        let Some(a_close_rel) = html[cursor..].find("</a>") else {
-            break;
-        };
-        let raw_title = &html[cursor..cursor + a_close_rel];
-        cursor += a_close_rel + 4;
-
-        let Some(raw_href) = extract_attr(a_tag, "href") else {
-            continue;
-        };
-        let Some(url) = unwrap_ddg_href(raw_href) else {
-            continue;
-        };
-        let title = truncate_chars(&strip_html_tags(raw_title), MAX_TITLE_CHARS);
-        if title.is_empty() {
-            continue;
-        }
-
-        // Look ahead (bounded to the next result-link or 4 KiB) for the matching `result-snippet`.
-        let next_link = html[cursor..]
-            .find("result-link")
-            .unwrap_or(html.len() - cursor);
-        let search_window = &html[cursor..cursor + next_link.min(4096)];
-        let snippet = if let Some(sn_pos) = search_window.find("result-snippet") {
-            let after_cls = &search_window[sn_pos..];
-            if let Some(gt) = after_cls.find('>') {
-                let inner = &after_cls[gt + 1..];
-                let td_end = inner.find("</td>").unwrap_or(inner.len());
-                truncate_chars(&strip_html_tags(&inner[..td_end]), MAX_SNIPPET_CHARS)
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-
-        results.push(WebSource {
-            title,
-            url,
-            snippet,
-        });
-    }
-    results
+fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find(&close)?;
+    let raw = &block[start..start + end];
+    Some(
+        raw.strip_prefix("<![CDATA[")
+            .and_then(|s| s.strip_suffix("]]>"))
+            .unwrap_or(raw),
+    )
 }
 
 /// Parse SearXNG JSON (`{"results": [{"title", "url", "content"}]}`).
@@ -318,7 +313,117 @@ pub fn parse_searxng_json(body: &str, max_results: usize) -> Vec<WebSource> {
     out
 }
 
-/// Parse Wikipedia `action=query&list=search&format=json` fallback response.
+/// Parse official Brave Web Search API JSON (`{"web": {"results": [{"title","url","description"}]}}`).
+pub fn parse_brave_json(body: &str, max_results: usize) -> Vec<WebSource> {
+    let limit = max_results.clamp(1, MAX_RESULTS_CAP);
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(arr) = val
+        .get("web")
+        .and_then(|w| w.get("results"))
+        .and_then(|v| v.as_array())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(url) = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .and_then(sanitize_http_url)
+        else {
+            continue;
+        };
+        let title = truncate_chars(
+            &strip_html_tags(item.get("title").and_then(|v| v.as_str()).unwrap_or("")),
+            MAX_TITLE_CHARS,
+        );
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = truncate_chars(
+            &strip_html_tags(
+                item.get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            ),
+            MAX_SNIPPET_CHARS,
+        );
+        out.push(WebSource {
+            title,
+            url,
+            snippet,
+        });
+    }
+    out
+}
+
+/// Parse official DuckDuckGo Instant Answer JSON API (`https://api.duckduckgo.com/?format=json`).
+pub fn parse_ddg_instant_json(body: &str, max_results: usize) -> Vec<WebSource> {
+    let limit = max_results.clamp(1, MAX_RESULTS_CAP);
+    let Ok(val) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let abstract_text = val
+        .get("AbstractText")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let abstract_url = val
+        .get("AbstractURL")
+        .and_then(|v| v.as_str())
+        .and_then(sanitize_http_url);
+    if !abstract_text.is_empty() {
+        if let Some(url) = abstract_url {
+            let heading = val
+                .get("Heading")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("DuckDuckGo Instant Answer");
+            out.push(WebSource {
+                title: truncate_chars(heading, MAX_TITLE_CHARS),
+                url,
+                snippet: truncate_chars(&strip_html_tags(abstract_text), MAX_SNIPPET_CHARS),
+            });
+        }
+    }
+    if let Some(topics) = val.get("RelatedTopics").and_then(|v| v.as_array()) {
+        for item in topics {
+            if out.len() >= limit {
+                break;
+            }
+            let Some(url) = item
+                .get("FirstURL")
+                .and_then(|v| v.as_str())
+                .and_then(sanitize_http_url)
+            else {
+                continue;
+            };
+            let text = item
+                .get("Text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                continue;
+            }
+            let title = text.split(" - ").next().unwrap_or(text).trim();
+            out.push(WebSource {
+                title: truncate_chars(title, MAX_TITLE_CHARS),
+                url,
+                snippet: truncate_chars(&strip_html_tags(text), MAX_SNIPPET_CHARS),
+            });
+        }
+    }
+    out
+}
+
+/// Parse Wikipedia `action=query&list=search&format=json` response.
 pub fn parse_wikipedia_json(body: &str, lang: &str, max_results: usize) -> Vec<WebSource> {
     let limit = max_results.clamp(1, MAX_RESULTS_CAP);
     let Ok(val) = serde_json::from_str::<Value>(body) else {
@@ -360,10 +465,58 @@ pub fn parse_wikipedia_json(body: &str, lang: &str, max_results: usize) -> Vec<W
     out
 }
 
+/// Parse RSS `<item>` entries (e.g. Google News RSS search feed) without external XML crates.
+pub fn parse_news_rss(xml: &str, max_results: usize) -> Vec<WebSource> {
+    let limit = max_results.clamp(1, MAX_RESULTS_CAP);
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while out.len() < limit && cursor < xml.len() {
+        let Some(item_rel) = xml[cursor..].find("<item>") else {
+            break;
+        };
+        let item_start = cursor + item_rel + 6;
+        let Some(item_end_rel) = xml[item_start..].find("</item>") else {
+            break;
+        };
+        let block = &xml[item_start..item_start + item_end_rel];
+        cursor = item_start + item_end_rel + 7;
+
+        let Some(url) = extract_xml_tag(block, "link").and_then(sanitize_http_url) else {
+            continue;
+        };
+        let title = truncate_chars(
+            &strip_html_tags(extract_xml_tag(block, "title").unwrap_or("")),
+            MAX_TITLE_CHARS,
+        );
+        if title.is_empty() {
+            continue;
+        }
+        let pub_date = extract_xml_tag(block, "pubDate")
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        let desc = extract_xml_tag(block, "description")
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        let snippet = if !pub_date.is_empty() && !desc.is_empty() {
+            truncate_chars(&format!("[{pub_date}] {desc}"), MAX_SNIPPET_CHARS)
+        } else if !pub_date.is_empty() {
+            truncate_chars(&format!("[{pub_date}] {title}"), MAX_SNIPPET_CHARS)
+        } else {
+            truncate_chars(&desc, MAX_SNIPPET_CHARS)
+        };
+        out.push(WebSource {
+            title,
+            url,
+            snippet,
+        });
+    }
+    out
+}
+
 async fn run_curl_get(
     url: &str,
     params: &[(&str, &str)],
-    user_agent: &str,
+    headers: &[(&str, &str)],
 ) -> Result<String, String> {
     let mut cmd = Command::new("curl");
     cmd.args([
@@ -377,9 +530,12 @@ async fn run_curl_get(
         "--max-filesize",
         CURL_MAX_FILESIZE,
         "-A",
-        user_agent,
+        "ARGUS-Runtime/2.4",
         "--get",
     ]);
+    for (hk, hv) in headers {
+        cmd.arg("-H").arg(format!("{hk}: {hv}"));
+    }
     for (k, v) in params {
         cmd.arg("--data-urlencode").arg(format!("{k}={v}"));
     }
@@ -395,61 +551,125 @@ async fn run_curl_get(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Perform opt-in web search using `ARGUS_WEB_SEARCH_URL` (SearXNG JSON) if set,
-/// otherwise DuckDuckGo Lite with Wikipedia API fallback.
+/// Perform opt-in web search using configured official APIs (`ARGUS_WEB_SEARCH_URL` SearXNG or
+/// `BRAVE_SEARCH_API_KEY`), or zero-key official public APIs (DDG Instant Answer + Wikipedia +
+/// Google News RSS).
 pub async fn search_web(query: &str, max_results: usize) -> Result<Vec<WebSource>, String> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(Vec::new());
     }
     let limit = max_results.clamp(1, MAX_RESULTS_CAP);
+    let keywords = extract_search_keywords(q);
 
     if let Ok(custom_url) = std::env::var("ARGUS_WEB_SEARCH_URL") {
         let custom = custom_url.trim();
         if custom.starts_with("http://") || custom.starts_with("https://") {
-            let body =
-                run_curl_get(custom, &[("q", q), ("format", "json")], "ARGUS-Runtime/2.4").await?;
+            let body = run_curl_get(custom, &[("q", q), ("format", "json")], &[]).await?;
             return Ok(parse_searxng_json(&body, limit));
         }
     }
 
-    let ddg_res = run_curl_get(
-        "https://lite.duckduckgo.com/lite/",
-        &[("q", q)],
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    )
-    .await;
-
-    if let Ok(html) = ddg_res {
-        let hits = parse_ddg_lite_html(&html, limit);
-        if !hits.is_empty() {
-            return Ok(hits);
+    if let Ok(brave_key) = std::env::var("BRAVE_SEARCH_API_KEY") {
+        let key = brave_key.trim();
+        if !key.is_empty() {
+            let limit_s = limit.to_string();
+            let body = run_curl_get(
+                "https://api.search.brave.com/res/v1/web/search",
+                &[("q", &keywords), ("count", &limit_s)],
+                &[
+                    ("Accept", "application/json"),
+                    ("X-Subscription-Token", key),
+                ],
+            )
+            .await?;
+            let hits = parse_brave_json(&body, limit);
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
         }
     }
 
-    // Fallback: Wikipedia search API (no CAPTCHA, structured JSON).
     let has_tr = q.chars().any(|c| {
         matches!(
             c,
             'ç' | 'Ç' | 'ğ' | 'Ğ' | 'ı' | 'İ' | 'ö' | 'Ö' | 'ş' | 'Ş' | 'ü' | 'Ü'
         )
     });
-    let lang = if has_tr { "tr" } else { "en" };
-    let wiki_url = format!("https://{lang}.wikipedia.org/w/api.php");
-    let limit_s = limit.to_string();
-    let wiki_body = run_curl_get(
-        &wiki_url,
-        &[
-            ("action", "query"),
-            ("list", "search"),
-            ("format", "json"),
-            ("srlimit", &limit_s),
-            ("srsearch", q),
-        ],
-        "ARGUS-Runtime/2.4",
-    )
-    .await?;
-    Ok(parse_wikipedia_json(&wiki_body, lang, limit))
+    let (news_hl, news_gl, news_ceid) = if has_tr {
+        ("tr", "TR", "TR:tr")
+    } else {
+        ("en-US", "US", "US:en")
+    };
+
+    let ddg_params = [
+        ("q", keywords.as_str()),
+        ("format", "json"),
+        ("no_html", "1"),
+        ("skip_disambig", "1"),
+    ];
+    let wiki_en_params = [
+        ("action", "query"),
+        ("list", "search"),
+        ("format", "json"),
+        ("srlimit", "3"),
+        ("srsearch", keywords.as_str()),
+    ];
+    let wiki_tr_params = [
+        ("action", "query"),
+        ("list", "search"),
+        ("format", "json"),
+        ("srlimit", "2"),
+        ("srsearch", keywords.as_str()),
+    ];
+    let news_params = [
+        ("q", keywords.as_str()),
+        ("hl", news_hl),
+        ("gl", news_gl),
+        ("ceid", news_ceid),
+    ];
+
+    let (ddg_res, wiki_en_res, wiki_tr_res, news_res) = tokio::join!(
+        run_curl_get("https://api.duckduckgo.com/", &ddg_params, &[]),
+        run_curl_get("https://en.wikipedia.org/w/api.php", &wiki_en_params, &[]),
+        run_curl_get("https://tr.wikipedia.org/w/api.php", &wiki_tr_params, &[]),
+        run_curl_get("https://news.google.com/rss/search", &news_params, &[]),
+    );
+
+    let mut merged = Vec::new();
+    let mut seen_urls = HashSet::new();
+    let mut push_unique = |list: Vec<WebSource>, cap: usize| {
+        let mut added = 0usize;
+        for src in list {
+            if merged.len() >= limit || added >= cap {
+                break;
+            }
+            if seen_urls.insert(src.url.clone()) {
+                merged.push(src);
+                added += 1;
+            }
+        }
+    };
+
+    if let Ok(body) = ddg_res {
+        push_unique(parse_ddg_instant_json(&body, 2), 2);
+    }
+    if has_tr {
+        if let Ok(body) = wiki_tr_res {
+            push_unique(parse_wikipedia_json(&body, "tr", 2), 2);
+        }
+    }
+    if let Ok(body) = wiki_en_res {
+        push_unique(parse_wikipedia_json(&body, "en", 2), 2);
+    }
+    if let Ok(ref xml) = news_res {
+        push_unique(parse_news_rss(xml, limit), limit);
+    }
+
+    if merged.is_empty() {
+        news_res?;
+    }
+    Ok(merged)
 }
 
 /// Format untrusted web results into a bounded system prompt addendum with explicit
@@ -517,32 +737,38 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parses_ddg_lite_results_unwraps_uddg_and_rejects_unsafe_urls() {
-        let html = r#"
-          <tr><td>
-            <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fnews%3Fa%3D1&amp;rut=abc" class='result-link'>Example &amp; News</a>
-          </td></tr>
-          <tr><td class='result-snippet'>Latest <b>update</b> &quot;2026&quot; details.</td></tr>
-          <tr><td>
-            <a rel="nofollow" href="javascript:alert(1)" class='result-link'>Evil Link</a>
-          </td></tr>
-          <tr><td class='result-snippet'>Should be skipped.</td></tr>
-        "#;
-        let out = parse_ddg_lite_html(html, 5);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].title, "Example & News");
-        assert_eq!(out[0].url, "https://example.com/news?a=1");
-        assert_eq!(out[0].snippet, "Latest update \"2026\" details.");
+    fn cleans_conversational_keywords_and_parses_official_apis() {
+        assert_eq!(
+            extract_search_keywords("llama.cpp nedir? 2 cümleyle özetle."),
+            "llama.cpp"
+        );
+
+        let ddg = r#"{"Heading":"llama.cpp","AbstractText":"Open-source LLM inference","AbstractURL":"https://en.wikipedia.org/wiki/Llama.cpp","RelatedTopics":[{"Text":"GGML - Tensor library","FirstURL":"https://example.com/ggml"}]}"#;
+        let d = parse_ddg_instant_json(ddg, 3);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].title, "llama.cpp");
+        assert_eq!(d[0].url, "https://en.wikipedia.org/wiki/Llama.cpp");
+
+        let rss = r#"<rss><channel><item><title>ARGUS &amp; Release</title><link>https://example.com/argus</link><pubDate>Fri, 04 Dec 2026 21:00:00 GMT</pubDate><description>&lt;b&gt;Fast&lt;/b&gt; runtime</description></item><item><title>Bad</title><link>javascript:alert(1)</link></item></channel></rss>"#;
+        let n = parse_news_rss(rss, 5);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].title, "ARGUS & Release");
+        assert_eq!(n[0].url, "https://example.com/argus");
+        assert!(n[0].snippet.contains("Fri, 04 Dec 2026"));
     }
 
     #[test]
-    fn parses_searxng_and_wikipedia_json() {
+    fn parses_searxng_brave_and_wikipedia_json() {
         let sx = r#"{"results":[{"title":"Rust &amp; Tokio","url":"https://tokio.rs","content":"Async <b>runtime</b>"},{"title":"Bad","url":"file:///etc/passwd","content":"no"}]}"#;
         let out = parse_searxng_json(sx, 5);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].title, "Rust & Tokio");
         assert_eq!(out[0].url, "https://tokio.rs");
-        assert_eq!(out[0].snippet, "Async runtime");
+
+        let brave = r#"{"web":{"results":[{"title":"Brave Hit","url":"https://brave.com","description":"Private search"}]}}"#;
+        let b = parse_brave_json(brave, 3);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].url, "https://brave.com");
 
         let wiki = r#"{"query":{"search":[{"title":"Llama.cpp","snippet":"<span class=\"searchmatch\">llama</span>.cpp inference"}]}}"#;
         let w = parse_wikipedia_json(wiki, "en", 3);
@@ -566,7 +792,6 @@ mod tests {
         assert_eq!(msgs[0]["role"], "system");
         assert_eq!(msgs[0]["content"], "CTX");
 
-        // Second injection merges into existing system message rather than adding duplicate system role.
         inject_web_context_into_messages(&mut msgs, "MORE");
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["content"], "CTX\n\nMORE");

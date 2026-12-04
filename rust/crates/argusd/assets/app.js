@@ -85,7 +85,7 @@
     el.webBtn.classList.toggle("active", webSearchOn);
     el.webBtn.setAttribute("aria-pressed", webSearchOn ? "true" : "false");
     el.webBtn.title = webSearchOn
-      ? "Web araması AÇIK (DuckDuckGo)"
+      ? "Web araması AÇIK (Wikipedia / DDG / Google Haberler)"
       : "Web araması KAPALI (tıklayarak aç)";
   }
 

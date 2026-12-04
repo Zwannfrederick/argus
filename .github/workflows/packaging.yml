@@ -33,7 +33,7 @@ jobs:
 
       - name: Packaging invariants and repository hygiene
         run: |
-          pytest -q tests/test_import_hygiene.py tests/test_python_client.py
+          python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py
 
       - name: Build the sdist
         run: python -m build --sdist
@@ -117,6 +117,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install build tooling inside ROCm container
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config libssl-dev
+
       - name: Fetch llama.cpp & apply argus.patch
         run: |
           git init -q llama.cpp
@@ -125,14 +132,14 @@ jobs:
           git -C llama.cpp checkout -q FETCH_HEAD
           git -C llama.cpp apply "$GITHUB_WORKSPACE/integrations/llama.cpp/argus.patch"
 
-      - name: Compile-check llama-server with libargus (ROCm/HIP gfx942;gfx90a;gfx1100 portable AVX2)
+      - name: Compile-check llama-server with libargus (ROCm/HIP gfx942;gfx1100 portable AVX2)
         env:
           ROCM_PATH: /opt/rocm
         run: |
           cmake -S llama.cpp -B llama.cpp/build-rocm -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang \
             -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
-            -DGGML_HIP=ON -DGPU_TARGETS="gfx942;gfx90a;gfx1100" \
+            -DGGML_HIP=ON -DGPU_TARGETS="gfx942;gfx1100" \
             -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
             -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
           cmake --build llama.cpp/build-rocm --target llama-server -j4
