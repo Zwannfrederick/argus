@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use argus_core::gguf::{inspect_gguf_layout, GgufLayout};
@@ -33,13 +34,37 @@ struct CachedLoras {
 pub struct MetadataCache {
     gguf: HashMap<PathBuf, CachedGguf>,
     loras: Option<CachedLoras>,
-    gguf_hits: u64,
+    gguf_hits: AtomicU64,
     gguf_misses: u64,
     lora_hits: u64,
     lora_misses: u64,
 }
 
 impl MetadataCache {
+    pub fn peek_fresh_gguf(&self, path: &Path) -> Option<GgufLayout> {
+        let meta = fs::metadata(path).ok()?;
+        let len = meta.len();
+        let mtime = meta.modified().ok();
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let hit = self.gguf.get(&key)?;
+        if hit.len == len && hit.mtime == mtime {
+            self.gguf_hits.fetch_add(1, Ordering::Relaxed);
+            return Some(hit.layout.clone());
+        }
+        None
+    }
+
+    pub fn insert_gguf(&mut self, path: &Path, layout: GgufLayout) {
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        let len = meta.len();
+        let mtime = meta.modified().ok();
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.gguf_misses += 1;
+        self.gguf.insert(key, CachedGguf { len, mtime, layout });
+    }
+
     pub fn get_or_inspect_gguf(&mut self, path: &Path) -> Option<GgufLayout> {
         let meta = fs::metadata(path).ok()?;
         let len = meta.len();
@@ -48,7 +73,7 @@ impl MetadataCache {
 
         if let Some(hit) = self.gguf.get(&key) {
             if hit.len == len && hit.mtime == mtime {
-                self.gguf_hits += 1;
+                self.gguf_hits.fetch_add(1, Ordering::Relaxed);
                 return Some(hit.layout.clone());
             }
         }
@@ -97,7 +122,7 @@ impl MetadataCache {
 
     pub fn stats(&self) -> (u64, u64, u64, u64) {
         (
-            self.gguf_hits,
+            self.gguf_hits.load(Ordering::Relaxed),
             self.gguf_misses,
             self.lora_hits,
             self.lora_misses,

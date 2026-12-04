@@ -1,23 +1,38 @@
+//! Architecture- and hardware-aware `llama-server` launch planner across CUDA, ROCm,
+//! Vulkan, and CPU-only backends.
+
+pub mod argv;
+pub mod binary;
+
+pub use argv::{build_llama_server_command, sanitize_spec_type, ServerCommandParams};
+pub use binary::{
+    binary_build_fingerprint_matches_host, binary_has_libargus, build_runtime_ld_library_path,
+    default_argus_llama_server, default_argus_llama_server_for_backend, inspect_binary_backends,
+    read_binary_build_fingerprint, resolve_llama_server_binary,
+    resolve_llama_server_binary_for_backend, BinaryBackendInfo, BinaryBuildFingerprint,
+    PINNED_UPSTREAM_LLAMA_REV,
+};
+
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::calibration::lookup_calibration_for_config;
 use crate::capabilities::ModelCapabilities;
-use crate::config::{runtime_dir, ArgusConfig, LLAMA_KV_CACHE_TYPES};
+use crate::config::{runtime_dir, ArgusConfig};
 use crate::error::{ArgusError, Result};
 use crate::gguf::inspect_gguf_layout;
-use crate::hw_discovery::discover_cpu_topology;
+use crate::hw_discovery::{discover_cpu_topology, GpuBackendKind};
 use crate::lora::{estimate_lora_vram_mib, plan_multi_lora_scales, MultiLoraPlanRequest};
+use crate::model_registry::match_mtp_for_model;
 use crate::p3_profiles::{
     build_p3_fingerprint, default_p3_profiles_path, format_min_tokens_by_k_env, P3ProfileStore,
 };
 use crate::planner::{
-    plan_universal_placement, PlacementMode, PlacementPlan, UniversalPlanRequest,
+    plan_universal_placement, validate_host_ram_admission, MemoryRegime, MtpPlacement,
+    PlacementMode, PlacementPlan, UniversalPlanRequest, MID_VRAM_REGIME_THRESHOLD_MIB,
 };
 use crate::telemetry::{detect_cpu_features, read_ram_metrics, GpuTelemetry, HostTelemetry};
 use crate::vram_planner::VramBudgetPlan;
@@ -32,6 +47,10 @@ pub struct BackendCapabilities {
     pub supports_native_voc: bool,
     pub supports_profile_reset: bool,
     pub vision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_kind: Option<String>,
+    #[serde(default)]
+    pub supports_adaptive_mtp: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,125 +71,6 @@ pub struct LaunchPlan {
     pub planned_loras: Vec<(String, f64)>,
 }
 
-pub fn default_argus_llama_server(repo_root: Option<&Path>) -> Option<PathBuf> {
-    if let Ok(env_bin) = std::env::var("ARGUS_LLAMA_SERVER") {
-        if !env_bin.trim().is_empty() {
-            return Some(PathBuf::from(env_bin));
-        }
-    }
-    let rr = repo_root?;
-    let p = rr.join("scratch/llama.cpp-next/build-cuda/bin/llama-server");
-    p.is_file().then_some(p)
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
-}
-
-pub fn resolve_llama_server_binary(explicit: Option<&str>, repo_root: Option<&Path>) -> String {
-    if let Some(ex) = explicit {
-        if !ex.trim().is_empty() {
-            return ex.to_string();
-        }
-    }
-    if let Some(local) = default_argus_llama_server(repo_root) {
-        if is_executable_file(&local) {
-            return local.to_string_lossy().into_owned();
-        }
-    }
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            let cand = dir.join("llama-server");
-            if is_executable_file(&cand) {
-                return cand.to_string_lossy().into_owned();
-            }
-        }
-    }
-    "llama-server".into()
-}
-
-pub fn binary_has_libargus(binary_path: &Path, expected_argus_bin: Option<&Path>) -> bool {
-    let mut candidates = Vec::new();
-    if binary_path.is_file() {
-        candidates.push(binary_path.to_path_buf());
-        if let Some(parent) = binary_path.parent() {
-            if let Ok(entries) = fs::read_dir(parent) {
-                let mut libs: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|s| s.to_str())
-                            .map(|s| s.starts_with("libllama.so"))
-                            .unwrap_or(false)
-                    })
-                    .collect();
-                libs.sort();
-                if let Some(real) = libs.iter().find(|p| p.is_file() && !p.is_symlink()) {
-                    candidates.push(real.clone());
-                } else if let Some(first) = libs.first() {
-                    candidates.push(first.clone());
-                }
-            }
-        }
-    }
-
-    for cand in candidates {
-        let Ok(meta) = fs::metadata(&cand) else {
-            continue;
-        };
-        if meta.len() < 4096 {
-            return expected_argus_bin
-                .map(|e| fs::canonicalize(e).ok() == fs::canonicalize(binary_path).ok())
-                .unwrap_or(false);
-        }
-        let Ok(mut file) = File::open(&cand) else {
-            continue;
-        };
-        let mut buf = vec![0u8; 1024 * 1024];
-        let mut overlap = Vec::<u8>::new();
-        while let Ok(n) = file.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            let mut window = Vec::with_capacity(overlap.len() + n);
-            window.extend_from_slice(&overlap);
-            window.extend_from_slice(&buf[..n]);
-            if window.windows(10).any(|w| w == b"ARGUS_AUTO") {
-                return true;
-            }
-            overlap.clear();
-            let keep = n.min(16);
-            overlap.extend_from_slice(&buf[n - keep..n]);
-        }
-    }
-    false
-}
-
-pub fn sanitize_spec_type(spec_type: Option<&str>, model_path: Option<&Path>) -> Option<String> {
-    let spec = spec_type?;
-    if !spec.contains("draft-mtp") {
-        return Some(spec.to_string());
-    }
-    let Some(mp) = model_path.filter(|p| p.is_file()) else {
-        return Some(spec.to_string());
-    };
-    let Ok(layout) = inspect_gguf_layout(mp, false) else {
-        return Some(spec.to_string());
-    };
-    if layout.has_mtp {
-        return Some(spec.to_string());
-    }
-    let kept: Vec<&str> = spec
-        .split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && *p != "draft-mtp")
-        .collect();
-    (!kept.is_empty()).then(|| kept.join(","))
-}
-
 pub fn default_cpu_threads() -> (usize, usize) {
     let topo = discover_cpu_topology();
     (
@@ -179,276 +79,7 @@ pub fn default_cpu_threads() -> (usize, usize) {
     )
 }
 
-#[derive(Debug, Clone)]
-pub struct ServerCommandParams<'a> {
-    pub model_path: &'a str,
-    pub port: u16,
-    pub num_ctx: u32,
-    pub kv_cache_type: &'a str,
-    pub binary: &'a str,
-    pub host: &'a str,
-    pub n_gpu_layers: i32,
-    pub use_upstream_fit: bool,
-    pub fit_target_mib: Option<u32>,
-    pub emit_cpu_moe: bool,
-    pub spec_type: Option<&'a str>,
-    pub spec_draft_n_max: u32,
-    pub draft_model: Option<&'a str>,
-    pub flash_attn: &'a str,
-    pub load_mode: Option<&'a str>,
-    pub spec_draft_p_min: Option<f64>,
-    pub n_cpu_moe: Option<usize>,
-    pub threads: Option<usize>,
-    pub threads_batch: Option<usize>,
-    pub cpu_mask: Option<&'a str>,
-    pub numa: Option<&'a str>,
-    pub webui: bool,
-    pub cache_ram: Option<i64>,
-    pub mmproj: Option<&'a str>,
-    pub no_mmproj_offload: bool,
-    pub lora_paths: &'a [String],
-    pub lora_scales: &'a [(String, f64)],
-    pub lora_init_without_apply: bool,
-    pub embeddings: bool,
-    pub pooling: Option<&'a str>,
-    pub no_warmup: bool,
-    pub batch_size: Option<u32>,
-    pub tensor_overrides: &'a [String],
-    pub ubatch_size: Option<u32>,
-    pub no_op_offload: bool,
-    pub no_host: bool,
-    pub kv_offload: bool,
-    pub slot_save_path: Option<&'a str>,
-    pub sleep_idle_seconds: Option<u32>,
-    pub metrics: bool,
-}
-
-impl<'a> Default for ServerCommandParams<'a> {
-    fn default() -> Self {
-        Self {
-            model_path: "",
-            port: 8080,
-            num_ctx: 32_768,
-            kv_cache_type: "q4_0",
-            binary: "llama-server",
-            host: "127.0.0.1",
-            n_gpu_layers: 99,
-            use_upstream_fit: false,
-            fit_target_mib: None,
-            emit_cpu_moe: false,
-            spec_type: None,
-            spec_draft_n_max: 4,
-            draft_model: None,
-            flash_attn: "on",
-            load_mode: None,
-            spec_draft_p_min: None,
-            n_cpu_moe: None,
-            threads: None,
-            threads_batch: None,
-            cpu_mask: None,
-            numa: None,
-            webui: false,
-            cache_ram: None,
-            mmproj: None,
-            no_mmproj_offload: false,
-            lora_paths: &[],
-            lora_scales: &[],
-            lora_init_without_apply: false,
-            embeddings: false,
-            pooling: None,
-            no_warmup: true,
-            batch_size: None,
-            tensor_overrides: &[],
-            ubatch_size: None,
-            no_op_offload: false,
-            no_host: false,
-            kv_offload: true,
-            slot_save_path: None,
-            sleep_idle_seconds: None,
-            metrics: true,
-        }
-    }
-}
-
-fn format_scale_g(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 {
-        format!("{}", v.round() as i64)
-    } else {
-        let s = format!("{v:.6}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    }
-}
-
-/// Build validated `llama-server` argv vector for any supported model architecture & placement mode.
-pub fn build_llama_server_command(p: &ServerCommandParams<'_>) -> Result<Vec<String>> {
-    if !LLAMA_KV_CACHE_TYPES.contains(&p.kv_cache_type) {
-        return Err(ArgusError::InvalidConfig(format!(
-            "kv_cache_type must be one of {}; got {:?}",
-            LLAMA_KV_CACHE_TYPES.join(", "),
-            p.kv_cache_type
-        )));
-    }
-    let effective_spec = sanitize_spec_type(p.spec_type, Some(Path::new(p.model_path)));
-
-    let mut cmd = vec![
-        p.binary.to_string(),
-        "--model".into(),
-        p.model_path.to_string(),
-        "--port".into(),
-        p.port.to_string(),
-        "--host".into(),
-        p.host.to_string(),
-        "--jinja".into(),
-    ];
-    if !p.webui {
-        cmd.push("--no-webui".into());
-    }
-    cmd.extend(["-c".into(), p.num_ctx.to_string()]);
-
-    if p.use_upstream_fit {
-        cmd.extend(["--fit".into(), "on".into()]);
-        if let Some(target) = p.fit_target_mib {
-            cmd.extend(["--fit-target".into(), target.to_string()]);
-        }
-    } else if p.n_gpu_layers >= 0 {
-        cmd.extend(["-ngl".into(), p.n_gpu_layers.to_string()]);
-    }
-
-    for ov in p.tensor_overrides {
-        cmd.extend(["-ot".into(), ov.clone()]);
-    }
-    if p.emit_cpu_moe && p.n_cpu_moe.is_none() && p.tensor_overrides.is_empty() {
-        cmd.push("--cpu-moe".into());
-    } else if let Some(n) = p.n_cpu_moe {
-        if n > 0 {
-            cmd.extend(["-ncmoe".into(), n.to_string()]);
-        }
-    }
-
-    cmd.extend([
-        "-ctk".into(),
-        p.kv_cache_type.to_string(),
-        "-ctv".into(),
-        p.kv_cache_type.to_string(),
-        "-fa".into(),
-        p.flash_attn.to_string(),
-        "-np".into(),
-        "1".into(),
-    ]);
-
-    if let Some(t) = p.threads.filter(|&v| v > 0) {
-        cmd.extend(["-t".into(), t.to_string()]);
-    }
-    if let Some(tb) = p.threads_batch.filter(|&v| v > 0) {
-        cmd.extend(["-tb".into(), tb.to_string()]);
-    }
-    if let Some(mask) = p.cpu_mask.filter(|s| !s.trim().is_empty()) {
-        cmd.extend(["--cpu-mask".into(), mask.trim().to_string()]);
-    }
-    if let Some(numa) = p.numa.filter(|s| !s.trim().is_empty()) {
-        cmd.extend(["--numa".into(), numa.trim().to_string()]);
-    }
-    if let Some(b) = p.batch_size.filter(|&v| v > 0) {
-        cmd.extend(["-b".into(), b.to_string()]);
-    }
-    if let Some(ub) = p.ubatch_size.filter(|&v| v > 0) {
-        cmd.extend(["-ub".into(), ub.to_string()]);
-    }
-
-    if let Some(spec) = effective_spec.as_deref() {
-        cmd.extend(["--spec-type".into(), spec.to_string()]);
-        if p.spec_draft_n_max > 0 {
-            cmd.extend(["--spec-draft-n-max".into(), p.spec_draft_n_max.to_string()]);
-            if spec.contains("ngram-mod") {
-                cmd.extend([
-                    "--spec-ngram-mod-n-min".into(),
-                    p.spec_draft_n_max.min(2).to_string(),
-                    "--spec-ngram-mod-n-max".into(),
-                    p.spec_draft_n_max.to_string(),
-                ]);
-            }
-        }
-        if let Some(pmin) = p.spec_draft_p_min {
-            cmd.extend(["--spec-draft-p-min".into(), pmin.to_string()]);
-        }
-        if let Some(dm) = p.draft_model {
-            cmd.extend(["--spec-draft-model".into(), dm.to_string()]);
-        }
-    }
-
-    if let Some(lm) = p.load_mode.filter(|s| !s.is_empty()) {
-        cmd.extend(["--load-mode".into(), lm.to_string()]);
-    }
-    if p.no_host {
-        cmd.push("--no-host".into());
-    }
-    if let Some(cr) = p.cache_ram {
-        cmd.extend(["--cache-ram".into(), cr.to_string()]);
-    }
-
-    let mut need_init_without_apply = p.lora_init_without_apply;
-    if !p.lora_scales.is_empty() {
-        for (lp, scale) in p.lora_scales {
-            if lp.is_empty() {
-                continue;
-            }
-            if lp.contains(':') || lp.contains(',') {
-                cmd.extend(["--lora".into(), lp.clone()]);
-                if *scale == 0.0 {
-                    need_init_without_apply = true;
-                }
-            } else {
-                cmd.extend([
-                    "--lora-scaled".into(),
-                    format!("{lp}:{}", format_scale_g(*scale)),
-                ]);
-            }
-        }
-    } else {
-        for lp in p.lora_paths {
-            if !lp.is_empty() {
-                cmd.extend(["--lora".into(), lp.clone()]);
-            }
-        }
-    }
-    if need_init_without_apply && (!p.lora_scales.is_empty() || !p.lora_paths.is_empty()) {
-        cmd.push("--lora-init-without-apply".into());
-    }
-
-    if let Some(mm) = p.mmproj.filter(|s| !s.is_empty()) {
-        cmd.extend(["--mmproj".into(), mm.to_string()]);
-        if p.no_mmproj_offload {
-            cmd.push("--no-mmproj-offload".into());
-        }
-    }
-    if p.embeddings {
-        cmd.push("--embeddings".into());
-        if let Some(pool) = p.pooling.filter(|s| !s.is_empty()) {
-            cmd.extend(["--pooling".into(), pool.to_string()]);
-        }
-    }
-    if p.no_warmup {
-        cmd.push("--no-warmup".into());
-    }
-    if p.no_op_offload {
-        cmd.push("--no-op-offload".into());
-    }
-    if !p.kv_offload && p.n_gpu_layers != 0 {
-        cmd.push("-nkvo".into());
-    }
-    if let Some(sp) = p.slot_save_path.filter(|s| !s.is_empty()) {
-        cmd.extend(["--slot-save-path".into(), sp.to_string()]);
-    }
-    if let Some(idle) = p.sleep_idle_seconds.filter(|&v| v > 0) {
-        cmd.extend(["--sleep-idle-seconds".into(), idle.to_string()]);
-    }
-    if p.metrics {
-        cmd.push("--metrics".into());
-    }
-    Ok(cmd)
-}
-
-/// Produce the full architecture-aware launch plan (argv + env + PlacementPlan) for `llama-server`.
+/// Produce the full architecture- and backend-aware launch plan (argv + env + PlacementPlan).
 pub fn plan_llama_server_launch(
     cfg: &ArgusConfig,
     gpu: &GpuTelemetry,
@@ -461,15 +92,41 @@ pub fn plan_llama_server_launch(
     })?;
     let model_p = Path::new(model_path);
 
-    let argus_default_bin = default_argus_llama_server(repo_root);
-    let binary = resolve_llama_server_binary(cfg.llama_server_bin.as_deref(), repo_root);
+    // Resolve target backend from explicit `device_mode` (`cuda|rocm|vulkan|cpu`) or live telemetry.
+    let explicit_backend = GpuBackendKind::parse_device_mode(&cfg.device_mode);
+    let selected_gpu = explicit_backend
+        .filter(|&b| b != GpuBackendKind::CpuOnly)
+        .and_then(|b| gpu.gpu_for_backend(b));
+    let active_backend = match explicit_backend {
+        Some(GpuBackendKind::CpuOnly) => GpuBackendKind::CpuOnly,
+        Some(b) => b,
+        None => gpu.primary_backend(),
+    };
+    let effective_free_vram_mib = if active_backend == GpuBackendKind::CpuOnly {
+        0.0
+    } else if let Some(dev) = selected_gpu {
+        dev.free_mib
+    } else if gpu.available {
+        gpu.free_mib
+    } else {
+        0.0
+    };
+    let effective_gpu_usable =
+        active_backend != GpuBackendKind::CpuOnly && effective_free_vram_mib > 0.0;
+    let effective_uma = selected_gpu
+        .map(|d| d.is_unified_memory)
+        .unwrap_or_else(|| gpu.is_unified_memory());
+
+    let argus_default_bin = default_argus_llama_server_for_backend(Some(active_backend), repo_root);
+    let binary = resolve_llama_server_binary_for_backend(
+        cfg.llama_server_bin.as_deref(),
+        Some(active_backend),
+        repo_root,
+    );
     let bin_p = Path::new(&binary);
-    let is_local_cuda_bin = argus_default_bin
-        .as_deref()
-        .map(|d| fs::canonicalize(d).ok() == fs::canonicalize(bin_p).ok() || d == bin_p)
-        .unwrap_or(false)
-        || binary_has_libargus(bin_p, argus_default_bin.as_deref());
-    let has_libargus = binary_has_libargus(bin_p, argus_default_bin.as_deref());
+    let bin_info = inspect_binary_backends(bin_p, argus_default_bin.as_deref());
+    let has_libargus = bin_info.has_libargus;
+    let is_local_argus_bin = bin_info.is_local_argus_build;
 
     let layout = model_p
         .is_file()
@@ -496,7 +153,6 @@ pub fn plan_llama_server_launch(
         .as_deref()
         .or_else(|| (cpu_topo.numa_nodes > 1).then_some("distribute"));
 
-    // Vision gate (`--no-vision` disables mmproj completely without touching config.mmproj discovery)
     let mmproj_eff = if cfg.vision_enabled {
         cfg.mmproj.as_deref().filter(|s| !s.trim().is_empty())
     } else {
@@ -540,7 +196,7 @@ pub fn plan_llama_server_launch(
         plan_multi_lora_scales(
             model_p,
             &MultiLoraPlanRequest {
-                free_vram_mib: gpu.available.then_some(gpu.free_mib),
+                free_vram_mib: effective_gpu_usable.then_some(effective_free_vram_mib),
                 num_ctx: cfg.num_ctx,
                 kv_cache_type: &cfg.kv_cache_type,
                 configured_lora_scales: cfg.lora_scales.as_deref(),
@@ -562,7 +218,6 @@ pub fn plan_llama_server_launch(
     let explicit_no_mmproj = cfg.no_mmproj_offload.resolve_explicit();
     let raw_load_mode = cfg.load_mode.as_deref();
 
-    // Lookup universal CalibrationStore entry (precedence: config explicit > calibration > Safe fallback).
     let cal_entry = layout.as_ref().and_then(|lay| {
         lookup_calibration_for_config(
             cfg,
@@ -593,12 +248,59 @@ pub fn plan_llama_server_launch(
         .no_host
         .or_else(|| cal_entry.as_ref().and_then(|e| e.no_host));
 
-    let placement = plan_universal_placement(
+    // Auto-wire `--spec-type draft-mtp` (and matching sibling `mtp-*.gguf` sidecar on R2/R3 GPUs)
+    // ONLY when the user explicitly opts into `adaptive_mtp` or supplies `draft_model`.
+    // Physical A100/L4 Qwen4-35B-A3B measurement: `mtp-Qwen4-35B-A3B-Q4_0.gguf` (1003.0 MiB weights)
+    // adds +1054..1058 MiB VRAM (~total_weight_mib + 64 MiB runtime/KV).
+    let model_has_mtp = layout.as_ref().is_some_and(|l| l.has_mtp);
+    let effective_draft_model: Option<String> = match cfg.draft_model.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(s.to_string()),
+        _ if cfg.adaptive_mtp
+            && !model_has_mtp
+            && model_p.is_file()
+            && effective_free_vram_mib >= MID_VRAM_REGIME_THRESHOLD_MIB =>
+        {
+            match_mtp_for_model(model_p)
+        }
+        _ => None,
+    };
+    let sidecar_mtp_vram_mib: f64 = effective_draft_model
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_file())
+        .map(|p| {
+            let weight_mib = inspect_gguf_layout(p, false)
+                .ok()
+                .map(|l| l.capabilities.total_weight_mib)
+                .filter(|&m| m > 0.0)
+                .unwrap_or_else(|| {
+                    fs::metadata(p)
+                        .map(|m| m.len() as f64 / 1_048_576.0)
+                        .unwrap_or(0.0)
+                });
+            weight_mib + 64.0
+        })
+        .unwrap_or(0.0);
+    let effective_spec_type: Option<String> = match cfg.spec_type.as_deref() {
+        Some(s) if !s.trim().is_empty() => Some(s.to_string()),
+        _ if cfg.adaptive_mtp && (model_has_mtp || effective_draft_model.is_some()) => {
+            Some("draft-mtp".into())
+        }
+        _ => None,
+    };
+    let mtp_requested = effective_spec_type
+        .as_deref()
+        .is_some_and(|s| s.contains("draft-mtp"));
+
+    let mut placement = plan_universal_placement(
         layout.as_ref(),
         &UniversalPlanRequest {
-            free_vram_mib: if gpu.available { gpu.free_mib } else { 0.0 },
-            gpu_usable: gpu.available,
+            free_vram_mib: effective_free_vram_mib,
+            gpu_usable: effective_gpu_usable,
             device_mode: &cfg.device_mode,
+            backend_kind: active_backend,
+            is_unified_memory: effective_uma,
+            pcie_max_bw_gbs: None,
             explicit_n_gpu_layers: eff_ngl_override,
             free_ram_mib,
             num_ctx: cfg.num_ctx,
@@ -612,19 +314,28 @@ pub fn plan_llama_server_launch(
             mmproj_size_mib,
             vision_enabled: cfg.vision_enabled && mmproj_eff.is_some(),
             explicit_no_mmproj_offload: eff_no_mmproj_override,
-            extra_vram_mib: kq_b_vram_mib + lora_vram_mib,
+            extra_vram_mib: kq_b_vram_mib + lora_vram_mib + sidecar_mtp_vram_mib,
             explicit_p3_buffers: eff_p3_buf_override,
-            explicit_load_mode: if is_local_cuda_bin {
+            explicit_load_mode: if is_local_argus_bin {
                 eff_load_mode_req
             } else {
                 None
             },
+            explicit_lazy_mode: cfg.lazy_mode.as_deref(),
             explicit_no_host: eff_no_host_req,
+            mtp_requested,
             cpu_supports_repack: None,
             is_neon_only: None,
             allow_dense_repack_in_safe: false,
         },
     )?;
+    if mtp_requested
+        && effective_draft_model.is_some()
+        && placement.mtp_placement == MtpPlacement::Disabled
+        && placement.mode != PlacementMode::CpuOnly
+    {
+        placement.mtp_placement = MtpPlacement::FullGpu;
+    }
 
     let threads = cfg
         .threads
@@ -654,6 +365,33 @@ pub fn plan_llama_server_launch(
     if n_cpu_moe.is_none() && tensor_overrides.is_empty() {
         n_cpu_moe = placement.n_cpu_moe;
         tensor_overrides = placement.tensor_overrides.clone();
+    } else if let (Some(explicit_ncmoe), Some(ref lay), Some(avail_ram)) =
+        (cfg.n_cpu_moe, &layout, free_ram_mib)
+    {
+        // Enforce Host RAM hard admission guard on explicit `-ncmoe` overrides too (prevents T4 OOMs).
+        let eff_host_moe: f64 = lay
+            .moe_layers_mib
+            .iter()
+            .take(explicit_ncmoe.min(lay.moe_layers_mib.len()))
+            .sum();
+        let host_kv = if !placement.kv_offload {
+            placement.kv_cache_mib
+        } else {
+            0.0
+        };
+        let uma_vram = if placement.memory_regime == MemoryRegime::R4UnifiedUma {
+            placement.estimated_peak_prefill_vram_mib
+        } else {
+            0.0
+        };
+        validate_host_ram_admission(avail_ram, eff_host_moe, host_kv, uma_vram)?;
+    }
+
+    // Reject CPU-ISA-incompatible prebuilt binary (e.g., AVX-512 binary copied onto an AVX2 T4 host).
+    if let Some(bfp) = read_binary_build_fingerprint(bin_p) {
+        if let Err(msg) = binary_build_fingerprint_matches_host(&bfp, &cpu_topo.isa) {
+            return Err(ArgusError::InvalidConfig(msg));
+        }
     }
 
     let kv_offload = if let Some(ex) = eff_kv_override {
@@ -666,13 +404,18 @@ pub fn plan_llama_server_launch(
 
     let load_mode = match eff_load_mode_req {
         None | Some("auto") => {
-            if is_local_cuda_bin {
+            if is_local_argus_bin {
                 placement.load_mode.clone()
             } else {
                 None
             }
         }
         Some(other) => Some(other.to_string()),
+    };
+    let lazy_mode = if bin_info.supports_lazy_mode {
+        placement.lazy_mode.clone()
+    } else {
+        None
     };
     let effective_no_host = eff_no_host_req.unwrap_or(placement.no_host);
     let effective_p3_bufs = if placement.p3_enabled {
@@ -681,10 +424,10 @@ pub fn plan_llama_server_launch(
         None
     };
 
-    let effective_cache_ram = cfg.cache_ram.or_else(|| is_local_cuda_bin.then_some(1536));
+    let effective_cache_ram = cfg.cache_ram.or_else(|| is_local_argus_bin.then_some(1536));
     let slot_dir = runtime_dir().join("slots");
     let slot_save_path =
-        if cfg.slot_cache_enabled && is_local_cuda_bin && !placement.embeddings_only {
+        if cfg.slot_cache_enabled && is_local_argus_bin && !placement.embeddings_only {
             Some(
                 cfg.slot_save_path
                     .clone()
@@ -727,22 +470,24 @@ pub fn plan_llama_server_launch(
         kv_cache_type: &cfg.kv_cache_type,
         binary: &binary,
         host: "127.0.0.1",
+        device: cfg.gpu_device.as_deref(),
         n_gpu_layers: placement.n_gpu_layers,
         use_upstream_fit: placement.use_upstream_fit,
         fit_target_mib: placement.fit_target_mib,
         emit_cpu_moe: placement.emit_cpu_moe_flag,
-        spec_type: cfg.spec_type.as_deref(),
+        spec_type: effective_spec_type.as_deref(),
         spec_draft_n_max: cfg.spec_draft_n_max,
-        draft_model: cfg.draft_model.as_deref(),
+        draft_model: effective_draft_model.as_deref(),
         flash_attn: &cfg.flash_attn,
         load_mode: load_mode.as_deref(),
+        lazy_mode: lazy_mode.as_deref(),
         spec_draft_p_min: cfg.spec_draft_p_min,
         n_cpu_moe,
         threads: Some(threads),
         threads_batch: Some(threads_batch),
         cpu_mask,
         numa,
-        webui: cfg.webui && is_local_cuda_bin,
+        webui: cfg.webui && is_local_argus_bin,
         cache_ram: effective_cache_ram,
         mmproj: mmproj_eff,
         no_mmproj_offload: placement.no_mmproj_offload,
@@ -751,7 +496,7 @@ pub fn plan_llama_server_launch(
         lora_init_without_apply: cfg.lora_init_without_apply,
         embeddings: enable_embeddings,
         pooling: effective_pooling,
-        no_warmup: cfg.no_warmup && is_local_cuda_bin,
+        no_warmup: cfg.no_warmup && is_local_argus_bin,
         batch_size,
         tensor_overrides: &tensor_overrides,
         ubatch_size,
@@ -759,20 +504,16 @@ pub fn plan_llama_server_launch(
         no_host: effective_no_host,
         kv_offload,
         slot_save_path: slot_save_path.as_deref(),
-        sleep_idle_seconds: (is_local_cuda_bin && cfg.sleep_idle_seconds > 0)
+        sleep_idle_seconds: (is_local_argus_bin && cfg.sleep_idle_seconds > 0)
             .then_some(cfg.sleep_idle_seconds),
-        metrics: cfg.metrics && is_local_cuda_bin,
+        metrics: cfg.metrics && is_local_argus_bin,
     })?;
 
     let mut env = BTreeMap::new();
     let mut p3_calibrated = false;
-    if is_local_cuda_bin {
-        if let Some(bin_dir) = Path::new(&binary).parent().and_then(|p| p.to_str()) {
-            let cur_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-            env.insert(
-                "LD_LIBRARY_PATH".into(),
-                format!("{bin_dir}:/opt/cuda/lib64:{cur_ld}"),
-            );
+    if is_local_argus_bin {
+        if let Some(ld_path) = build_runtime_ld_library_path(bin_p) {
+            env.insert("LD_LIBRARY_PATH".into(), ld_path);
         }
     }
     if has_libargus {
@@ -805,6 +546,9 @@ pub fn plan_llama_server_launch(
             }
             if let Some(b) = effective_p3_bufs.filter(|&v| v == 1 || v == 2) {
                 env.insert("ARGUS_P3_BUFFERS".into(), b.to_string());
+            }
+            if let Some(chunk_mib) = cfg.p3_chunk_mib.or(placement.p3_chunk_mib) {
+                env.insert("ARGUS_P3_CHUNK_MIB".into(), chunk_mib.to_string());
             }
             let explicit_min_str = cfg.p3_min_tokens.as_ref().and_then(|v| v.as_env_string());
             let is_auto_min = explicit_min_str
@@ -880,6 +624,9 @@ pub fn plan_llama_server_launch(
         if cfg.cuda_graph_ext {
             env.insert("ARGUS_CUDA_GRAPH_EXT".into(), "1".into());
         }
+        if cfg.adaptive_mtp {
+            env.insert("ARGUS_ADAPTIVE_MTP".into(), "1".into());
+        }
         if cfg.decode_profile > 0 {
             env.insert(
                 "ARGUS_DECODE_PROFILE".into(),
@@ -907,7 +654,7 @@ pub fn plan_llama_server_launch(
         PlacementMode::CpuOnly => "CPU-only (ngl=0)".into(),
         PlacementMode::UnknownUpstreamFit => "Upstream --fit".into(),
         PlacementMode::HeteroMoe => {
-            if !tensor_overrides.is_empty() {
+            if !tensor_overrides.is_empty() && n_cpu_moe == Some(0) {
                 "Hetero-MoE (loop-core-gpu)".into()
             } else if let Some(n) = n_cpu_moe {
                 format!("Hetero-MoE (ncmoe={n})")
@@ -925,6 +672,10 @@ pub fn plan_llama_server_launch(
             )
         })
         .unwrap_or_default();
+    let lazy_desc = lazy_mode
+        .as_deref()
+        .map(|lz| format!(", lazy={lz}"))
+        .unwrap_or_default();
     let p3_desc = if has_libargus && placement.p3_enabled {
         let mut s = effective_p3_bufs
             .map(|b| format!(", p3buf={b}"))
@@ -941,16 +692,28 @@ pub fn plan_llama_server_launch(
     } else {
         ""
     };
-    let engine_label = if has_libargus {
-        "ARGUS CUDA+libargus"
-    } else if is_local_cuda_bin {
-        "ARGUS CUDA"
+    let label_backend = if placement.mode == PlacementMode::CpuOnly {
+        GpuBackendKind::CpuOnly
+    } else if bin_info.primary_backend != GpuBackendKind::CpuOnly {
+        bin_info.primary_backend
     } else {
-        "stock"
+        active_backend
+    };
+    let engine_label = if has_libargus {
+        format!("ARGUS {}+libargus", label_backend.display_label())
+    } else if is_local_argus_bin {
+        format!("ARGUS {}", label_backend.display_label())
+    } else if label_backend != GpuBackendKind::CpuOnly {
+        format!("stock ({})", label_backend.display_label())
+    } else {
+        "stock".into()
     };
     let summary = format!(
-        "{engine_label} [{}], {placement_desc}, ctx {}, KV {}{kv_tier_desc}, t={threads}/{threads_batch}{lm_desc}{p3_desc}",
-        placement.architecture_class, cfg.num_ctx, cfg.kv_cache_type
+        "{engine_label} [{}|{}], {placement_desc}, ctx {}, KV {}{kv_tier_desc}, t={threads}/{threads_batch}{lm_desc}{lazy_desc}{p3_desc}",
+        placement.architecture_class,
+        placement.memory_regime.as_str(),
+        cfg.num_ctx,
+        cfg.kv_cache_type
     );
 
     let budget_plan = Some(VramBudgetPlan::from(&placement));

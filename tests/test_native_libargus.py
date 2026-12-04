@@ -166,10 +166,14 @@ def test_server_props_exposes_argus_telemetry_json(tmp_path):
         argus = props.get("argus")
         assert isinstance(argus, dict), f"missing 'argus' telemetry in /props: {list(props.keys())}"
         assert argus.get("enabled") is True
+        assert argus.get("backend") in {"cpu", "cuda", "rocm", "vulkan", "metal"}
         assert argus.get("auto") is True
         assert argus.get("k1") is True
         assert "kv_total_cells" in argus and "ram_pinned_layers" in argus
         assert "moe_top_k" in argus and "moe_top_k_per_layer" in argus
+        amtp = argus.get("adaptive_mtp")
+        assert isinstance(amtp, dict) and amtp.get("enabled") is False
+        assert "steps_total" in amtp and "circuit_breaks" in amtp
     finally:
         process.terminate()
         process.wait(timeout=30)
@@ -439,3 +443,12 @@ def test_argus_p3_policy_unit(tmp_path):
     result = subprocess.run([binary], capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert "ALL PASS" in result.stdout
+
+
+def test_argus_adaptive_mtp_unit(tmp_path):
+    """C++ unit check: opt-in Adaptive MTP default-OFF passthrough, VoC coupling, EMA bounds,
+    circuit breaker cooldown, and exponential backoff 1-token recovery probe."""
+    binary = _compile(tmp_path, "tests/cpp/test_argus_adaptive_mtp.cpp", [], [])
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "test_argus_adaptive_mtp: ok" in result.stdout

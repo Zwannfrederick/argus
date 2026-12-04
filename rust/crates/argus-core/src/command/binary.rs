@@ -1,0 +1,369 @@
+//! Cross-vendor `llama-server` binary discovery, compiled backend inspection,
+//! libargus marker probing, and multi-distro dynamic library path assembly.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::hw_discovery::{CpuIsaCapabilities, GpuBackendKind};
+
+pub const PINNED_UPSTREAM_LLAMA_REV: &str = "1579b02545274244eb159d204218d8dfab37baf0";
+
+/// Provenance & binary cache fingerprint written beside `llama-server` by `scripts/build_backend.sh`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BinaryBuildFingerprint {
+    #[serde(default)]
+    pub schema_version: u32,
+    pub profile: String,
+    pub cpu_isa: String,
+    pub gpu_arch: String,
+    pub backend: String,
+    pub compiler_version: String,
+    pub runtime_version: String,
+    pub upstream_commit: String,
+    pub fingerprint: String,
+}
+
+impl BinaryBuildFingerprint {
+    pub fn canonical_cache_key(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.profile,
+            self.cpu_isa,
+            self.gpu_arch,
+            self.backend,
+            self.compiler_version,
+            self.runtime_version,
+            self.upstream_commit
+        )
+    }
+}
+
+/// Read sibling `argus_build_fingerprint.json` next to `llama-server`, if present.
+pub fn read_binary_build_fingerprint(binary_path: &Path) -> Option<BinaryBuildFingerprint> {
+    let parent = binary_path.parent()?;
+    let fp_path = parent.join("argus_build_fingerprint.json");
+    let text = fs::read_to_string(fp_path).ok()?;
+    serde_json::from_str::<BinaryBuildFingerprint>(&text).ok()
+}
+
+/// Guard against running an AVX-512 native binary on an AVX2-only CPU (prevents T4-style SIGILL).
+pub fn binary_build_fingerprint_matches_host(
+    fp: &BinaryBuildFingerprint,
+    host_isa: &CpuIsaCapabilities,
+) -> std::result::Result<(), String> {
+    let isa = fp.cpu_isa.to_ascii_lowercase();
+    if isa.contains("avx512vnni") && !host_isa.avx512vnni {
+        return Err(format!(
+            "binary requires CPU ISA '{}' (profile='{}'), but host only supports '{}'; rebuild with `--profile portable`",
+            fp.cpu_isa,
+            fp.profile,
+            host_isa.summary_tag()
+        ));
+    }
+    if isa.contains("avx512") && !host_isa.avx512f {
+        return Err(format!(
+            "binary requires CPU ISA '{}' (profile='{}'), but host only supports '{}'; rebuild with `--profile portable`",
+            fp.cpu_isa,
+            fp.profile,
+            host_isa.summary_tag()
+        ));
+    }
+    if isa.contains("avx2") && !host_isa.avx2 {
+        return Err(format!(
+            "binary requires CPU ISA '{}' (profile='{}'), but host only supports '{}'",
+            fp.cpu_isa,
+            fp.profile,
+            host_isa.summary_tag()
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BinaryBackendInfo {
+    pub binary_path: String,
+    pub compiled_backends: Vec<GpuBackendKind>,
+    pub primary_backend: GpuBackendKind,
+    pub has_libargus: bool,
+    pub is_local_argus_build: bool,
+    pub supports_lazy_mode: bool,
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+fn build_dir_order(preferred: Option<GpuBackendKind>) -> Vec<&'static str> {
+    let mut order = Vec::with_capacity(8);
+    if let Some(kind) = preferred {
+        match kind {
+            GpuBackendKind::Cuda => {
+                order.push("build-cuda");
+                order.push("build-cuda-portable");
+            }
+            GpuBackendKind::Rocm => {
+                order.push("build-rocm");
+                order.push("build-rocm-portable");
+            }
+            GpuBackendKind::Vulkan => {
+                order.push("build-vulkan");
+                order.push("build-vulkan-portable");
+            }
+            GpuBackendKind::CpuOnly => {
+                order.push("build-cpu");
+                order.push("build-cpu-portable");
+            }
+            _ => {}
+        }
+    }
+    for dir in [
+        "build-cuda",
+        "build-cuda-portable",
+        "build-rocm",
+        "build-rocm-portable",
+        "build-vulkan",
+        "build-vulkan-portable",
+        "build-cpu",
+        "build-cpu-portable",
+    ] {
+        if !order.contains(&dir) {
+            order.push(dir);
+        }
+    }
+    order
+}
+
+/// Locate the preferred local ARGUS `llama-server` binary across v2.4.0 and v2.3.0 build trees.
+pub fn default_argus_llama_server_for_backend(
+    preferred: Option<GpuBackendKind>,
+    repo_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Ok(env_bin) = std::env::var("ARGUS_LLAMA_SERVER") {
+        if !env_bin.trim().is_empty() {
+            return Some(PathBuf::from(env_bin));
+        }
+    }
+    let rr = repo_root?;
+    let dirs = build_dir_order(preferred);
+    for tree in ["scratch/llama.cpp-v240", "scratch/llama.cpp-next"] {
+        for bdir in &dirs {
+            let p = rr.join(tree).join(bdir).join("bin/llama-server");
+            if is_executable_file(&p) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn default_argus_llama_server(repo_root: Option<&Path>) -> Option<PathBuf> {
+    default_argus_llama_server_for_backend(None, repo_root)
+}
+
+pub fn resolve_llama_server_binary_for_backend(
+    explicit: Option<&str>,
+    preferred: Option<GpuBackendKind>,
+    repo_root: Option<&Path>,
+) -> String {
+    if let Some(ex) = explicit {
+        if !ex.trim().is_empty() {
+            return ex.to_string();
+        }
+    }
+    if let Some(local) = default_argus_llama_server_for_backend(preferred, repo_root) {
+        if is_executable_file(&local) {
+            return local.to_string_lossy().into_owned();
+        }
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let cand = dir.join("llama-server");
+            if is_executable_file(&cand) {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "llama-server".into()
+}
+
+pub fn resolve_llama_server_binary(explicit: Option<&str>, repo_root: Option<&Path>) -> String {
+    resolve_llama_server_binary_for_backend(explicit, None, repo_root)
+}
+
+/// Scan a file once in bounded chunks for both `ARGUS_AUTO` and `--lazy-mode` byte markers.
+fn scan_binary_markers(path: &Path) -> (bool, bool) {
+    let Ok(mut file) = File::open(path) else {
+        return (false, false);
+    };
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut overlap = Vec::<u8>::new();
+    let mut found_argus = false;
+    let mut found_lazy = false;
+    while let Ok(n) = file.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        let mut window = Vec::with_capacity(overlap.len() + n);
+        window.extend_from_slice(&overlap);
+        window.extend_from_slice(&buf[..n]);
+        if !found_argus && window.windows(10).any(|w| w == b"ARGUS_AUTO") {
+            found_argus = true;
+        }
+        if !found_lazy && window.windows(11).any(|w| w == b"--lazy-mode") {
+            found_lazy = true;
+        }
+        if found_argus && found_lazy {
+            break;
+        }
+        overlap.clear();
+        let keep = n.min(16);
+        overlap.extend_from_slice(&buf[n - keep..n]);
+    }
+    (found_argus, found_lazy)
+}
+
+/// Inspect compiled GGML backends (`libggml-{cuda,hip,vulkan,metal}.so*`) and libargus/CLI markers
+/// without executing the binary.
+pub fn inspect_binary_backends(
+    binary_path: &Path,
+    expected_argus_bin: Option<&Path>,
+) -> BinaryBackendInfo {
+    let mut compiled = Vec::new();
+    let mut scan_targets = Vec::new();
+    let mut has_libargus = false;
+    let mut supports_lazy_mode = false;
+
+    if binary_path.is_file() {
+        scan_targets.push(binary_path.to_path_buf());
+        if let Some(parent) = binary_path.parent() {
+            if let Ok(entries) = fs::read_dir(parent) {
+                let mut libs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+                libs.sort();
+                let mut llama_so: Option<PathBuf> = None;
+                let mut llama_common_so: Option<PathBuf> = None;
+                for p in &libs {
+                    let fname = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if fname.starts_with("libggml-cuda.so")
+                        && !compiled.contains(&GpuBackendKind::Cuda)
+                    {
+                        compiled.push(GpuBackendKind::Cuda);
+                    } else if fname.starts_with("libggml-hip.so")
+                        && !compiled.contains(&GpuBackendKind::Rocm)
+                    {
+                        compiled.push(GpuBackendKind::Rocm);
+                    } else if fname.starts_with("libggml-vulkan.so")
+                        && !compiled.contains(&GpuBackendKind::Vulkan)
+                    {
+                        compiled.push(GpuBackendKind::Vulkan);
+                    } else if (fname.starts_with("libggml-metal.dylib")
+                        || fname.starts_with("libggml-metal.so"))
+                        && !compiled.contains(&GpuBackendKind::Metal)
+                    {
+                        compiled.push(GpuBackendKind::Metal);
+                    } else if fname.starts_with("libllama-common.so")
+                        && (llama_common_so.is_none() || (p.is_file() && !p.is_symlink()))
+                    {
+                        llama_common_so = Some(p.clone());
+                    } else if fname.starts_with("libllama.so")
+                        && (llama_so.is_none() || (p.is_file() && !p.is_symlink()))
+                    {
+                        llama_so = Some(p.clone());
+                    }
+                }
+                if let Some(so) = llama_so {
+                    scan_targets.push(so);
+                }
+                if let Some(so) = llama_common_so {
+                    scan_targets.push(so);
+                }
+            }
+        }
+    }
+
+    // Fallback hint from canonical build directory name for static-linked builds or mock scripts.
+    if compiled.is_empty() {
+        let p_low = binary_path.to_string_lossy().to_ascii_lowercase();
+        if p_low.contains("build-cuda") {
+            compiled.push(GpuBackendKind::Cuda);
+        } else if p_low.contains("build-rocm") || p_low.contains("build-hip") {
+            compiled.push(GpuBackendKind::Rocm);
+        } else if p_low.contains("build-vulkan") {
+            compiled.push(GpuBackendKind::Vulkan);
+        }
+    }
+
+    for cand in scan_targets {
+        let Ok(meta) = fs::metadata(&cand) else {
+            continue;
+        };
+        if meta.len() < 4096 {
+            if expected_argus_bin
+                .map(|e| fs::canonicalize(e).ok() == fs::canonicalize(binary_path).ok())
+                .unwrap_or(false)
+            {
+                has_libargus = true;
+            }
+            continue;
+        }
+        let (a, l) = scan_binary_markers(&cand);
+        has_libargus |= a;
+        supports_lazy_mode |= l;
+        if has_libargus && supports_lazy_mode {
+            break;
+        }
+    }
+
+    let is_local_argus_build = expected_argus_bin
+        .map(|d| fs::canonicalize(d).ok() == fs::canonicalize(binary_path).ok() || d == binary_path)
+        .unwrap_or(false)
+        || has_libargus;
+    let primary_backend = compiled.first().copied().unwrap_or(GpuBackendKind::CpuOnly);
+
+    BinaryBackendInfo {
+        binary_path: binary_path.to_string_lossy().into_owned(),
+        compiled_backends: compiled,
+        primary_backend,
+        has_libargus,
+        is_local_argus_build,
+        supports_lazy_mode,
+    }
+}
+
+pub fn binary_has_libargus(binary_path: &Path, expected_argus_bin: Option<&Path>) -> bool {
+    inspect_binary_backends(binary_path, expected_argus_bin).has_libargus
+}
+
+/// Build multi-distro `LD_LIBRARY_PATH` covering local `bin/`, CUDA (`/opt/cuda`, `/usr/local/cuda`),
+/// and ROCm (`/opt/rocm`) runtime libraries without adding non-existent paths.
+pub fn build_runtime_ld_library_path(binary_path: &Path) -> Option<String> {
+    let bin_dir = binary_path.parent()?.to_str()?;
+    let mut parts: Vec<String> = vec![bin_dir.to_string()];
+    for candidate in [
+        "/opt/cuda/lib64",
+        "/usr/local/cuda/lib64",
+        "/opt/rocm/lib",
+        "/opt/rocm/lib64",
+    ] {
+        if Path::new(candidate).is_dir() && !parts.iter().any(|p| p == candidate) {
+            parts.push(candidate.to_string());
+        }
+    }
+    if let Ok(cur_ld) = std::env::var("LD_LIBRARY_PATH") {
+        for seg in cur_ld.split(':').filter(|s| !s.trim().is_empty()) {
+            if !parts.iter().any(|p| p == seg) {
+                parts.push(seg.to_string());
+            }
+        }
+    }
+    Some(parts.join(":"))
+}

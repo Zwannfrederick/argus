@@ -1,18 +1,23 @@
-//! Hardware discovery & telemetry: multi-GPU sysfs D3cold guard -> dynamic NVML -> nvidia-smi -> CPU-only.
+//! Cross-vendor hardware discovery & telemetry:
+//! - NVIDIA: sysfs D3cold guard -> dynamic `libnvidia-ml.so.1` -> `nvidia-smi` fallback
+//! - AMD: D3cold-safe `amdgpu` sysfs (`mem_info_vram_*`, `gpu_busy_percent`, `hwmon`)
+//! - Intel / Vulkan UMA: DRM sysfs + Vulkan ICD check + `/proc/meminfo` UMA budget
+//! - Clean CPU-only fallback when no usable GPU backend exists.
 //!
 //! Zero-FFI rule applies to the inference backend boundary (`llama-server`). Dynamic loading of
 //! `libnvidia-ml.so.1` via `libloading` is the documented telemetry-only native binding exception
-//! and is NEVER invoked while all discovered NVIDIA GPUs are in D3cold (`suspended`).
+//! and is NEVER invoked while discovered NVIDIA GPUs are in D3cold (`suspended`).
 
-use std::ffi::{CStr, CString};
 use std::fs;
-use std::os::raw::{c_char, c_int, c_uint, c_ulonglong, c_void};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tracing::debug;
+
+use crate::hw_discovery::gpu::{discover_gpus_with_paths, GpuBackendKind, GpuProfile};
+use crate::hw_discovery::providers::{
+    query_nvidia_smi_fallback, query_nvml_by_bus_ids, NvmlDeviceInfo,
+};
 
 const DEFAULT_PCI_DEVICES_DIR: &str = "/sys/bus/pci/devices";
 
@@ -49,6 +54,12 @@ pub struct GpuDeviceMetrics {
     pub index: usize,
     pub bus_id: String,
     pub name: String,
+    #[serde(default)]
+    pub backend: GpuBackendKind,
+    #[serde(default)]
+    pub supported_backends: Vec<GpuBackendKind>,
+    #[serde(default)]
+    pub is_unified_memory: bool,
     pub runtime_status: String,
     pub used_mib: f64,
     pub free_mib: f64,
@@ -86,6 +97,37 @@ impl GpuTelemetry {
         }
     }
 
+    pub fn simulated(free_mib: f64, backend: GpuBackendKind, is_unified_memory: bool) -> Self {
+        if free_mib <= 0.0 || backend == GpuBackendKind::CpuOnly {
+            return Self::cpu_only();
+        }
+        let dev = GpuDeviceMetrics {
+            index: 0,
+            bus_id: "0000:00:00.0".into(),
+            name: format!("Simulated {} GPU", backend.display_label()),
+            backend,
+            supported_backends: vec![backend],
+            is_unified_memory,
+            runtime_status: "active".into(),
+            used_mib: 0.0,
+            free_mib: round1(free_mib),
+            total_mib: round1(free_mib),
+            utilization_pct: 0.0,
+            temperature_c: None,
+        };
+        Self {
+            available: true,
+            all_suspended: false,
+            source: "simulated".into(),
+            used_mib: 0.0,
+            free_mib: dev.free_mib,
+            total_mib: dev.total_mib,
+            utilization_pct: 0.0,
+            gpu_name: dev.name.clone(),
+            gpus: vec![dev],
+        }
+    }
+
     pub fn suspended(pci_devs: &[PciNvidiaDevice]) -> Self {
         let gpus = pci_devs
             .iter()
@@ -94,6 +136,9 @@ impl GpuTelemetry {
                 index: idx,
                 bus_id: d.bus_id.clone(),
                 name: format!("NVIDIA GPU ({}) [D3cold]", d.bus_id),
+                backend: GpuBackendKind::Cuda,
+                supported_backends: Vec::new(),
+                is_unified_memory: false,
                 runtime_status: d.runtime_status.clone(),
                 used_mib: 0.0,
                 free_mib: 0.0,
@@ -113,6 +158,35 @@ impl GpuTelemetry {
             utilization_pct: 0.0,
             gpu_name: "GPU (uyku)".into(),
         }
+    }
+
+    pub fn primary_backend(&self) -> GpuBackendKind {
+        if let Some(first) = self.gpus.first() {
+            if first.total_mib > 0.0 && first.backend != GpuBackendKind::CpuOnly {
+                return first.backend;
+            }
+        }
+        if !self.available {
+            return GpuBackendKind::CpuOnly;
+        }
+        match self.source.as_str() {
+            "amdgpu-sysfs" => GpuBackendKind::Rocm,
+            "vulkan-uma" | "vulkan" => GpuBackendKind::Vulkan,
+            _ => GpuBackendKind::Cuda,
+        }
+    }
+
+    pub fn is_unified_memory(&self) -> bool {
+        self.gpus
+            .first()
+            .map(|g| g.is_unified_memory)
+            .unwrap_or(false)
+    }
+
+    pub fn gpu_for_backend(&self, kind: GpuBackendKind) -> Option<&GpuDeviceMetrics> {
+        self.gpus.iter().find(|g| {
+            g.total_mib > 0.0 && (g.backend == kind || g.supported_backends.contains(&kind))
+        })
     }
 }
 
@@ -217,195 +291,48 @@ pub fn discover_nvidia_pci_devices(pci_root: &Path) -> Vec<PciNvidiaDevice> {
     out
 }
 
-#[repr(C)]
-struct NvmlMemory {
-    total: c_ulonglong,
-    free: c_ulonglong,
-    used: c_ulonglong,
-}
-
-#[repr(C)]
-struct NvmlUtilization {
-    gpu: c_uint,
-    memory: c_uint,
-}
-
-type NvmlReturn = c_int;
-type NvmlDevice = *mut c_void;
-const NVML_SUCCESS: NvmlReturn = 0;
-const NVML_TEMPERATURE_GPU: c_uint = 0;
-
-/// Query active NVIDIA GPUs via dynamically loaded `libnvidia-ml.so.1`.
-///
-/// SAFETY: All function signatures match the stable NVIDIA Management Library (NVML) C ABI.
-/// Only invoked for PCI bus IDs verified as `runtime_status == "active"` (or when sysfs
-/// is unavailable and `allow_wake == true`), so D3cold GPUs are never woken.
-fn query_nvml_for_bus_ids(active_bus_ids: &[String]) -> Option<Vec<GpuDeviceMetrics>> {
-    let lib = unsafe {
-        libloading::Library::new("libnvidia-ml.so.1")
-            .or_else(|_| libloading::Library::new("libnvidia-ml.so"))
-            .ok()?
-    };
-
-    unsafe {
-        let init: libloading::Symbol<unsafe extern "C" fn() -> NvmlReturn> =
-            lib.get(b"nvmlInit_v2").ok()?;
-        let shutdown: libloading::Symbol<unsafe extern "C" fn() -> NvmlReturn> =
-            lib.get(b"nvmlShutdown").ok()?;
-        let by_bus: libloading::Symbol<
-            unsafe extern "C" fn(*const c_char, *mut NvmlDevice) -> NvmlReturn,
-        > = lib.get(b"nvmlDeviceGetHandleByPciBusId_v2").ok()?;
-        let get_name: libloading::Symbol<
-            unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn,
-        > = lib.get(b"nvmlDeviceGetName").ok()?;
-        let get_mem: libloading::Symbol<
-            unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn,
-        > = lib.get(b"nvmlDeviceGetMemoryInfo").ok()?;
-        let get_util: Option<
-            libloading::Symbol<
-                unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> NvmlReturn,
-            >,
-        > = lib.get(b"nvmlDeviceGetUtilizationRates").ok();
-        let get_temp: Option<
-            libloading::Symbol<unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> NvmlReturn>,
-        > = lib.get(b"nvmlDeviceGetTemperature").ok();
-
-        if init() != NVML_SUCCESS {
-            return None;
-        }
-        let mut devices = Vec::new();
-        for (idx, bus_id) in active_bus_ids.iter().enumerate() {
-            let Ok(c_bus) = CString::new(bus_id.as_str()) else {
-                continue;
-            };
-            let mut handle: NvmlDevice = std::ptr::null_mut();
-            if by_bus(c_bus.as_ptr(), &mut handle) != NVML_SUCCESS || handle.is_null() {
-                continue;
-            }
-            let mut name_buf = [0 as c_char; 96];
-            let name = if get_name(handle, name_buf.as_mut_ptr(), name_buf.len() as c_uint)
-                == NVML_SUCCESS
-            {
-                CStr::from_ptr(name_buf.as_ptr())
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                format!("NVIDIA GPU {idx}")
-            };
-            let mut mem = NvmlMemory {
-                total: 0,
-                free: 0,
-                used: 0,
-            };
-            if get_mem(handle, &mut mem) != NVML_SUCCESS {
-                continue;
-            }
-            let total_mib = (mem.total as f64) / 1_048_576.0;
-            let free_mib = (mem.free as f64) / 1_048_576.0;
-            let used_mib = (mem.used as f64) / 1_048_576.0;
-            let mut util_pct = if total_mib > 0.0 {
-                (used_mib / total_mib) * 100.0
-            } else {
-                0.0
-            };
-            if let Some(ref f) = get_util {
-                let mut u = NvmlUtilization { gpu: 0, memory: 0 };
-                if f(handle, &mut u) == NVML_SUCCESS {
-                    util_pct = f64::from(u.gpu);
-                }
-            }
-            let mut temp_c = None;
-            if let Some(ref f) = get_temp {
-                let mut t: c_uint = 0;
-                if f(handle, NVML_TEMPERATURE_GPU, &mut t) == NVML_SUCCESS {
-                    temp_c = Some(t);
-                }
-            }
-            devices.push(GpuDeviceMetrics {
-                index: idx,
-                bus_id: bus_id.clone(),
-                name,
-                runtime_status: "active".into(),
-                used_mib: round1(used_mib),
-                free_mib: round1(free_mib),
-                total_mib: round1(total_mib),
-                utilization_pct: round1(util_pct),
-                temperature_c: temp_c,
-            });
-        }
-        let _ = shutdown();
-        if devices.is_empty() {
-            None
-        } else {
-            Some(devices)
-        }
+fn metrics_from_nvml(idx: usize, d: &NvmlDeviceInfo) -> GpuDeviceMetrics {
+    GpuDeviceMetrics {
+        index: idx,
+        bus_id: d.bus_id.clone(),
+        name: d.name.clone(),
+        backend: GpuBackendKind::Cuda,
+        supported_backends: vec![GpuBackendKind::Cuda],
+        is_unified_memory: false,
+        runtime_status: "active".into(),
+        used_mib: d.used_mib,
+        free_mib: d.free_mib,
+        total_mib: d.total_mib,
+        utilization_pct: d.utilization_pct,
+        temperature_c: d.temperature_c,
     }
 }
 
-fn query_nvidia_smi() -> Option<Vec<GpuDeviceMetrics>> {
-    let mut child = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=pci.bus_id,name,memory.used,memory.free,memory.total,temperature.gpu,utilization.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-
-    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            if !status.success() {
-                return None;
-            }
-            let out = child.wait_with_output().ok()?;
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut devices = Vec::new();
-            for (idx, line) in text.lines().enumerate() {
-                let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-                if parts.len() < 5 {
-                    continue;
-                }
-                let used = parts[2].parse::<f64>().ok()?;
-                let free = parts[3].parse::<f64>().ok()?;
-                let total = parts[4].parse::<f64>().ok()?;
-                let temp = parts.get(5).and_then(|s| s.parse::<u32>().ok());
-                let util = parts
-                    .get(6)
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .unwrap_or_else(|| {
-                        if total > 0.0 {
-                            (used / total) * 100.0
-                        } else {
-                            0.0
-                        }
-                    });
-                devices.push(GpuDeviceMetrics {
-                    index: idx,
-                    bus_id: parts[0].to_string(),
-                    name: parts[1].to_string(),
-                    runtime_status: "active".into(),
-                    used_mib: round1(used),
-                    free_mib: round1(free),
-                    total_mib: round1(total),
-                    utilization_pct: round1(util),
-                    temperature_c: temp,
-                });
-            }
-            return if devices.is_empty() {
-                None
-            } else {
-                Some(devices)
-            };
+fn metrics_from_profile(
+    idx: usize,
+    g: &GpuProfile,
+    util_override: Option<f64>,
+) -> GpuDeviceMetrics {
+    let util = util_override.unwrap_or_else(|| {
+        if g.total_vram_mib > 0.0 {
+            round1((g.used_vram_mib / g.total_vram_mib) * 100.0)
+        } else {
+            0.0
         }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    });
+    GpuDeviceMetrics {
+        index: idx,
+        bus_id: g.bus_id.clone(),
+        name: g.name.clone(),
+        backend: g.backend,
+        supported_backends: g.supported_backends.clone(),
+        is_unified_memory: g.is_unified_memory,
+        runtime_status: g.runtime_status.clone(),
+        used_mib: g.used_vram_mib,
+        free_mib: g.free_vram_mib,
+        total_mib: g.total_vram_mib,
+        utilization_pct: util,
+        temperature_c: g.temperature_c,
     }
 }
 
@@ -425,6 +352,9 @@ fn summarize_gpu_devices(
                 index: idx,
                 bus_id: d.bus_id.clone(),
                 name: format!("NVIDIA GPU ({}) [D3cold]", d.bus_id),
+                backend: GpuBackendKind::Cuda,
+                supported_backends: Vec::new(),
+                is_unified_memory: false,
                 runtime_status: d.runtime_status.clone(),
                 used_mib: 0.0,
                 free_mib: 0.0,
@@ -450,59 +380,131 @@ fn summarize_gpu_devices(
     }
 }
 
-/// Collect GPU telemetry from a custom PCI sysfs root (testable without waking hardware).
-///
-/// Strict D3cold contract:
-/// - If sysfs lists NVIDIA GPUs and NONE are `"active"`, NEVER initializes NVML and NEVER
-///   spawns `nvidia-smi` (even if `allow_wake` is false; when `allow_wake` is false we strictly
-///   protect suspended GPUs).
-/// - Even with `allow_wake == true`, D3cold devices are NOT woken by telemetry polling; only
-///   `runtime_status == "active"` devices (or `"unknown"` when PM is unsupported) are queried.
-pub fn collect_gpu_telemetry_with_pci(pci_root: &Path, allow_wake: bool) -> GpuTelemetry {
-    let pci_devs = discover_nvidia_pci_devices(pci_root);
-    if !pci_devs.is_empty() {
-        let queryable_bus_ids: Vec<String> = pci_devs
-            .iter()
-            .filter(|d| {
-                d.runtime_status == "active" || (allow_wake && d.runtime_status != "suspended")
-            })
-            .map(|d| d.bus_id.clone())
-            .collect();
+/// Collect cross-vendor GPU telemetry with explicit host path injection (testable without waking hardware).
+#[allow(clippy::too_many_arguments)]
+pub fn collect_gpu_telemetry_with_paths(
+    pci_root: &Path,
+    meminfo_path: &Path,
+    vulkan_icd_dirs: &[&Path],
+    rocm_version_file: &Path,
+    amdgpu_mod_ver: &Path,
+    kfd_dev_path: &Path,
+    allow_wake: bool,
+) -> GpuTelemetry {
+    let nv_pci_devs = discover_nvidia_pci_devices(pci_root);
+    let profiles = discover_gpus_with_paths(
+        pci_root,
+        meminfo_path,
+        vulkan_icd_dirs,
+        rocm_version_file,
+        amdgpu_mod_ver,
+        kfd_dev_path,
+        allow_wake,
+    );
 
-        if queryable_bus_ids.is_empty() {
+    let usable_profiles: Vec<&GpuProfile> = profiles.iter().filter(|g| g.usable).collect();
+
+    if !usable_profiles.is_empty() {
+        // Fetch live GPU utilization for active NVIDIA devices without touching suspended ones.
+        let active_nv_buses: Vec<String> = usable_profiles
+            .iter()
+            .filter(|g| g.cuda_usable)
+            .map(|g| g.bus_id.clone())
+            .collect();
+        let nvml_map = query_nvml_by_bus_ids(&active_nv_buses);
+
+        let mut devices: Vec<GpuDeviceMetrics> = Vec::with_capacity(profiles.len());
+        for g in &usable_profiles {
+            let idx = devices.len();
+            if g.cuda_usable {
+                if let Some(nv) = nvml_map.get(&g.bus_id.to_ascii_lowercase()) {
+                    let mut m = metrics_from_nvml(idx, nv);
+                    m.supported_backends = g.supported_backends.clone();
+                    devices.push(m);
+                    continue;
+                }
+            }
+            let amd_busy = if g.vendor_id == "0x1002" {
+                fs::read_to_string(pci_root.join(&g.bus_id).join("gpu_busy_percent"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .map(round1)
+            } else {
+                None
+            };
+            devices.push(metrics_from_profile(idx, g, amd_busy));
+        }
+
+        let primary = usable_profiles[0];
+        let source = if primary.cuda_usable {
+            "nvml"
+        } else if primary.vendor_id == "0x1002" {
+            "amdgpu-sysfs"
+        } else if primary.is_unified_memory {
+            "vulkan-uma"
+        } else {
+            "vulkan"
+        };
+        return summarize_gpu_devices(source, devices, &nv_pci_devs);
+    }
+
+    // No usable profile from NVML/amdgpu/Vulkan ICD. Check NVIDIA D3cold or nvidia-smi fallback.
+    if !nv_pci_devs.is_empty() {
+        let any_suspended = nv_pci_devs.iter().any(|d| d.runtime_status == "suspended");
+        let queryable = nv_pci_devs.iter().any(|d| {
+            d.runtime_status == "active" || (allow_wake && d.runtime_status != "suspended")
+        });
+        if !queryable {
             debug!(
                 "all discovered NVIDIA GPUs are suspended (D3cold); skipping NVML and nvidia-smi"
             );
-            return GpuTelemetry::suspended(&pci_devs);
+            return GpuTelemetry::suspended(&nv_pci_devs);
         }
-
-        if let Some(devs) = query_nvml_for_bus_ids(&queryable_bus_ids) {
-            return summarize_gpu_devices("nvml", devs, &pci_devs);
-        }
-
-        // Only run nvidia-smi if ALL discovered NVIDIA GPUs are non-suspended, because
-        // nvidia-smi enumerates every device and could wake a suspended secondary GPU.
-        let any_suspended = pci_devs.iter().any(|d| d.runtime_status == "suspended");
         if !any_suspended {
-            if let Some(devs) = query_nvidia_smi() {
-                return summarize_gpu_devices("nvidia-smi", devs, &pci_devs);
+            if let Some(smi_devs) = query_nvidia_smi_fallback() {
+                let metrics: Vec<GpuDeviceMetrics> = smi_devs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, d)| metrics_from_nvml(i, d))
+                    .collect();
+                return summarize_gpu_devices("nvidia-smi", metrics, &nv_pci_devs);
             }
         }
         return GpuTelemetry::cpu_only();
     }
 
-    // No NVIDIA PCI devices found under sysfs -> clean CPU-only fallback without touching GPU drivers.
     if pci_root.is_dir() {
         return GpuTelemetry::cpu_only();
     }
 
-    // Non-sysfs fallback only when explicitly permitted.
+    // Non-sysfs fallback (e.g. containerized cloud GPU without mounted /sys/bus/pci/devices).
     if allow_wake {
-        if let Some(devs) = query_nvidia_smi() {
-            return summarize_gpu_devices("nvidia-smi", devs, &[]);
+        if let Some(smi_devs) = query_nvidia_smi_fallback() {
+            let metrics: Vec<GpuDeviceMetrics> = smi_devs
+                .iter()
+                .enumerate()
+                .map(|(i, d)| metrics_from_nvml(i, d))
+                .collect();
+            return summarize_gpu_devices("nvidia-smi", metrics, &[]);
         }
     }
     GpuTelemetry::cpu_only()
+}
+
+/// Collect GPU telemetry from a custom PCI sysfs root (testable without waking hardware).
+pub fn collect_gpu_telemetry_with_pci(pci_root: &Path, allow_wake: bool) -> GpuTelemetry {
+    collect_gpu_telemetry_with_paths(
+        pci_root,
+        Path::new("/proc/meminfo"),
+        &[
+            Path::new("/usr/share/vulkan/icd.d"),
+            Path::new("/etc/vulkan/icd.d"),
+        ],
+        Path::new("/opt/rocm/.info/version"),
+        Path::new("/sys/module/amdgpu/version"),
+        Path::new("/dev/kfd"),
+        allow_wake,
+    )
 }
 
 pub fn collect_host_telemetry(allow_wake: bool) -> HostTelemetry {
@@ -538,19 +540,97 @@ mod tests {
     }
 
     #[test]
-    fn non_nvidia_sysfs_returns_clean_cpu_only_fallback() {
+    fn amd_mi300x_sysfs_reports_192gb_vram_and_rocm_telemetry() {
         let tmp = TempDir::new().unwrap();
-        let igpu = tmp.path().join("0000:00:02.0");
+        let pci = tmp.path().join("pci");
+        let amd = pci.join("0000:81:00.0");
+        fs::create_dir_all(amd.join("power")).unwrap();
+        fs::create_dir_all(amd.join("hwmon/hwmon0")).unwrap();
+        fs::write(amd.join("vendor"), "0x1002\n").unwrap();
+        fs::write(amd.join("device"), "0x74a1\n").unwrap();
+        fs::write(amd.join("class"), "0x038000\n").unwrap();
+        fs::write(amd.join("product_name"), "AMD Instinct MI300X\n").unwrap();
+        fs::write(amd.join("power/runtime_status"), "active\n").unwrap();
+        fs::write(amd.join("mem_info_vram_total"), "206158430208\n").unwrap();
+        fs::write(amd.join("mem_info_vram_used"), "2147483648\n").unwrap();
+        fs::write(amd.join("gpu_busy_percent"), "25\n").unwrap();
+        fs::write(amd.join("hwmon/hwmon0/temp1_input"), "52000\n").unwrap();
+
+        let empty_icd = tmp.path().join("icd.d");
+        fs::create_dir_all(&empty_icd).unwrap();
+        let kfd = tmp.path().join("kfd");
+        fs::write(&kfd, "").unwrap();
+
+        let tel = collect_gpu_telemetry_with_paths(
+            &pci,
+            &tmp.path().join("no_meminfo"),
+            &[empty_icd.as_path()],
+            &tmp.path().join("no_rocm"),
+            &tmp.path().join("no_mod"),
+            &kfd,
+            false,
+        );
+        assert!(tel.available);
+        assert!(!tel.all_suspended);
+        assert_eq!(tel.source, "amdgpu-sysfs");
+        assert_eq!(tel.primary_backend(), GpuBackendKind::Rocm);
+        assert_eq!(tel.gpu_name, "AMD Instinct MI300X");
+        assert!((tel.total_mib - 196_608.0).abs() < 1.0);
+        assert!((tel.free_mib - 194_560.0).abs() < 1.0);
+        assert_eq!(tel.utilization_pct, 25.0);
+        assert_eq!(tel.gpus[0].temperature_c, Some(52));
+    }
+
+    #[test]
+    fn intel_igpu_without_vulkan_icd_falls_back_cpu_and_with_icd_reports_vulkan_uma() {
+        let tmp = TempDir::new().unwrap();
+        let pci = tmp.path().join("pci");
+        let igpu = pci.join("0000:00:02.0");
         fs::create_dir_all(igpu.join("power")).unwrap();
         fs::write(igpu.join("vendor"), "0x8086\n").unwrap();
+        fs::write(igpu.join("device"), "0x9a49\n").unwrap();
         fs::write(igpu.join("class"), "0x030000\n").unwrap();
         fs::write(igpu.join("power/runtime_status"), "active\n").unwrap();
 
-        let tel = collect_gpu_telemetry_with_pci(tmp.path(), true);
-        assert!(!tel.available);
-        assert!(!tel.all_suspended);
-        assert_eq!(tel.source, "cpu-only");
-        assert_eq!(tel.gpu_name, "CPU");
+        let meminfo = tmp.path().join("meminfo");
+        fs::write(
+            &meminfo,
+            "MemTotal: 32768000 kB\nMemAvailable: 24576000 kB\n",
+        )
+        .unwrap();
+        let icd_dir = tmp.path().join("icd.d");
+        fs::create_dir_all(&icd_dir).unwrap();
+
+        // Without vulkan-intel ICD -> clean CPU-only fallback
+        let tel_no_icd = collect_gpu_telemetry_with_paths(
+            &pci,
+            &meminfo,
+            &[icd_dir.as_path()],
+            &tmp.path().join("no_rocm"),
+            &tmp.path().join("no_mod"),
+            &tmp.path().join("no_kfd"),
+            true,
+        );
+        assert!(!tel_no_icd.available);
+        assert_eq!(tel_no_icd.source, "cpu-only");
+        assert_eq!(tel_no_icd.gpu_name, "CPU");
+
+        // With vulkan-intel ICD -> usable Vulkan UMA telemetry
+        fs::write(icd_dir.join("intel_icd.x86_64.json"), "{}").unwrap();
+        let tel_vk = collect_gpu_telemetry_with_paths(
+            &pci,
+            &meminfo,
+            &[icd_dir.as_path()],
+            &tmp.path().join("no_rocm"),
+            &tmp.path().join("no_mod"),
+            &tmp.path().join("no_kfd"),
+            true,
+        );
+        assert!(tel_vk.available);
+        assert_eq!(tel_vk.source, "vulkan-uma");
+        assert_eq!(tel_vk.primary_backend(), GpuBackendKind::Vulkan);
+        assert!(tel_vk.is_unified_memory());
+        assert!(tel_vk.total_mib > 15_000.0);
     }
 
     #[test]

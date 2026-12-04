@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.4.0 — 2026-12-04
+
+### Highlights — Qwen4-35B-A3B on 4 GB VRAM, Cross-Vendor UMM (R0–R4), & Release Hardening
+- **Real 3-Shard `Qwen4-35B-A3B` (`32.90 GB` on disk) Live on 4 GB RTX 3050 Ti:** Runs at **`20.39–20.83 tok/s`** decode with **`16,384` allocated context capacity** (`37–56` tok measured multi-turn prompts), **`3,064 MiB` peak VRAM** (`730 MiB` free), **`10.99 GiB` PLE N-gram table kept lazy on SSD** (`20.0 GiB` initial SSD read, only `+40.8 MiB` paged during 3-turn chat + cancellation), clean cancellation recovery, and **`0.465 s` shutdown** (`0` coredumps).
+- **Upstream `llama.cpp` Rebase (`1579b02545274244eb159d204218d8dfab37baf0`, `v1.1.1` / `b12977`):** Rebased unified `integrations/llama.cpp/argus.patch` with Day-0 `qwen4exp` + `--lazy-mode` + multi-shard GGUF + QSA sparse indexer KV accounting + sidecar `mtp-*.gguf` support.
+- **Cross-Vendor Backend HAL & 5-Regime Universal Memory Manager (`R0..R4`):**
+  - Added backend-neutral GGML HAL (`argus_backend.h`), CUDA/HIP Wave32/Wave64 runtime shim (`argus_gpu_runtime.h`), cross-vendor `hw_discovery/providers.rs` (D3cold-safe NVML, AMD `amdgpu` sysfs/hwmon, Vulkan ICD check, UMA `/proc/meminfo`), and 5-regime placement (`R0` CPU-only, `R1` 4–8 GB discrete, `R2` 10–24 GB partial GPU-MoE-first with GPU KV ON, `R3` 24–192 GB full-GPU zero host-spill, `R4` UMA disabling P3/S1 RAM→RAM copies).
+  - Calibrated non-P3 QSA overhead (`350 MiB` vs physical `307.5 MiB` on RTX 3050 Ti) unlocking `16K–32K` GPU KV on 4 GB GPUs (`1.65×–3.04×` faster than `-nkvo` `K1` fallback).
+- **Portability, Fingerprinting, & Joint Memory Admission (Phase III P0):**
+  - Separated `--profile portable` (`build-<backend>-portable`, `-DGGML_NATIVE=OFF`, x86_64 AVX2 with AVX-512 explicitly OFF, multi-arch CUDA `75;80;86;89`) from `--profile native` (`-DGGML_NATIVE=ON`) in `scripts/build_backend.sh` and CI.
+  - Emits `argus_build_fingerprint.json` (profile, CPU ISA, GPU arch, backend, compiler/runtime version, upstream commit, SHA256), hashed into `CalibrationKey` with a pre-launch CPU ISA host compatibility guard preventing cross-CPU AVX-512 `SIGILL`.
+  - Added Joint Host RAM + VRAM Hard Admission Guard (`planner/mod.rs`, `command/mod.rs`) calibrated to Colab T4 `12 GiB / Swap=0` OOM limits (rejects over-committed host RAM / explicit `-ncmoe` or VRAM shortfalls before spawning `llama-server`).
+  - Native VoC validates against true `llama_model_n_embd_out` (`8192` for 4-branch `qwen4exp`) and returns explicit `status: "unsupported_dim_mismatch"`, `projection_applied: false` fallback (never applies ad-hoc or random projections).
+- **Opt-In Calibrated Adaptive MTP (`ARGUS_ADAPTIVE_MTP=0` Default OFF, Phase III P1):**
+  - Calibrated single-layer MTP (`n_layer_nextn <= 1`, Qwen4-35B-A3B) to `n=1..2` bounds (`CODE/JSON: {1,2,2}`, `CHAT/MATH: {1,1,2}`), added per-`n` verification-duration (`verify_ms`) + effective `tok/s` net-benefit modulation alongside acceptance EMA, and blocked low-K (`moe_top_k < K_default`) + MTP by default (experimental override only via `ARGUS_MTP_ALLOW_LOW_K=1` or `argus_mtp_allow_low_k: true`) after L4 2×2 ablation proved `K=2` logit distribution-shift antagonism.
+  - Auto-discovers sibling `mtp-*.gguf` sidecars and accounts for `+total_weight_mib + 64 MiB` VRAM when `--adaptive-mtp` is opted in on R2/R3 (`>=10 GiB` VRAM) while blocking 4 GB R1 GPUs from OOM.
+- **AMD ROCm Headless Harness & Plan:** Added `scripts/rocm_headless_bench.sh` (`--dry-run` verified) and `docs/plans/rocm-mi300x-validation-plan.md` (Gates G1–G6) for separate physical MI300X validation when access arrives.
+- **GGUF Parser & WebUI Responsiveness Fixes + Opt-In Web Search & Thinking Controls:**
+  - Replaced kernel-flushing `BufReader::seek` + `stream_position` in `gguf_reader.rs` with userspace-tracked `pos` + `seek_relative`, eliminated uncached `match_mmproj_for_model` re-parses and exclusive write-lock holds in `/api/models`, and summed multi-shard disk sizes (`0.01 GiB -> 30.64 GiB` for 3-shard Qwen4), cutting `/api/models` latency from `~17 s` to milliseconds without blocking `/api/status` or `/api/chat`.
+  - Fixed WebUI streaming UI freeze by removing `aria-live="polite"` from the message stream container, coalescing token/thinking DOM updates via `requestAnimationFrame` (~65 ms Markdown throttle), skipping mid-stream status timer ticks, fixing SSE `\r\n` & frame-boundary resets, and finalizing only the active turn without rebuilding the full conversation DOM.
+  - Added per-turn `reasoning_effort` selector (`low`/`off`/`high`, forwarding `chat_template_kwargs.reasoning_effort` for Qwen4) and opt-in, zero-dependency Web Search toggle (`web_search: false` default OFF; uses native `curl` against `ARGUS_WEB_SEARCH_URL` SearXNG or DuckDuckGo Lite with Wikipedia API fallback and prompt-injection framing).
+
+### Verified Physical Hardware Measurements ([Phase I](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase II](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md))
+- **RTX 3050 Ti 4 GB (`R1 CUDA`, Driver `620.85.02`, CUDA `13.5`):**
+  - `20/20` CUDA native regression suite PASS (`81.15 s`).
+  - `Qwen4-35B-A3B` (3-shard `Q4_K_M`): `4,096` allocated ctx (`37–56` tok measured prompts) = `16.97–17.30 tok/s` (`2,980 MiB` VRAM); `16,384` allocated ctx (`37–56` tok measured prompts) = **`20.39–20.83 tok/s`** (`3,064 MiB` VRAM, `730 MiB` free, `0.465 s` shutdown).
+  - Zero regression vs `v2.3.0`: Gemma 4 26B `22.75 / 36.25 / 50.81 tok/s` (`+9.4% / +8.3% / +11.4%`), Qwen 3.6 35B `29.71 / 41.27 / 54.65 tok/s` (`+14.5% / +8.3% / +11.9%`), RWKV-7 `103.58 tok/s`, Gemma 4 E4B `34.75 tok/s`.
+- **A100-SXM4-40GB (`R3 CUDA`):** `Qwen4-35B-A3B` `32,768` allocated ctx: ARGUS Auto `98.07 tok/s` vs Stock `98.56` (`0.995×`, bit-exact parity, `20,900 MiB` vs `20,914.3` predicted `+0.07%`); MTP `n=2` reaches `113.5–137.4 tok/s` (`+26%..+50%` across 5 workloads); Long-Context **`55,112` measured prompt tok** inside `65,536` allocated ctx (`3,526.5 tok/s` pp, `needle_ok=True`, `21,248 MiB`); `-np 4` + 2 cancellations = `all_isolated=True`.
+- **NVIDIA L4-24GB (`R3` + `R2 CUDA`):** `Qwen4-35B-A3B` `32,768` allocated ctx: ARGUS Auto `54.68 tok/s` vs Stock `50.99` (`1.07×` dec, `1.48×` pp2k, bit-exact); MTP `n=1..2` reaches `51.5–76.4 tok/s` (`+25%..+59%`); R2 `ncmoe=40→0` sweep confirms `431.9 MiB/layer` linear slope & `23.1×` pp4k scaling; Long-Context **`27,574` measured prompt tok** inside `32,768` allocated ctx (`2,111.5 tok/s` pp, `needle_ok=True`); `-np 4` cancel/KV `all_isolated=True`.
+- **Tesla T4-16GB (`R2 CUDA`, `12 GiB` RAM, `Swap=0`):** `Qwen4-35B-A3B` `16,384` allocated ctx: `ncmoe=16, kv=GPU` (`13.73 tok/s`, `13,447 MiB` VRAM, `8,379 MiB` RSS) outperforms `ncmoe=14, kv=host` (`12.31 tok/s`, `14,271 MiB`) by `+11.5%` decode while saving `824 MiB` VRAM.
+- **CPU-Only (`R0`) & Intel Iris Xe Vulkan (`R4 UMA`, Mesa ANV 25.2.8 `/dev/dri`):** Verified (`qwen2.5-0.5b` `56.21 tok/s` CPU, `56.61/55.53 tok/s` Vulkan UMA with `p3_ready=false, kv_mirror=0`, bit-exact parity).
+
+### Known Limitations & Honest Hardware Status
+- **AMD ROCm / HIP (`gfx942` / `gfx1100`):** **`COMPILE_VERIFIED / HW_PENDING`** — ROCm 6.3.3 `hipcc` compilation verified, NOT production-ready until physical MI300X gates pass.
+- **NVIDIA Blackwell (`B200` / `RTX 50xx`) & Apple Metal:** **`UNTESTED`** on physical silicon.
+- **Qwen4 P3 Layer-Major Prefill:** Intentionally **disabled** in C++ (`llama-context.cpp`) and Rust planner (`moe.rs`) after code-level audit proved 4 structural incompatibilities (no `argus_pass` layer slicing in `qwen4exp.cpp`, 4-branch `hc*n_embd` wide residual vs `1×n_embd` buffer, PLE `ubatch.token==nullptr` hash corruption on `il>0`, and missing `llama_memory_hybrid_idx_context::argus_seek()`).
+- **Qwen4 Native VoC Gate:** Explicitly falls back (`unsupported_dim_mismatch`, zero projection) until an `8192`-dim gate is trained.
+- **Stochastic MTP `N=32`-Seed Probe:** Coarse smoke check (`32/32` unique, zero mode collapse); small-sample `N=32` Wilson CI (`~7.7%` SE) and null TVD (`~0.15–0.30`) do not constitute high-power distribution equivalence proof.
+
+---
+
 ## 2.3.0 — 2026-12-03
 
 ### Strategic Positioning

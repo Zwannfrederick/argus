@@ -38,7 +38,9 @@ struct ArgusConfig {
     bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto"
     std::vector<std::pair<int32_t, uint32_t>> p3_min_tokens_by_k; // ARGUS_P3_MIN_TOKENS_BY_K: sorted (k, min_tokens) calibration curve
     int p3_buffers = 0;              // ARGUS_P3_BUFFERS: 0=auto (2 if VRAM permits), 1=single, 2=double-buffered async DMA
+    size_t p3_chunk_bytes = size_t(2) << 20; // ARGUS_P3_CHUNK_MIB: 1..16 MiB bounce chunk (default 2 MiB)
     bool p3_log = false;             // ARGUS_P3_LOG=1: log every P3 sub-batch engagement to stderr for benchmarking
+    bool adaptive_mtp = false;       // ARGUS_ADAPTIVE_MTP=1: opt-in closed-loop Adaptive MTP draft controller
     int mmap_policy = 0;             // ARGUS_MMAP_POLICY: 0=default(madv_random), 1=normal, 2=sequential
     bool dynamic_ram = true;         // ARGUS_DYNAMIC_RAM=1: elastic host MoE RAM window expanding/shrinking with MemAvailable
     size_t ram_reserve_bytes = size_t(3456) << 20; // ARGUS_RAM_RESERVE_MIB: non-MoE RAM reserve for IDE/OS Active(file) + prefetch cushion (3.375 GiB default)
@@ -264,10 +266,25 @@ inline ArgusConfig argus_get_config() {
         else { throw std::runtime_error("ARGUS_P3_BUFFERS must be auto, 1, or 2"); }
     }
 
+    if (const char * pc = std::getenv("ARGUS_P3_CHUNK_MIB"); pc && *pc) {
+        char * end = nullptr;
+        const long val = std::strtol(pc, &end, 10);
+        if (end == pc || *end || val < 1 || val > 16) {
+            throw std::runtime_error("ARGUS_P3_CHUNK_MIB must be an integer in 1..16");
+        }
+        cfg.p3_chunk_bytes = static_cast<size_t>(val) << 20;
+    }
+
     if (const char * pl = std::getenv("ARGUS_P3_LOG"); pl && *pl) {
         if (str_eq(pl, "1") || str_eq(pl, "on")) { cfg.p3_log = true; }
         else if (str_eq(pl, "0") || str_eq(pl, "off")) { cfg.p3_log = false; }
         else { throw std::runtime_error("ARGUS_P3_LOG must be 0, 1, off, or on"); }
+    }
+
+    if (const char * am = std::getenv("ARGUS_ADAPTIVE_MTP"); am && *am) {
+        if (str_eq(am, "1") || str_eq(am, "on") || str_eq(am, "true")) { cfg.adaptive_mtp = true; }
+        else if (str_eq(am, "0") || str_eq(am, "off") || str_eq(am, "false")) { cfg.adaptive_mtp = false; }
+        else { throw std::runtime_error("ARGUS_ADAPTIVE_MTP must be 0, 1, off, on, false, or true"); }
     }
 
     if (const char * pol = std::getenv("ARGUS_MMAP_POLICY"); pol && *pol) {

@@ -1,0 +1,260 @@
+{
+  "config": {
+    "cache_prompt": false,
+    "gen_tokens": 64,
+    "ks": [
+      8
+    ],
+    "mode": "auto",
+    "model_path": "/home/zwannfrederick/Masa\u00fcst\u00fc/Sektor/Coding/mamba fix/scratch/models/gemma-4-26B_q4_0-it.gguf",
+    "p3_sweep": [
+      1536
+    ],
+    "prompt_tokens": 128,
+    "repeats": 3,
+    "thinking": false,
+    "url": "http://127.0.0.1:18089",
+    "warmups": 1
+  },
+  "effective_mode": "chat",
+  "greedy_parity": {
+    "hash_run1": "a0a438c0d7888339",
+    "hash_run2": "a0a438c0d7888339",
+    "parity_ok": true
+  },
+  "hardware": {
+    "cpu": {
+      "avx2": true,
+      "avx512f": true,
+      "avx512vnni": true,
+      "logical_cores": 8,
+      "model_name": "11th Gen Intel(R) Core(TM) i5-11300H @ 3.10GHz",
+      "neon": false,
+      "physical_cores_est": 4,
+      "supports_repack_q4_0": true
+    },
+    "gpu_name": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "gpu_total_mib": 4096.0,
+    "gpu_vram_end_mib": 2424.4,
+    "gpu_vram_peak_mib": 2416.4,
+    "gpu_vram_start_mib": 2334.4,
+    "ram_min_available_mib": 21984.1,
+    "ram_total_mib": 31868.8,
+    "swap_delta_mib": 0.0,
+    "thermal": {
+      "temp_end_c": 63,
+      "temp_peak_c": 63,
+      "temp_start_c": 53,
+      "thermal_drift": false
+    }
+  },
+  "has_routed_moe": true,
+  "is_embedding_only": false,
+  "model_architecture_class": "Attn+SWA-MoE",
+  "p3_sweep": [
+    {
+      "actual_prompt_n": 2656,
+      "decode_tok_s": 9.93,
+      "moe_top_k": 8,
+      "p3_calls_delta": 0,
+      "prompt_ms": 20898.38,
+      "prompt_tok_s": 127.09,
+      "target_prompt_tokens": 1536,
+      "ttft_ms": 20907.0
+    }
+  ],
+  "results": {
+    "K8": {
+      "argus_profile": {
+        "adaptive_mtp": {
+          "accepted_total": 0,
+          "circuit_breaks": 0,
+          "drafted_total": 0,
+          "enabled": false,
+          "last_n_draft": 0,
+          "steps_bypassed": 0,
+          "steps_total": 0
+        },
+        "auto": false,
+        "backend": "cuda",
+        "dynamic_ram": true,
+        "enabled": true,
+        "expert_stats_enabled": false,
+        "hetero_overlap": false,
+        "k1": false,
+        "k1_cpu_calls": 0,
+        "kv_budget_mib": 0.0,
+        "kv_mirror_cells": 0,
+        "kv_mirror_mib": 0.0,
+        "kv_total_cells": 0,
+        "moe_top_k": 8,
+        "moe_top_k_per_layer": false,
+        "native_voc": false,
+        "p3_arena_mib": 0.0,
+        "p3_buffers_active": 0,
+        "p3_calls": 0,
+        "p3_coalesce": false,
+        "p3_dma_overlapped_layers": 0,
+        "p3_ready": false,
+        "p3_tokens": 0,
+        "ram_loop_prioritized": false,
+        "ram_pinned_layers": 30,
+        "ram_pinned_mib": 12251.3,
+        "ram_reclaimed_mib": 923.1,
+        "ram_total_layers": 30,
+        "ram_total_mib": 12251.3,
+        "s1_gpu_calls": 0,
+        "s1_split_calls": 0
+      },
+      "cache_n_last": 0,
+      "decode_tok_s": {
+        "iqr": 0.7083,
+        "iqr_pct": 4.591,
+        "max": 16.1079,
+        "mean": 15.4185,
+        "median": 15.428,
+        "min": 14.7197,
+        "n": 3,
+        "p95": 16.1079,
+        "samples": [
+          14.7197,
+          15.428,
+          16.1079
+        ],
+        "stddev": 0.6942
+      },
+      "moe_top_k": 8,
+      "pcie_kib_per_tok": null,
+      "predicted_n_last": 36,
+      "prompt_n_last": 188,
+      "prompt_tok_s": {
+        "iqr": 0.5348,
+        "iqr_pct": 1.106,
+        "max": 49.7279,
+        "mean": 48.6412,
+        "median": 48.3653,
+        "min": 47.8305,
+        "n": 3,
+        "p95": 49.7279,
+        "samples": [
+          48.3653,
+          49.7279,
+          47.8305
+        ],
+        "stddev": 0.9784
+      },
+      "ttft_ms": {
+        "iqr": 104.2675,
+        "iqr_pct": 2.68,
+        "max": 3937.3069,
+        "mean": 3871.8487,
+        "median": 3891.2534,
+        "min": 3786.9859,
+        "n": 3,
+        "p95": 3937.3069,
+        "samples": [
+          3891.2534,
+          3786.9859,
+          3937.3069
+        ],
+        "stddev": 77.0163
+      },
+      "wall_ms": {
+        "iqr": 9.5671,
+        "iqr_pct": 0.156,
+        "max": 6472.1069,
+        "mean": 6233.6835,
+        "median": 6119.2553,
+        "min": 6109.6882,
+        "n": 3,
+        "p95": 6472.1069,
+        "samples": [
+          6472.1069,
+          6119.2553,
+          6109.6882
+        ],
+        "stddev": 206.5361
+      }
+    }
+  },
+  "saved_p3_profile": null,
+  "timestamp_unix_s": 1796378063,
+  "tool": "argus-bench",
+  "version": "2.3.0",
+  "argus_props_snapshot": {
+    "enabled": true,
+    "backend": "cuda",
+    "auto": false,
+    "k1": false,
+    "p3_ready": false,
+    "p3_coalesce": false,
+    "p3_calls": 0,
+    "p3_tokens": 0,
+    "p3_arena_mib": 0.0,
+    "p3_buffers_active": 0,
+    "p3_dma_overlapped_layers": 0,
+    "kv_mirror_cells": 0,
+    "kv_total_cells": 0,
+    "kv_mirror_mib": 0.0,
+    "kv_budget_mib": 0.0,
+    "s1_gpu_calls": 0,
+    "s1_split_calls": 0,
+    "k1_cpu_calls": 0,
+    "ram_pinned_layers": 30,
+    "ram_total_layers": 30,
+    "ram_pinned_mib": 12251.3,
+    "ram_total_mib": 12251.3,
+    "ram_reclaimed_mib": 923.1,
+    "ram_loop_prioritized": false,
+    "dynamic_ram": true,
+    "hetero_overlap": false,
+    "moe_top_k": 0,
+    "moe_top_k_per_layer": false,
+    "expert_stats_enabled": false,
+    "native_voc": false,
+    "adaptive_mtp": {
+      "enabled": false,
+      "steps_total": 0,
+      "steps_bypassed": 0,
+      "drafted_total": 0,
+      "accepted_total": 0,
+      "last_n_draft": 0,
+      "circuit_breaks": 0
+    }
+  },
+  "launch_cmd": [
+    "/home/zwannfrederick/Masa\u00fcst\u00fc/Sektor/Coding/mamba fix/scratch/llama.cpp-v240/build-cuda/bin/llama-server",
+    "-m",
+    "/home/zwannfrederick/Masa\u00fcst\u00fc/Sektor/Coding/mamba fix/scratch/models/gemma-4-26B_q4_0-it.gguf",
+    "-ngl",
+    "99",
+    "-ncmoe",
+    "30",
+    "-nkvo",
+    "-c",
+    "32768",
+    "-ctk",
+    "q4_0",
+    "-ctv",
+    "q4_0",
+    "-fa",
+    "on",
+    "-t",
+    "4",
+    "-tb",
+    "8",
+    "-np",
+    "1",
+    "--no-warmup",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "18089"
+  ],
+  "launch_env": {
+    "ARGUS_AUTO": "0",
+    "ARGUS_K1": "0",
+    "ARGUS_P3_LAYERS": "0",
+    "ARGUS_HETERO_OVERLAP": "0"
+  }
+}

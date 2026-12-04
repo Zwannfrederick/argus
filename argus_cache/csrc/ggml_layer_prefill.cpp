@@ -1,6 +1,7 @@
 // P3 layer-major prefill: single- or double-buffered device cache of host-resident experts.
 // Host RAM watchdog, GGUF page reclaim, and looped-MoE priority pinning live in argus_dynamic_ram.cpp.
 #include "ggml_layer_prefill.h"
+#include "argus_backend.h"
 #include "argus_config.h"
 #include "argus_dynamic_ram.h"
 #include "argus_telemetry.h"
@@ -168,6 +169,10 @@ size_t argus_expert_cache_bytes(const ArgusNamedTensors & model_tensors, int n_l
 }
 
 bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_layer, ggml_backend_dev_t dev) {
+    if (argus_backend_is_uma(dev)) {
+        std::fprintf(stderr, "ARGUS P3: skipping layer-major host->GPU copy on unified-memory (UMA) GPU\n");
+        return false;
+    }
     std::lock_guard<std::mutex> guard(cache_lock);
     const size_t bytes = argus_expert_cache_bytes(model_tensors, n_layer, dev);
     if (cache.bytes) {

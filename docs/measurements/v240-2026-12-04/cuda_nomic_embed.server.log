@@ -1,0 +1,35 @@
+0.00.152.046 I srv  llama_server: initializing ...
+0.00.152.066 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.152.067 W srv  server_prepa: embeddings enabled with n_batch (2048) > n_ubatch (512)
+0.00.152.067 W srv  server_prepa: setting n_batch = n_ubatch = 512 to avoid assertion failure
+0.00.152.230 I srv  init_listene: The UI is disabled
+0.00.152.236 I srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable
+0.00.152.337 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)
+0.00.154.276 I srv    load_model: loading model '/home/zwannfrederick/Masaüstü/Sektor/Coding/mamba fix/scratch/models/nomic-embed-text-v1.5.Q8_0.gguf'
+0.00.306.141 W load: special_eos_id is not in special_eog_ids - the tokenizer config may be incorrect
+0.00.752.580 W llama_context: n_ctx_seq (32768) > n_ctx_train (2048) -- possible training context overflow
+0.00.758.191 I cmn          init: llama threadpool init, n_threads = 4
+0.00.758.278 W srv    load_model: the slot context (32768) exceeds the training context of the model (2048) - capping
+0.00.758.285 W srv    load_model: speculative decoding not supported by this context
+0.00.758.286 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 2048, kv_unified = 'false'
+0.00.760.138 I srv  server_run_i: model loaded
+0.00.760.382 I srv  server_on_li: listening on http://127.0.0.1:18089
+0.00.922.425 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.00.922.445 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.01.016.011 I slot      release: id  0 | task 0 | stop processing: n_tokens = 109, truncated = 0
+0.01.017.073 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 100533627028
+0.01.017.084 I slot launch_slot_: id  0 | task 2 | processing task, is_child = 0
+0.01.026.823 I slot      release: id  0 | task 2 | stop processing: n_tokens = 214, truncated = 0
+0.01.071.989 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 100533637842
+0.01.072.003 I slot launch_slot_: id  0 | task 4 | processing task, is_child = 0
+0.01.081.338 I slot      release: id  0 | task 4 | stop processing: n_tokens = 214, truncated = 0
+0.01.126.727 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 100533692358
+0.01.126.738 I slot launch_slot_: id  0 | task 6 | processing task, is_child = 0
+0.01.134.056 I slot      release: id  0 | task 6 | stop processing: n_tokens = 214, truncated = 0
+0.01.179.188 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 100533745073
+0.01.179.199 I slot launch_slot_: id  0 | task 8 | processing task, is_child = 0
+0.01.186.488 I slot      release: id  0 | task 8 | stop processing: n_tokens = 214, truncated = 0
+0.01.231.739 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 100533797505
+0.01.231.749 I slot launch_slot_: id  0 | task 10 | processing task, is_child = 0
+0.01.239.150 I slot      release: id  0 | task 10 | stop processing: n_tokens = 214, truncated = 0
+0.01.330.245 I srv    operator(): operator(): cleaning up before exit...

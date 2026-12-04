@@ -162,7 +162,6 @@ pub fn plan_vram_budget_for_layout(
         free_vram_mib: req.free_vram_mib,
         gpu_usable: req.free_vram_mib > 0.0,
         device_mode: "auto",
-        explicit_n_gpu_layers: None,
         free_ram_mib: req.free_ram_mib,
         num_ctx: req.num_ctx,
         n_seq_max: 1,
@@ -174,14 +173,12 @@ pub fn plan_vram_budget_for_layout(
         prefer_p3_prefill: req.prefer_p3_prefill,
         mmproj_size_mib: 0.0,
         vision_enabled: false,
-        explicit_no_mmproj_offload: None,
         extra_vram_mib: req.extra_vram_mib,
         explicit_p3_buffers: req.explicit_p3_buffers,
         explicit_load_mode: req.explicit_load_mode,
         explicit_no_host: req.explicit_no_host,
         cpu_supports_repack: req.cpu_supports_repack,
-        is_neon_only: None,
-        allow_dense_repack_in_safe: false,
+        ..Default::default()
     };
     let plan = plan_universal_placement(layout, &ureq)?;
     Ok(VramBudgetPlan::from(&plan))

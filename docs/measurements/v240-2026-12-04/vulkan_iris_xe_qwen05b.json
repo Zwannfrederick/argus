@@ -1,0 +1,32 @@
+{
+  "device": "Vulkan0: Intel(R) Iris(R) Xe Graphics (TGL GT2) (23901 MiB, 20500 MiB free)",
+  "device_type": "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
+  "driver": "Intel open-source Mesa driver 25.2.8 (Vulkan 1.4.318) via Docker --device /dev/dri",
+  "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "llama_cpp_rev": "1579b02545274244eb159d204218d8dfab37baf0",
+  "vulkan_disabled": {
+    "backend": "vulkan",
+    "auto": false,
+    "p3_ready": false,
+    "kv_mirror_cells": 0,
+    "adaptive_mtp_enabled": false,
+    "decode_median_tps": 56.61,
+    "prefill_median_tps": 103.23,
+    "decode_samples": [55.97, 56.15, 56.61, 56.65, 56.85],
+    "greedy_parity_internal": true,
+    "sample_text": " 1. Unified memory GPUs use a single memory controller to manage all memory access, reducing the ove"
+  },
+  "vulkan_argus_auto": {
+    "backend": "vulkan",
+    "auto": true,
+    "p3_ready": false,
+    "kv_mirror_cells": 0,
+    "adaptive_mtp_enabled": false,
+    "decode_median_tps": 55.53,
+    "prefill_median_tps": 103.45,
+    "decode_samples": [55.22, 55.39, 55.53, 55.62, 55.72],
+    "greedy_parity_internal": true,
+    "sample_text": " 1. Unified memory GPUs use a single memory controller to manage all memory access, reducing the ove"
+  },
+  "cross_arm_greedy_parity": true
+}

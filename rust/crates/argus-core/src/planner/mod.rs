@@ -1,14 +1,17 @@
-//! Universal architecture-aware memory & placement planner for Dense, MoE, Hybrid-Recurrent,
-//! Pure-SSM, Multimodal, Embedding, and Unknown upstream models.
-//!
-//! Design invariants:
-//! - Never emit `-ngl 99` or `--cpu-moe` on a Dense model that exceeds free VRAM.
-//! - Separate O(1) recurrent state memory from O(n_ctx) attention KV cache memory.
-//! - `mmproj` vision encoder NEVER silently degrades optimal `-ngl`, `p3_buffers=2`, or `CPU_REPACK`.
-//! - Unknown GGUF architectures NEVER fail: they cleanly fall back to upstream `--fit`.
-//! - Dense `CPU_REPACK` stays measurement-gated (`allow_dense_repack_in_safe = false` by default).
+//! Universal architecture-aware memory & placement planner (UMM Regimes R0..R4)
+//! for Dense, MoE, Hybrid-Recurrent, Pure-SSM, Multimodal, Embedding, Qwen4 PLE/QSA/MTP,
+//! and Unknown upstream models across CUDA, ROCm, Vulkan, and CPU-only backends.
 
-pub mod policies;
+pub mod dense;
+pub mod moe;
+
+/// Backward-compatible re-export shim for callers importing `crate::planner::policies::*`.
+pub mod policies {
+    pub use super::dense::{
+        plan_cpu_only, plan_dense_or_hybrid, plan_embedding, plan_unknown_upstream,
+    };
+    pub use super::moe::{plan_hetero_moe, LLM_FFN_EXPS_REGEX};
+}
 
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +19,7 @@ use crate::capabilities::{DetectionConfidence, ModelCapabilities, ModelKind};
 use crate::config::VRAM_PROFILES;
 use crate::error::{ArgusError, Result};
 use crate::gguf::GgufLayout;
-use crate::hw_discovery::detect_cpu_isa;
+use crate::hw_discovery::{detect_cpu_isa, GpuBackendKind};
 use crate::telemetry::read_available_ram_mib;
 
 pub const DEFAULT_VRAM_RESERVE_MIB: f64 = 512.0;
@@ -24,6 +27,70 @@ pub const COEXIST_VRAM_RESERVE_MIB: f64 = 1024.0;
 pub const CPU_REPACK_MIN_FREE_RAM_MIB: f64 = 6144.0;
 pub const GPU_MOE_COMPUTE_OVERHEAD_MIB: f64 = 240.0;
 pub const MMPROJ_RUNTIME_OVERHEAD_MIB: f64 = 96.0;
+/// Discrete VRAM threshold separating R1 constrained GPUs (4-8 GB) from R2 mid/high partial GPUs (10+ GB).
+pub const MID_VRAM_REGIME_THRESHOLD_MIB: f64 = 10_240.0;
+/// Empirical non-weight runtime RSS ceiling (CUDA/ROCm context + GGML scratch + tokenizer + mmap overhead).
+/// Calibrated to physical T4 (1,467-1,549 MiB) and L4 (1,210-1,605 MiB) measurements.
+pub const RUNTIME_RAM_OVERHEAD_MAX_MIB: f64 = 1536.0;
+/// OS safety headroom for large host-resident weight allocations (protects Swap=0 hosts such as T4 12 GiB).
+pub const HOST_RAM_ADMISSION_MARGIN_MIB: f64 = 1024.0;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryRegime {
+    #[default]
+    R0CpuOnly,
+    R1ConstrainedDiscrete,
+    R2MidHighPartial,
+    R3HighFullFit,
+    R4UnifiedUma,
+}
+
+impl MemoryRegime {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MemoryRegime::R0CpuOnly => "R0_cpu_only",
+            MemoryRegime::R1ConstrainedDiscrete => "R1_constrained_discrete",
+            MemoryRegime::R2MidHighPartial => "R2_mid_high_partial",
+            MemoryRegime::R3HighFullFit => "R3_high_full_fit",
+            MemoryRegime::R4UnifiedUma => "R4_unified_uma",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MtpPlacement {
+    #[default]
+    Disabled,
+    FullGpu,
+    SplitExpertsCpu,
+    CpuOnly,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackendExecutionCaps {
+    pub backend: GpuBackendKind,
+    pub is_unified_memory: bool,
+    /// True when S1 tiered host-mirror KV (`ARGUS_AUTO=1` + `-nkvo`) is supported & beneficial.
+    pub supports_s1_kv_tier: bool,
+    /// True when async H2D double-buffered P3 MoE prefill (`ggml_cuda_external.cu`) is supported.
+    pub supports_p3_async_dma: bool,
+}
+
+impl BackendExecutionCaps {
+    pub fn resolve(backend: GpuBackendKind, has_libargus: bool, is_unified_memory: bool) -> Self {
+        let discrete_gpu = !is_unified_memory && backend != GpuBackendKind::CpuOnly;
+        Self {
+            backend,
+            is_unified_memory,
+            supports_s1_kv_tier: has_libargus && discrete_gpu,
+            supports_p3_async_dma: has_libargus
+                && discrete_gpu
+                && matches!(backend, GpuBackendKind::Cuda | GpuBackendKind::Rocm),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -75,6 +142,8 @@ pub enum MmprojPlacement {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PlacementPlan {
     pub mode: PlacementMode,
+    #[serde(default)]
+    pub memory_regime: MemoryRegime,
     pub architecture_class: String,
     pub profile: String,
     pub n_gpu_layers: i32,
@@ -94,13 +163,19 @@ pub struct PlacementPlan {
     pub rs_gpu_opt: Option<bool>,
     pub mmproj_placement: MmprojPlacement,
     pub no_mmproj_offload: bool,
+    #[serde(default)]
+    pub mtp_placement: MtpPlacement,
     pub p3_enabled: bool,
     pub p3_buffers: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p3_chunk_mib: Option<u32>,
     pub use_libargus_auto: bool,
     pub embeddings_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pooling: Option<String>,
     pub load_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lazy_mode: Option<String>,
     pub no_host: bool,
     pub vram_reserve_mib: f64,
     pub kv_cache_mib: f64,
@@ -118,8 +193,11 @@ pub struct PlacementPlan {
 pub struct UniversalPlanRequest<'a> {
     pub free_vram_mib: f64,
     pub gpu_usable: bool,
-    /// `"auto"`, `"gpu"`, or `"cpu"`.
+    /// `"auto"`, `"gpu"`, `"cpu"`, `"cuda"`, `"rocm"`, or `"vulkan"`.
     pub device_mode: &'a str,
+    pub backend_kind: GpuBackendKind,
+    pub is_unified_memory: bool,
+    pub pcie_max_bw_gbs: Option<f64>,
     pub explicit_n_gpu_layers: Option<i32>,
     pub free_ram_mib: Option<f64>,
     pub num_ctx: u32,
@@ -136,7 +214,9 @@ pub struct UniversalPlanRequest<'a> {
     pub extra_vram_mib: f64,
     pub explicit_p3_buffers: Option<u8>,
     pub explicit_load_mode: Option<&'a str>,
+    pub explicit_lazy_mode: Option<&'a str>,
     pub explicit_no_host: Option<bool>,
+    pub mtp_requested: bool,
     pub cpu_supports_repack: Option<bool>,
     pub is_neon_only: Option<bool>,
     /// Measurement-gated flag: Dense `CPU_REPACK` stays OFF in Safe mode until A/B/A GO.
@@ -149,6 +229,9 @@ impl<'a> Default for UniversalPlanRequest<'a> {
             free_vram_mib: 0.0,
             gpu_usable: false,
             device_mode: "auto",
+            backend_kind: GpuBackendKind::Cuda,
+            is_unified_memory: false,
+            pcie_max_bw_gbs: None,
             explicit_n_gpu_layers: None,
             free_ram_mib: None,
             num_ctx: 32_768,
@@ -165,7 +248,9 @@ impl<'a> Default for UniversalPlanRequest<'a> {
             extra_vram_mib: 0.0,
             explicit_p3_buffers: None,
             explicit_load_mode: None,
+            explicit_lazy_mode: None,
             explicit_no_host: None,
+            mtp_requested: false,
             cpu_supports_repack: None,
             is_neon_only: None,
             allow_dense_repack_in_safe: false,
@@ -226,6 +311,120 @@ pub(crate) fn resolve_avail_ram(req: &UniversalPlanRequest<'_>) -> Option<f64> {
     req.free_ram_mib.or_else(read_available_ram_mib)
 }
 
+/// Decide `--lazy-mode` (`on|auto|off`) for models carrying large PLE/N-gram tables (e.g. Qwen4).
+pub(crate) fn resolve_lazy_mode(
+    layout: Option<&GgufLayout>,
+    avail_ram_mib: Option<f64>,
+    host_weights_mib: f64,
+    explicit: Option<&str>,
+) -> Option<String> {
+    if let Some(ex) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(ex.to_ascii_lowercase());
+    }
+    let ple_mib = layout.map(|l| l.ple_mib).unwrap_or(0.0);
+    if ple_mib <= 0.0 {
+        return None;
+    }
+    // If PLE is huge (>2 GiB, e.g. Qwen4 14-21 GiB N-gram table) and RAM cannot hold both
+    // resident host weights and full PLE plus 6 GiB OS headroom, force `--lazy-mode on`.
+    let needs_lazy_on = ple_mib >= 2048.0
+        && avail_ram_mib
+            .map(|ram| ram < host_weights_mib + ple_mib + CPU_REPACK_MIN_FREE_RAM_MIB)
+            .unwrap_or(true);
+    Some(if needs_lazy_on { "on" } else { "auto" }.into())
+}
+
+/// Scale P3 streaming H2D chunk size (MiB) conservatively with PCIe link ceiling.
+pub(crate) fn resolve_p3_chunk_mib(pcie_max_bw_gbs: Option<f64>) -> Option<u32> {
+    let bw = pcie_max_bw_gbs?;
+    if bw <= 0.0 {
+        return None;
+    }
+    if bw >= 25.0 {
+        Some(16)
+    } else if bw >= 6.0 {
+        Some(8)
+    } else {
+        Some(4)
+    }
+}
+
+/// Estimate minimum host RAM required for `host_weights_mib` + host-resident KV + runtime overhead + OS margin.
+pub fn estimate_required_host_ram_mib(
+    host_weights_mib: f64,
+    host_kv_mib: f64,
+    uma_vram_mib: f64,
+) -> f64 {
+    let resident_mib = host_weights_mib.max(0.0) + host_kv_mib.max(0.0) + uma_vram_mib.max(0.0);
+    let runtime_overhead = (256.0 + 0.15 * resident_mib).min(RUNTIME_RAM_OVERHEAD_MAX_MIB);
+    let margin = if resident_mib >= 2048.0 {
+        HOST_RAM_ADMISSION_MARGIN_MIB
+    } else {
+        256.0
+    };
+    round1(resident_mib + runtime_overhead + margin)
+}
+
+/// Hard Host RAM admission check calibrated to T4 12 GiB / Swap=0 physical OOM boundaries.
+pub fn validate_host_ram_admission(
+    avail_ram_mib: f64,
+    host_weights_mib: f64,
+    host_kv_mib: f64,
+    uma_vram_mib: f64,
+) -> Result<()> {
+    if avail_ram_mib <= 0.0 || (host_weights_mib <= 0.0 && uma_vram_mib <= 0.0) {
+        return Ok(());
+    }
+    let required = estimate_required_host_ram_mib(host_weights_mib, host_kv_mib, uma_vram_mib);
+    if required > avail_ram_mib {
+        return Err(ArgusError::InvalidConfig(format!(
+            "Memory admission rejected (Host RAM OOM guard): need ~{required:.1} MiB host RAM \
+             (weights={host_weights_mib:.1} MiB, host_kv={host_kv_mib:.1} MiB, uma_gpu={uma_vram_mib:.1} MiB + runtime/OS margin), \
+             but only {avail_ram_mib:.1} MiB available. Reduce --n-cpu-moe / context length, enable --lazy-mode on, or use a smaller quant."
+        )));
+    }
+    Ok(())
+}
+
+/// Joint Host RAM + VRAM hard admission guard executed on every non-upstream-fit placement plan.
+pub fn validate_memory_admission(
+    plan: &PlacementPlan,
+    req: &UniversalPlanRequest<'_>,
+) -> Result<()> {
+    if plan.use_upstream_fit {
+        return Ok(());
+    }
+    if req.gpu_usable
+        && plan.mode != PlacementMode::CpuOnly
+        && req.free_vram_mib > 0.0
+        && plan.estimated_peak_prefill_vram_mib > req.free_vram_mib
+    {
+        return Err(ArgusError::InvalidConfig(format!(
+            "Memory admission rejected (VRAM OOM guard): estimated peak {:.1} MiB exceeds free VRAM {:.1} MiB \
+             (mode={}, regime={}). Lower --num-ctx, use --kv-cache-type q4_0, disable --adaptive-mtp, or switch to --device cpu.",
+            plan.estimated_peak_prefill_vram_mib,
+            req.free_vram_mib,
+            plan.mode.as_str(),
+            plan.memory_regime.as_str()
+        )));
+    }
+    // Enforce host RAM admission whenever available RAM is explicitly supplied (or on large host weight plans).
+    if let Some(avail_ram) = req.free_ram_mib {
+        let host_kv_mib = if !plan.kv_offload || plan.mode == PlacementMode::CpuOnly {
+            plan.kv_cache_mib
+        } else {
+            0.0
+        };
+        let uma_vram_mib = if plan.memory_regime == MemoryRegime::R4UnifiedUma {
+            plan.estimated_peak_prefill_vram_mib
+        } else {
+            0.0
+        };
+        validate_host_ram_admission(avail_ram, plan.host_weights_mib, host_kv_mib, uma_vram_mib)?;
+    }
+    Ok(())
+}
+
 /// Top-level architecture-aware placement entrypoint.
 pub fn plan_universal_placement(
     layout: Option<&GgufLayout>,
@@ -249,39 +448,39 @@ pub fn plan_universal_placement(
     let force_cpu = req.device_mode.eq_ignore_ascii_case("cpu")
         || !req.gpu_usable
         || req.free_vram_mib <= 0.0
-        || req.explicit_n_gpu_layers == Some(0);
+        || req.explicit_n_gpu_layers == Some(0)
+        || req.backend_kind == GpuBackendKind::CpuOnly;
 
-    let Some(lay) = layout else {
-        return if force_cpu {
-            Ok(policies::plan_cpu_only(None, req))
-        } else {
-            Ok(policies::plan_unknown_upstream(None, req))
-        };
+    let plan = match layout {
+        None => {
+            if force_cpu {
+                dense::plan_cpu_only(None, req)
+            } else {
+                dense::plan_unknown_upstream(None, req)
+            }
+        }
+        Some(lay) => {
+            let caps: &ModelCapabilities = &lay.capabilities;
+            if caps.model_kind == ModelKind::Embedding {
+                dense::plan_embedding(lay, req, force_cpu)
+            } else if caps.detection_confidence == DetectionConfidence::UnknownUpstream
+                || caps.model_kind == ModelKind::Unknown
+            {
+                if force_cpu {
+                    dense::plan_cpu_only(Some(lay), req)
+                } else {
+                    dense::plan_unknown_upstream(Some(lay), req)
+                }
+            } else if force_cpu {
+                dense::plan_cpu_only(Some(lay), req)
+            } else if caps.has_routed_moe() || !lay.moe_layers_mib.is_empty() {
+                moe::plan_hetero_moe(lay, req)
+            } else {
+                dense::plan_dense_or_hybrid(lay, req)
+            }
+        }
     };
 
-    let caps: &ModelCapabilities = &lay.capabilities;
-
-    if caps.model_kind == ModelKind::Embedding {
-        return Ok(policies::plan_embedding(lay, req, force_cpu));
-    }
-
-    if caps.detection_confidence == DetectionConfidence::UnknownUpstream
-        || caps.model_kind == ModelKind::Unknown
-    {
-        return if force_cpu {
-            Ok(policies::plan_cpu_only(Some(lay), req))
-        } else {
-            Ok(policies::plan_unknown_upstream(Some(lay), req))
-        };
-    }
-
-    if force_cpu {
-        return Ok(policies::plan_cpu_only(Some(lay), req));
-    }
-
-    if caps.has_routed_moe() || !lay.moe_layers_mib.is_empty() {
-        return Ok(policies::plan_hetero_moe(lay, req));
-    }
-
-    Ok(policies::plan_dense_or_hybrid(lay, req))
+    validate_memory_admission(&plan, req)?;
+    Ok(plan)
 }

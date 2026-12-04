@@ -1,15 +1,9 @@
-# Guards repository hygiene and the packaging invariants, not correctness.
+# Guards repository hygiene, packaging invariants, and cross-vendor llama.cpp + libargus builds.
 #
 # What this does NOT do, deliberately:
-#   - It does not run the test suite. Most of it needs a CUDA device and hosted
-#     runners have none, so a green badge here means the repository would ship
-#     the right files, not that ARGUS works. The full suite runs locally and its
-#     result is recorded in the release notes.
-#
-# It builds the sdist (the package is pure Python plus the libargus sources it
-# ships) and asserts the packaging rule directly: test_only_argus_cache_is_packaged
-# fails if any directory beside argus_cache/ would become a top-level package,
-# the defect that shipped in 0.5.0 and 0.5.1.
+#   - Hosted runners have no physical NVIDIA/AMD/Intel GPU hardware, so GPU runtime benchmarks
+#     and acceptance gates run locally or on target GPU runners and are recorded in docs/measurements/.
+#   - CPU, Vulkan, and ROCm/HIP jobs here verify patch applicability + clean compilation + CPU unit tests.
 name: packaging
 
 on:
@@ -18,6 +12,9 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+
+env:
+  LLAMA_CPP_REV: 1579b02545274244eb159d204218d8dfab37baf0
 
 jobs:
   packaging:
@@ -36,18 +33,26 @@ jobs:
 
       - name: Packaging invariants and repository hygiene
         run: |
-          pytest -q tests/test_import_hygiene.py
+          pytest -q tests/test_import_hygiene.py tests/test_python_client.py
 
       - name: Build the sdist
         run: python -m build --sdist
 
+  rust-control-plane:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Format, Clippy, and Cargo test
+        run: |
+          cargo fmt --manifest-path rust/Cargo.toml --check
+          cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path rust/Cargo.toml
+
   # The README's build route, from scratch: pinned llama.cpp + argus.patch + libargus.
   # A patch that drifts from the sources, or sources that stop compiling, fail here.
-  # Hosted runners have no GPU, so this builds the CPU side and runs the K1 kernel test.
   llama-cpp-patch-build:
     runs-on: ubuntu-latest
-    env:
-      LLAMA_CPP_REV: 5bacb7c868a2bc98682de15f447fc1ce17c9c49c
     steps:
       - uses: actions/checkout@v4
 
@@ -61,16 +66,73 @@ jobs:
       - name: Apply argus.patch
         run: git -C llama.cpp apply "$GITHUB_WORKSPACE/integrations/llama.cpp/argus.patch"
 
-      - name: Build llama-server with libargus (CPU)
+      - name: Build llama-server with libargus (CPU portable AVX2)
         run: |
-          cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+          bash -n scripts/build_backend.sh scripts/rocm_headless_bench.sh
+          cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
             -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
           cmake --build llama.cpp/build --target llama-server -j4
 
-      - name: K1 decode attention against a float64 reference
+      - name: K1 decode attention & Adaptive MTP unit tests
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -Illama.cpp/include -Illama.cpp/ggml/include \
             -isystem llama.cpp/ggml/src -Iargus_cache/csrc tests/cpp/test_ggml_decode_attention.cpp \
             argus_cache/csrc/ggml_decode_attention.cpp -Lllama.cpp/build/bin -Wl,-rpath,llama.cpp/build/bin \
             -lggml-base -lggml-cpu -lggml -o test_k1
           ./test_k1
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iargus_cache/csrc \
+            tests/cpp/test_argus_adaptive_mtp.cpp -o test_amtp
+          ./test_amtp
+
+  llama-cpp-vulkan-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan headers & glslc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan-dev glslc glslang-tools spirv-headers
+
+      - name: Fetch llama.cpp & apply argus.patch
+        run: |
+          git init -q llama.cpp
+          git -C llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama.cpp fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C llama.cpp checkout -q FETCH_HEAD
+          git -C llama.cpp apply "$GITHUB_WORKSPACE/integrations/llama.cpp/argus.patch"
+
+      - name: Compile-check llama-server with libargus (Vulkan portable AVX2)
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build-vulkan -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON \
+            -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
+            -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
+          cmake --build llama.cpp/build-vulkan --target llama-server -j4
+
+  llama-cpp-rocm-compile:
+    runs-on: ubuntu-latest
+    container:
+      image: rocm/dev-ubuntu-24.04:6.3.3-complete
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch llama.cpp & apply argus.patch
+        run: |
+          git init -q llama.cpp
+          git -C llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama.cpp fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C llama.cpp checkout -q FETCH_HEAD
+          git -C llama.cpp apply "$GITHUB_WORKSPACE/integrations/llama.cpp/argus.patch"
+
+      - name: Compile-check llama-server with libargus (ROCm/HIP gfx942;gfx90a;gfx1100 portable AVX2)
+        env:
+          ROCM_PATH: /opt/rocm
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build-rocm -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang \
+            -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
+            -DGGML_HIP=ON -DGPU_TARGETS="gfx942;gfx90a;gfx1100" \
+            -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
+            -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
+          cmake --build llama.cpp/build-rocm --target llama-server -j4

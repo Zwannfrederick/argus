@@ -1,14 +1,18 @@
-//! Multi-vendor PCIe, NVML, AMD sysfs, and Intel iGPU discovery with strict D3cold protection.
+//! Multi-vendor PCIe, NVML, AMD sysfs/ROCm, and Intel/Vulkan iGPU/dGPU discovery
+//! with strict D3cold protection.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString};
+use std::collections::BTreeSet;
 use std::fs;
-use std::os::raw::{c_char, c_int, c_uint, c_ulonglong, c_void};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+use super::providers::{
+    detect_vulkan_icds_from, estimate_uma_vram_from_meminfo, query_nvml_by_bus_ids,
+    read_amd_sysfs_info, read_pci_hwmon_metrics,
+};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuBackendKind {
     Cuda,
@@ -21,6 +25,56 @@ pub enum GpuBackendKind {
     Unknown,
 }
 
+impl GpuBackendKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GpuBackendKind::Cuda => "cuda",
+            GpuBackendKind::Rocm => "rocm",
+            GpuBackendKind::Vulkan => "vulkan",
+            GpuBackendKind::Metal => "metal",
+            GpuBackendKind::Sycl => "sycl",
+            GpuBackendKind::CpuOnly => "cpu",
+            GpuBackendKind::Unknown => "unknown",
+        }
+    }
+
+    pub fn display_label(&self) -> &'static str {
+        match self {
+            GpuBackendKind::Cuda => "CUDA",
+            GpuBackendKind::Rocm => "ROCm",
+            GpuBackendKind::Vulkan => "Vulkan",
+            GpuBackendKind::Metal => "Metal",
+            GpuBackendKind::Sycl => "SYCL",
+            GpuBackendKind::CpuOnly => "CPU",
+            GpuBackendKind::Unknown => "Unknown",
+        }
+    }
+
+    pub fn parse_device_mode(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cuda" => Some(GpuBackendKind::Cuda),
+            "rocm" | "hip" => Some(GpuBackendKind::Rocm),
+            "vulkan" | "vk" => Some(GpuBackendKind::Vulkan),
+            "metal" => Some(GpuBackendKind::Metal),
+            "sycl" => Some(GpuBackendKind::Sycl),
+            "cpu" => Some(GpuBackendKind::CpuOnly),
+            _ => None,
+        }
+    }
+
+    fn priority_rank(&self) -> u8 {
+        match self {
+            GpuBackendKind::Cuda => 0,
+            GpuBackendKind::Rocm => 1,
+            GpuBackendKind::Vulkan => 2,
+            GpuBackendKind::Metal => 3,
+            GpuBackendKind::Sycl => 4,
+            GpuBackendKind::Unknown => 5,
+            GpuBackendKind::CpuOnly => 6,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GpuProfile {
     pub index: usize,
@@ -30,8 +84,14 @@ pub struct GpuProfile {
     pub vendor_name: String,
     pub name: String,
     pub backend: GpuBackendKind,
+    /// True when this GPU is usable by at least one supported `llama-server` GPU backend.
+    #[serde(default)]
+    pub usable: bool,
     /// True ONLY when this GPU is a verified NVIDIA CUDA-capable device usable by `llama-server` CUDA.
     pub cuda_usable: bool,
+    /// All backends available for this device on the current host (e.g. `[Cuda, Vulkan]`, `[Rocm, Vulkan]`, `[Vulkan]`).
+    #[serde(default)]
+    pub supported_backends: Vec<GpuBackendKind>,
     pub is_unified_memory: bool,
     pub runtime_status: String,
     pub total_vram_mib: f64,
@@ -75,179 +135,82 @@ pub fn estimate_pcie_bw_gbs(speed_gts: f64, width: u32) -> f64 {
     round1(raw_gbs * 0.82)
 }
 
-#[repr(C)]
-struct NvmlMemory {
-    total: c_ulonglong,
-    free: c_ulonglong,
-    used: c_ulonglong,
+struct RawPciGpu {
+    dev_dir: PathBuf,
+    bus_id: String,
+    vendor_id: String,
+    device_id: String,
+    runtime_status: String,
+    max_speed: f64,
+    max_width: u32,
+    cur_speed: f64,
+    cur_width: u32,
 }
 
-type NvmlReturn = c_int;
-type NvmlDevice = *mut c_void;
-const NVML_SUCCESS: NvmlReturn = 0;
-const NVML_TEMPERATURE_GPU: c_uint = 0;
-
-struct NvmlExtra {
-    name: String,
-    total_mib: f64,
-    free_mib: f64,
-    used_mib: f64,
-    driver_version: Option<String>,
-    temperature_c: Option<u32>,
-    power_draw_w: Option<f64>,
-    power_limit_w: Option<f64>,
-}
-
-fn query_nvml_details(active_bus_ids: &[String]) -> BTreeMap<String, NvmlExtra> {
-    let mut map = BTreeMap::new();
-    if active_bus_ids.is_empty() {
-        return map;
-    }
-    let Ok(lib) = (unsafe {
-        libloading::Library::new("libnvidia-ml.so.1")
-            .or_else(|_| libloading::Library::new("libnvidia-ml.so"))
-    }) else {
-        return map;
+fn read_pcie_link(dev: &Path) -> (f64, u32, f64, u32) {
+    let sanitize_width = |w: u32| if w > 0 && w <= 32 { w } else { 0 };
+    let ep_max_speed = fs::read_to_string(dev.join("max_link_speed"))
+        .map(|s| parse_pcie_speed_gts(&s))
+        .unwrap_or(0.0);
+    let ep_max_width = fs::read_to_string(dev.join("max_link_width"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(sanitize_width)
+        .unwrap_or(0);
+    // Clamp endpoint link capabilities against parent PCIe root port / bridge wiring
+    // (e.g., an x16 Gen4 laptop dGPU wired into an x4 Gen3 CPU/PCH slot).
+    let parent_dir = fs::canonicalize(dev)
+        .ok()
+        .and_then(|c| c.parent().map(Path::to_path_buf));
+    let parent_max_speed = parent_dir
+        .as_deref()
+        .and_then(|p| fs::read_to_string(p.join("max_link_speed")).ok())
+        .map(|s| parse_pcie_speed_gts(&s))
+        .unwrap_or(0.0);
+    let parent_max_width = parent_dir
+        .as_deref()
+        .and_then(|p| fs::read_to_string(p.join("max_link_width")).ok())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(sanitize_width)
+        .unwrap_or(0);
+    let max_speed = if ep_max_speed > 0.0 && parent_max_speed > 0.0 {
+        ep_max_speed.min(parent_max_speed)
+    } else {
+        ep_max_speed
     };
-
-    unsafe {
-        let Ok(init) = lib.get::<unsafe extern "C" fn() -> NvmlReturn>(b"nvmlInit_v2") else {
-            return map;
-        };
-        let Ok(shutdown) = lib.get::<unsafe extern "C" fn() -> NvmlReturn>(b"nvmlShutdown") else {
-            return map;
-        };
-        let Ok(by_bus) = lib
-            .get::<unsafe extern "C" fn(*const c_char, *mut NvmlDevice) -> NvmlReturn>(
-                b"nvmlDeviceGetHandleByPciBusId_v2",
-            )
-        else {
-            return map;
-        };
-        let Ok(get_name) = lib
-            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn>(
-                b"nvmlDeviceGetName",
-            )
-        else {
-            return map;
-        };
-        let Ok(get_mem) = lib
-            .get::<unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn>(
-                b"nvmlDeviceGetMemoryInfo",
-            )
-        else {
-            return map;
-        };
-        let get_drv = lib
-            .get::<unsafe extern "C" fn(*mut c_char, c_uint) -> NvmlReturn>(
-                b"nvmlSystemGetDriverVersion",
-            )
-            .ok();
-        let get_temp = lib
-            .get::<unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> NvmlReturn>(
-                b"nvmlDeviceGetTemperature",
-            )
-            .ok();
-        let get_power = lib
-            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn>(
-                b"nvmlDeviceGetPowerUsage",
-            )
-            .ok();
-        let get_power_lim = lib
-            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn>(
-                b"nvmlDeviceGetEnforcedPowerLimit",
-            )
-            .ok();
-
-        if init() != NVML_SUCCESS {
-            return map;
-        }
-        let driver_version = get_drv.and_then(|f| {
-            let mut buf = [0 as c_char; 80];
-            if f(buf.as_mut_ptr(), buf.len() as c_uint) == NVML_SUCCESS {
-                Some(CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
-            } else {
-                None
-            }
-        });
-
-        for bus_id in active_bus_ids {
-            let Ok(c_bus) = CString::new(bus_id.as_str()) else {
-                continue;
-            };
-            let mut handle: NvmlDevice = std::ptr::null_mut();
-            if by_bus(c_bus.as_ptr(), &mut handle) != NVML_SUCCESS || handle.is_null() {
-                continue;
-            }
-            let mut name_buf = [0 as c_char; 96];
-            let name = if get_name(handle, name_buf.as_mut_ptr(), name_buf.len() as c_uint)
-                == NVML_SUCCESS
-            {
-                CStr::from_ptr(name_buf.as_ptr())
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                format!("NVIDIA GPU ({bus_id})")
-            };
-            let mut mem = NvmlMemory {
-                total: 0,
-                free: 0,
-                used: 0,
-            };
-            if get_mem(handle, &mut mem) != NVML_SUCCESS {
-                continue;
-            }
-            let temperature_c = get_temp.as_ref().and_then(|f| {
-                let mut t: c_uint = 0;
-                (f(handle, NVML_TEMPERATURE_GPU, &mut t) == NVML_SUCCESS).then_some(t)
-            });
-            let power_draw_w = get_power.as_ref().and_then(|f| {
-                let mut mw: c_uint = 0;
-                (f(handle, &mut mw) == NVML_SUCCESS).then(|| round1(f64::from(mw) / 1000.0))
-            });
-            let power_limit_w = get_power_lim.as_ref().and_then(|f| {
-                let mut mw: c_uint = 0;
-                (f(handle, &mut mw) == NVML_SUCCESS).then(|| round1(f64::from(mw) / 1000.0))
-            });
-            map.insert(
-                bus_id.to_ascii_lowercase(),
-                NvmlExtra {
-                    name,
-                    total_mib: round1(mem.total as f64 / 1_048_576.0),
-                    free_mib: round1(mem.free as f64 / 1_048_576.0),
-                    used_mib: round1(mem.used as f64 / 1_048_576.0),
-                    driver_version: driver_version.clone(),
-                    temperature_c,
-                    power_draw_w,
-                    power_limit_w,
-                },
-            );
-        }
-        let _ = shutdown();
-    }
-    map
+    let max_width = if ep_max_width > 0 && parent_max_width > 0 {
+        ep_max_width.min(parent_max_width)
+    } else {
+        ep_max_width
+    };
+    let cur_speed = fs::read_to_string(dev.join("current_link_speed"))
+        .map(|s| parse_pcie_speed_gts(&s))
+        .unwrap_or(0.0);
+    let cur_width = fs::read_to_string(dev.join("current_link_width"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(sanitize_width)
+        .unwrap_or(0);
+    (max_speed, max_width, cur_speed, cur_width)
 }
 
-/// Discover all display/3D/compute PCIe GPUs across NVIDIA, AMD, and Intel with strict D3cold safety.
-pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> {
+/// Discover all display/3D/compute PCIe GPUs across NVIDIA, AMD, and Intel with explicit
+/// host path injection for deterministic cross-vendor tests.
+#[allow(clippy::too_many_arguments)]
+pub fn discover_gpus_with_paths(
+    pci_root: &Path,
+    meminfo_path: &Path,
+    vulkan_icd_dirs: &[&Path],
+    rocm_version_file: &Path,
+    amdgpu_mod_ver: &Path,
+    kfd_dev_path: &Path,
+    allow_wake: bool,
+) -> Vec<GpuProfile> {
     let Ok(entries) = fs::read_dir(pci_root) else {
         return Vec::new();
     };
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     dirs.sort();
-
-    struct RawPciGpu {
-        bus_id: String,
-        vendor_id: String,
-        device_id: String,
-        runtime_status: String,
-        max_speed: f64,
-        max_width: u32,
-        cur_speed: f64,
-        cur_width: u32,
-        amd_vram_total_mib: f64,
-        amd_vram_used_mib: f64,
-    }
 
     let mut raw_gpus = Vec::new();
     let mut queryable_nv_buses = Vec::new();
@@ -274,59 +237,7 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
         let runtime_status = fs::read_to_string(dev.join("power/runtime_status"))
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "unknown".into());
-        let sanitize_width = |w: u32| if w > 0 && w <= 32 { w } else { 0 };
-        let ep_max_speed = fs::read_to_string(dev.join("max_link_speed"))
-            .map(|s| parse_pcie_speed_gts(&s))
-            .unwrap_or(0.0);
-        let ep_max_width = fs::read_to_string(dev.join("max_link_width"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(sanitize_width)
-            .unwrap_or(0);
-        // Clamp endpoint link capabilities against parent PCIe root port / bridge wiring
-        // (e.g., an x16 Gen4 laptop dGPU wired into an x4 Gen3 CPU/PCH slot).
-        let parent_dir = fs::canonicalize(&dev)
-            .ok()
-            .and_then(|c| c.parent().map(Path::to_path_buf));
-        let parent_max_speed = parent_dir
-            .as_deref()
-            .and_then(|p| fs::read_to_string(p.join("max_link_speed")).ok())
-            .map(|s| parse_pcie_speed_gts(&s))
-            .unwrap_or(0.0);
-        let parent_max_width = parent_dir
-            .as_deref()
-            .and_then(|p| fs::read_to_string(p.join("max_link_width")).ok())
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(sanitize_width)
-            .unwrap_or(0);
-        let max_speed = if ep_max_speed > 0.0 && parent_max_speed > 0.0 {
-            ep_max_speed.min(parent_max_speed)
-        } else {
-            ep_max_speed
-        };
-        let max_width = if ep_max_width > 0 && parent_max_width > 0 {
-            ep_max_width.min(parent_max_width)
-        } else {
-            ep_max_width
-        };
-        let cur_speed = fs::read_to_string(dev.join("current_link_speed"))
-            .map(|s| parse_pcie_speed_gts(&s))
-            .unwrap_or(0.0);
-        let cur_width = fs::read_to_string(dev.join("current_link_width"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(sanitize_width)
-            .unwrap_or(0);
-        let amd_vram_total_mib = fs::read_to_string(dev.join("mem_info_vram_total"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| round1(b as f64 / 1_048_576.0))
-            .unwrap_or(0.0);
-        let amd_vram_used_mib = fs::read_to_string(dev.join("mem_info_vram_used"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .map(|b| round1(b as f64 / 1_048_576.0))
-            .unwrap_or(0.0);
+        let (max_speed, max_width, cur_speed, cur_width) = read_pcie_link(&dev);
 
         if vendor_id == "0x10de"
             && (runtime_status == "active" || (allow_wake && runtime_status != "suspended"))
@@ -334,6 +245,7 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
             queryable_nv_buses.push(bus_id.clone());
         }
         raw_gpus.push(RawPciGpu {
+            dev_dir: dev,
             bus_id,
             vendor_id,
             device_id,
@@ -342,12 +254,12 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
             max_width,
             cur_speed,
             cur_width,
-            amd_vram_total_mib,
-            amd_vram_used_mib,
         });
     }
 
-    let nvml_map = query_nvml_details(&queryable_nv_buses);
+    let nvml_map = query_nvml_by_bus_ids(&queryable_nv_buses);
+    let vk_icds = detect_vulkan_icds_from(vulkan_icd_dirs);
+    let uma_budget = estimate_uma_vram_from_meminfo(meminfo_path);
     let mut out = Vec::with_capacity(raw_gpus.len());
 
     for (idx, g) in raw_gpus.into_iter().enumerate() {
@@ -356,6 +268,14 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
         let profile = match g.vendor_id.as_str() {
             "0x10de" => {
                 if let Some(nv) = nvml_map.get(&g.bus_id.to_ascii_lowercase()) {
+                    let cuda_ok = nv.total_mib > 0.0;
+                    let mut backends = Vec::new();
+                    if cuda_ok {
+                        backends.push(GpuBackendKind::Cuda);
+                    }
+                    if cuda_ok && vk_icds.has_nvidia_icd {
+                        backends.push(GpuBackendKind::Vulkan);
+                    }
                     GpuProfile {
                         index: idx,
                         bus_id: g.bus_id,
@@ -364,7 +284,9 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
                         vendor_name: "NVIDIA".into(),
                         name: nv.name.clone(),
                         backend: GpuBackendKind::Cuda,
-                        cuda_usable: nv.total_mib > 0.0,
+                        usable: cuda_ok,
+                        cuda_usable: cuda_ok,
+                        supported_backends: backends,
                         is_unified_memory: false,
                         runtime_status: g.runtime_status,
                         total_vram_mib: nv.total_mib,
@@ -394,7 +316,9 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
                         vendor_name: "NVIDIA".into(),
                         name: format!("NVIDIA GPU ({}){suffix}", g.bus_id),
                         backend: GpuBackendKind::Cuda,
+                        usable: false,
                         cuda_usable: false,
+                        supported_backends: Vec::new(),
                         is_unified_memory: false,
                         runtime_status: g.runtime_status,
                         total_vram_mib: 0.0,
@@ -412,59 +336,110 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
                     }
                 }
             }
-            "0x1002" => GpuProfile {
-                index: idx,
-                bus_id: g.bus_id.clone(),
-                vendor_id: g.vendor_id,
-                device_id: g.device_id.clone(),
-                vendor_name: "AMD".into(),
-                name: format!("AMD GPU ({} {})", g.bus_id, g.device_id),
-                backend: GpuBackendKind::Rocm,
-                cuda_usable: false,
-                is_unified_memory: is_integrated,
-                runtime_status: g.runtime_status,
-                total_vram_mib: g.amd_vram_total_mib,
-                free_vram_mib: round1((g.amd_vram_total_mib - g.amd_vram_used_mib).max(0.0)),
-                used_vram_mib: g.amd_vram_used_mib,
-                driver_version: None,
-                temperature_c: None,
-                power_draw_w: None,
-                power_limit_w: None,
-                pcie_max_speed_gts: g.max_speed,
-                pcie_max_width: g.max_width,
-                pcie_current_speed_gts: g.cur_speed,
-                pcie_current_width: g.cur_width,
-                pcie_max_bw_gbs,
-            },
-            "0x8086" => GpuProfile {
-                index: idx,
-                bus_id: g.bus_id.clone(),
-                vendor_id: g.vendor_id,
-                device_id: g.device_id.clone(),
-                vendor_name: "Intel".into(),
-                name: format!(
-                    "Intel {}GPU ({} {})",
-                    if is_integrated { "i" } else { "d" },
-                    g.bus_id,
-                    g.device_id
-                ),
-                backend: GpuBackendKind::Vulkan,
-                cuda_usable: false,
-                is_unified_memory: is_integrated,
-                runtime_status: g.runtime_status,
-                total_vram_mib: 0.0,
-                free_vram_mib: 0.0,
-                used_vram_mib: 0.0,
-                driver_version: None,
-                temperature_c: None,
-                power_draw_w: None,
-                power_limit_w: None,
-                pcie_max_speed_gts: g.max_speed,
-                pcie_max_width: g.max_width,
-                pcie_current_speed_gts: g.cur_speed,
-                pcie_current_width: g.cur_width,
-                pcie_max_bw_gbs,
-            },
+            "0x1002" => {
+                let amd = read_amd_sysfs_info(
+                    &g.dev_dir,
+                    &g.bus_id,
+                    &g.device_id,
+                    rocm_version_file,
+                    amdgpu_mod_ver,
+                    kfd_dev_path,
+                );
+                let (total_mib, free_mib, used_mib) = if amd.total_mib > 0.0 {
+                    (amd.total_mib, amd.free_mib, amd.used_mib)
+                } else if is_integrated {
+                    uma_budget
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let active_ok = g.runtime_status != "suspended" && total_mib > 0.0;
+                let mut backends = Vec::new();
+                if active_ok && amd.rocm_runtime_present {
+                    backends.push(GpuBackendKind::Rocm);
+                }
+                if active_ok && vk_icds.has_amd_icd {
+                    backends.push(GpuBackendKind::Vulkan);
+                }
+                let primary = backends.first().copied().unwrap_or(GpuBackendKind::Rocm);
+                GpuProfile {
+                    index: idx,
+                    bus_id: g.bus_id,
+                    vendor_id: g.vendor_id,
+                    device_id: g.device_id,
+                    vendor_name: "AMD".into(),
+                    name: amd.name,
+                    backend: primary,
+                    usable: !backends.is_empty(),
+                    cuda_usable: false,
+                    supported_backends: backends,
+                    is_unified_memory: is_integrated,
+                    runtime_status: g.runtime_status,
+                    total_vram_mib: total_mib,
+                    free_vram_mib: free_mib,
+                    used_vram_mib: used_mib,
+                    driver_version: amd.driver_version,
+                    temperature_c: amd.temperature_c,
+                    power_draw_w: amd.power_draw_w,
+                    power_limit_w: amd.power_limit_w,
+                    pcie_max_speed_gts: g.max_speed,
+                    pcie_max_width: g.max_width,
+                    pcie_current_speed_gts: g.cur_speed,
+                    pcie_current_width: g.cur_width,
+                    pcie_max_bw_gbs,
+                }
+            }
+            "0x8086" => {
+                let (temperature_c, power_draw_w, power_limit_w) =
+                    read_pci_hwmon_metrics(&g.dev_dir);
+                let (total_mib, free_mib, used_mib) = if is_integrated {
+                    uma_budget
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let vk_usable =
+                    vk_icds.has_intel_icd && g.runtime_status != "suspended" && total_mib > 0.0;
+                let supported_backends = if vk_usable {
+                    vec![GpuBackendKind::Vulkan]
+                } else {
+                    Vec::new()
+                };
+                let icd_note = if !vk_icds.has_intel_icd {
+                    " [no vulkan-intel ICD]"
+                } else {
+                    ""
+                };
+                GpuProfile {
+                    index: idx,
+                    bus_id: g.bus_id.clone(),
+                    vendor_id: g.vendor_id,
+                    device_id: g.device_id.clone(),
+                    vendor_name: "Intel".into(),
+                    name: format!(
+                        "Intel {}GPU ({} {}){icd_note}",
+                        if is_integrated { "i" } else { "d" },
+                        g.bus_id,
+                        g.device_id
+                    ),
+                    backend: GpuBackendKind::Vulkan,
+                    usable: vk_usable,
+                    cuda_usable: false,
+                    supported_backends,
+                    is_unified_memory: is_integrated,
+                    runtime_status: g.runtime_status,
+                    total_vram_mib: total_mib,
+                    free_vram_mib: free_mib,
+                    used_vram_mib: used_mib,
+                    driver_version: None,
+                    temperature_c,
+                    power_draw_w,
+                    power_limit_w,
+                    pcie_max_speed_gts: g.max_speed,
+                    pcie_max_width: g.max_width,
+                    pcie_current_speed_gts: g.cur_speed,
+                    pcie_current_width: g.cur_width,
+                    pcie_max_bw_gbs,
+                }
+            }
             _ => GpuProfile {
                 index: idx,
                 bus_id: g.bus_id.clone(),
@@ -473,7 +448,9 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
                 vendor_name: "Other".into(),
                 name: format!("PCI GPU ({})", g.bus_id),
                 backend: GpuBackendKind::Unknown,
+                usable: false,
                 cuda_usable: false,
+                supported_backends: Vec::new(),
                 is_unified_memory: is_integrated,
                 runtime_status: g.runtime_status,
                 total_vram_mib: 0.0,
@@ -494,15 +471,33 @@ pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> 
     }
 
     out.sort_by(|a, b| {
-        (!a.cuda_usable)
-            .cmp(&(!b.cuda_usable))
+        (!a.usable)
+            .cmp(&(!b.usable))
             .then_with(|| a.is_unified_memory.cmp(&b.is_unified_memory))
+            .then_with(|| a.backend.priority_rank().cmp(&b.backend.priority_rank()))
+            .then_with(|| b.total_vram_mib.total_cmp(&a.total_vram_mib))
             .then_with(|| a.bus_id.cmp(&b.bus_id))
     });
     for (idx, g) in out.iter_mut().enumerate() {
         g.index = idx;
     }
     out
+}
+
+/// Discover all display/3D/compute PCIe GPUs across NVIDIA, AMD, and Intel with strict D3cold safety.
+pub fn discover_gpus_from(pci_root: &Path, allow_wake: bool) -> Vec<GpuProfile> {
+    discover_gpus_with_paths(
+        pci_root,
+        Path::new("/proc/meminfo"),
+        &[
+            Path::new("/usr/share/vulkan/icd.d"),
+            Path::new("/etc/vulkan/icd.d"),
+        ],
+        Path::new("/opt/rocm/.info/version"),
+        Path::new("/sys/module/amdgpu/version"),
+        Path::new("/dev/kfd"),
+        allow_wake,
+    )
 }
 
 pub fn gpu_vendor_summary(gpus: &[GpuProfile]) -> Vec<String> {
@@ -519,9 +514,10 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn separates_nvidia_d3cold_amd_and_intel_igpu_honestly_and_reads_max_pcie() {
+    fn separates_nvidia_d3cold_amd_rocm_and_intel_igpu_honestly_with_icd_checks() {
         let tmp = TempDir::new().unwrap();
-        let nv = tmp.path().join("0000:01:00.0");
+        let pci = tmp.path().join("pci");
+        let nv = pci.join("0000:01:00.0");
         fs::create_dir_all(nv.join("power")).unwrap();
         fs::write(nv.join("vendor"), "0x10de\n").unwrap();
         fs::write(nv.join("device"), "0x25a0\n").unwrap();
@@ -532,40 +528,90 @@ mod tests {
         fs::write(nv.join("current_link_speed"), "2.5 GT/s PCIe\n").unwrap();
         fs::write(nv.join("current_link_width"), "4\n").unwrap();
 
-        let igpu = tmp.path().join("0000:00:02.0");
+        let igpu = pci.join("0000:00:02.0");
         fs::create_dir_all(igpu.join("power")).unwrap();
         fs::write(igpu.join("vendor"), "0x8086\n").unwrap();
         fs::write(igpu.join("device"), "0x9a49\n").unwrap();
         fs::write(igpu.join("class"), "0x030000\n").unwrap();
         fs::write(igpu.join("power/runtime_status"), "active\n").unwrap();
 
-        let amd = tmp.path().join("0000:03:00.0");
+        // AMD Instinct MI300X (192 GiB VRAM, hwmon temp 48C, power 115.5W)
+        let amd = pci.join("0000:03:00.0");
         fs::create_dir_all(amd.join("power")).unwrap();
+        fs::create_dir_all(amd.join("hwmon/hwmon0")).unwrap();
         fs::write(amd.join("vendor"), "0x1002\n").unwrap();
-        fs::write(amd.join("device"), "0x744c\n").unwrap();
-        fs::write(amd.join("class"), "0x030000\n").unwrap();
+        fs::write(amd.join("device"), "0x74a1\n").unwrap();
+        fs::write(amd.join("class"), "0x038000\n").unwrap();
+        fs::write(amd.join("product_name"), "AMD Instinct MI300X\n").unwrap();
         fs::write(amd.join("power/runtime_status"), "active\n").unwrap();
-        fs::write(amd.join("mem_info_vram_total"), "8589934592\n").unwrap();
-        fs::write(amd.join("mem_info_vram_used"), "1073741824\n").unwrap();
+        fs::write(amd.join("mem_info_vram_total"), "206158430208\n").unwrap(); // 196608 MiB
+        fs::write(amd.join("mem_info_vram_used"), "1073741824\n").unwrap(); // 1024 MiB
+        fs::write(amd.join("gpu_busy_percent"), "12\n").unwrap();
+        fs::write(amd.join("hwmon/hwmon0/temp1_input"), "48000\n").unwrap();
+        fs::write(amd.join("hwmon/hwmon0/power1_average"), "115500000\n").unwrap();
+        fs::write(amd.join("hwmon/hwmon0/power1_cap"), "750000000\n").unwrap();
 
-        let gpus = discover_gpus_from(tmp.path(), false);
+        let meminfo = tmp.path().join("meminfo");
+        fs::write(
+            &meminfo,
+            "MemTotal: 32768000 kB\nMemAvailable: 24576000 kB\n",
+        )
+        .unwrap();
+        let icd_dir = tmp.path().join("icd.d");
+        fs::create_dir_all(&icd_dir).unwrap();
+        let rocm_ver = tmp.path().join("rocm_ver");
+        fs::write(&rocm_ver, "6.3.2\n").unwrap();
+        let kfd = tmp.path().join("kfd");
+        fs::write(&kfd, "").unwrap();
+
+        // Without intel vulkan ICD: AMD MI300X is usable (ROCm), Intel iGPU is NOT usable, NVIDIA is D3cold
+        let gpus = discover_gpus_with_paths(
+            &pci,
+            &meminfo,
+            &[icd_dir.as_path()],
+            &rocm_ver,
+            &tmp.path().join("no_mod"),
+            &kfd,
+            false,
+        );
         assert_eq!(gpus.len(), 3);
+        assert_eq!(gpus[0].vendor_id, "0x1002"); // usable discrete AMD sorts first
+        assert_eq!(gpus[0].name, "AMD Instinct MI300X");
+        assert_eq!(gpus[0].backend, GpuBackendKind::Rocm);
+        assert!(gpus[0].usable);
+        assert!(!gpus[0].cuda_usable);
+        assert!((gpus[0].total_vram_mib - 196_608.0).abs() < 1.0);
+        assert_eq!(gpus[0].temperature_c, Some(48));
+        assert_eq!(gpus[0].power_draw_w, Some(115.5));
+        assert_eq!(gpus[0].driver_version.as_deref(), Some("rocm-6.3.2"));
+
         let nv_g = gpus.iter().find(|g| g.vendor_id == "0x10de").unwrap();
-        assert_eq!(nv_g.backend, GpuBackendKind::Cuda);
+        assert!(!nv_g.usable);
         assert!(!nv_g.cuda_usable);
         assert_eq!(nv_g.pcie_max_speed_gts, 16.0);
-        assert_eq!(nv_g.pcie_current_speed_gts, 2.5);
         assert!(nv_g.pcie_max_bw_gbs > 6.0);
 
-        let intel_g = gpus.iter().find(|g| g.vendor_id == "0x8086").unwrap();
-        assert_eq!(intel_g.backend, GpuBackendKind::Vulkan);
-        assert!(!intel_g.cuda_usable);
-        assert!(intel_g.is_unified_memory);
+        let intel_no_icd = gpus.iter().find(|g| g.vendor_id == "0x8086").unwrap();
+        assert!(!intel_no_icd.usable);
+        assert!(intel_no_icd.is_unified_memory);
+        assert!(intel_no_icd.supported_backends.is_empty());
 
-        let amd_g = gpus.iter().find(|g| g.vendor_id == "0x1002").unwrap();
-        assert_eq!(amd_g.backend, GpuBackendKind::Rocm);
-        assert!(!amd_g.cuda_usable);
-        assert!((amd_g.total_vram_mib - 8192.0).abs() < 0.2);
-        assert!((amd_g.free_vram_mib - 7168.0).abs() < 0.2);
+        // Now add intel_icd.x86_64.json -> Intel iGPU becomes usable Vulkan UMA device!
+        fs::write(icd_dir.join("intel_icd.x86_64.json"), "{}").unwrap();
+        let gpus2 = discover_gpus_with_paths(
+            &pci,
+            &meminfo,
+            &[icd_dir.as_path()],
+            &rocm_ver,
+            &tmp.path().join("no_mod"),
+            &kfd,
+            false,
+        );
+        let intel_ok = gpus2.iter().find(|g| g.vendor_id == "0x8086").unwrap();
+        assert!(intel_ok.usable);
+        assert_eq!(intel_ok.backend, GpuBackendKind::Vulkan);
+        assert_eq!(intel_ok.supported_backends, vec![GpuBackendKind::Vulkan]);
+        assert!(intel_ok.total_vram_mib > 15_000.0);
+        assert!(intel_ok.free_vram_mib > 10_000.0);
     }
 }

@@ -2,8 +2,10 @@
 //! memory pressure (Linux PSI), swap, storage class, and desktop reserve estimation.
 
 pub mod gpu;
+pub mod providers;
 pub use gpu::{
-    discover_gpus_from, estimate_pcie_bw_gbs, gpu_vendor_summary, GpuBackendKind, GpuProfile,
+    discover_gpus_from, discover_gpus_with_paths, estimate_pcie_bw_gbs, gpu_vendor_summary,
+    GpuBackendKind, GpuProfile,
 };
 
 use std::collections::BTreeMap;
@@ -127,17 +129,32 @@ pub struct HardwareProfile {
     pub gpus: Vec<GpuProfile>,
     pub primary_backend: GpuBackendKind,
     pub cuda_gpu_count: usize,
+    #[serde(default)]
+    pub usable_gpu_count: usize,
     pub system: SystemHealth,
     pub fingerprint: String,
 }
 
 impl HardwareProfile {
+    pub fn primary_gpu(&self) -> Option<&GpuProfile> {
+        self.gpus
+            .iter()
+            .find(|g| g.usable)
+            .or_else(|| self.primary_cuda_gpu())
+    }
+
+    pub fn gpu_for_backend(&self, kind: GpuBackendKind) -> Option<&GpuProfile> {
+        self.gpus
+            .iter()
+            .find(|g| g.usable && (g.backend == kind || g.supported_backends.contains(&kind)))
+    }
+
     pub fn primary_cuda_gpu(&self) -> Option<&GpuProfile> {
         self.gpus.iter().find(|g| g.cuda_usable)
     }
 
     pub fn primary_driver_version(&self) -> String {
-        self.primary_cuda_gpu()
+        self.primary_gpu()
             .and_then(|g| g.driver_version.clone())
             .unwrap_or_else(|| "none".into())
     }
@@ -585,11 +602,12 @@ pub fn discover_hardware_profile_from(
     let cpu = discover_cpu_topology_from(cpu_sysfs, node_sysfs, cpuinfo_path);
     let gpus = discover_gpus_from(pci_root, allow_wake);
     let cuda_gpu_count = gpus.iter().filter(|g| g.cuda_usable).count();
-    let primary_backend = if cuda_gpu_count > 0 {
-        GpuBackendKind::Cuda
-    } else {
-        GpuBackendKind::CpuOnly
-    };
+    let usable_gpu_count = gpus.iter().filter(|g| g.usable).count();
+    let primary_backend = gpus
+        .iter()
+        .find(|g| g.usable)
+        .map(|g| g.backend)
+        .unwrap_or(GpuBackendKind::CpuOnly);
     let system = read_system_health_from(meminfo_path, psi_path);
     let fingerprint = compute_hardware_fingerprint(&cpu, &gpus, &system);
     HardwareProfile {
@@ -598,6 +616,7 @@ pub fn discover_hardware_profile_from(
         gpus,
         primary_backend,
         cuda_gpu_count,
+        usable_gpu_count,
         system,
         fingerprint,
     }

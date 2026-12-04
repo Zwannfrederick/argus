@@ -1,9 +1,10 @@
-//! Bounded, DoS-safe binary GGUF v2/v3 header, KV metadata, and tensor table reader.
+//! Bounded, DoS-safe binary GGUF v2/v3 header, KV metadata, multi-shard discovery,
+//! and tensor table reader.
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
 
 use crate::error::{ArgusError, Result};
 
@@ -14,10 +15,12 @@ const MAX_ARRAY_LEN: u64 = 10_000_000;
 const MAX_INTERESTING_ARRAY_LEN: usize = 512;
 const MAX_TENSOR_DIMS: u32 = 16;
 const MAX_NESTED_ARRAY_DEPTH: u8 = 4;
+const MAX_SPLIT_SHARDS: usize = 64;
 
 const SCALAR_SUFFIXES: &[&str] = &[
     ".block_count",
     ".embedding_length",
+    ".embedding_length_per_layer",
     ".context_length",
     ".vocab_size",
     ".attention.head_count",
@@ -28,7 +31,13 @@ const SCALAR_SUFFIXES: &[&str] = &[
     ".attention.value_length_swa",
     ".attention.sliding_window",
     ".attention.causal",
+    ".attention.indexer.head_count",
+    ".attention.indexer.key_length",
+    ".attention.indexer.top_k",
     ".full_attention_interval",
+    ".hyper_connection.count",
+    ".ple.ngram_size",
+    ".ple.heads_per_ngram",
     ".pooling_type",
     ".nextn_predict_layers",
     ".expert_count",
@@ -44,6 +53,8 @@ const SCALAR_SUFFIXES: &[&str] = &[
     ".wkv.head_size",
     ".token_shift_count",
     ".shortconv.l_cache",
+    "split.count",
+    "split.no",
     "clip.has_vision_encoder",
     "clip.vision.projection_dim",
 ];
@@ -51,6 +62,9 @@ const SCALAR_SUFFIXES: &[&str] = &[
 const ARRAY_SUFFIXES: &[&str] = &[
     ".attention.head_count_kv",
     ".attention.sliding_window_pattern",
+    ".attention.compress_ratios",
+    ".attention.recurrent_layers",
+    ".ple.layers",
 ];
 
 const STRING_KEYS: &[&str] = &[
@@ -79,6 +93,15 @@ pub(crate) struct ParsedGgufHeader {
     pub tensor_shapes: Option<BTreeMap<String, Vec<u64>>>,
 }
 
+/// Aggregated tensor table across single-file or multi-shard (`*-00001-of-0000N.gguf`) GGUF models.
+pub(crate) struct ParsedGgufModel {
+    pub meta: BTreeMap<String, MetaVal>,
+    /// `(byte_size, tensor_name, ggml_type)` computed accurately per shard.
+    pub sized_tensors: Vec<(u64, String, u32)>,
+    pub tensor_shapes: Option<BTreeMap<String, Vec<u64>>>,
+    pub shard_count: usize,
+}
+
 fn scalar_size(vtype: u32) -> Option<u64> {
     match vtype {
         0 | 1 | 7 => Some(1),
@@ -96,6 +119,7 @@ fn is_int_type(vtype: u32) -> bool {
 struct BoundedReader {
     inner: BufReader<File>,
     file_len: u64,
+    pos: u64,
 }
 
 impl BoundedReader {
@@ -103,15 +127,16 @@ impl BoundedReader {
         Self {
             inner: BufReader::with_capacity(64 * 1024, file),
             file_len,
+            pos: 0,
         }
     }
 
-    fn pos(&mut self) -> Result<u64> {
-        Ok(self.inner.stream_position()?)
+    fn pos(&self) -> u64 {
+        self.pos
     }
 
-    fn ensure_remaining(&mut self, need: u64) -> Result<()> {
-        let cur = self.pos()?;
+    fn ensure_remaining(&self, need: u64) -> Result<()> {
+        let cur = self.pos;
         let end = cur
             .checked_add(need)
             .ok_or_else(|| ArgusError::InvalidGguf("offset overflow".into()))?;
@@ -128,14 +153,19 @@ impl BoundedReader {
         self.ensure_remaining(N as u64)?;
         let mut buf = [0u8; N];
         self.inner.read_exact(&mut buf)?;
+        self.pos += N as u64;
         Ok(buf)
     }
 
     fn skip_bytes(&mut self, n: u64) -> Result<()> {
         self.ensure_remaining(n)?;
+        if n == 0 {
+            return Ok(());
+        }
         let off = i64::try_from(n)
             .map_err(|_| ArgusError::InvalidGguf("skip offset exceeds i64".into()))?;
-        self.inner.seek(SeekFrom::Current(off))?;
+        self.inner.seek_relative(off)?;
+        self.pos += n;
         Ok(())
     }
 
@@ -157,6 +187,7 @@ impl BoundedReader {
         self.ensure_remaining(len)?;
         let mut buf = vec![0u8; len as usize];
         self.inner.read_exact(&mut buf)?;
+        self.pos += len;
         Ok(String::from_utf8_lossy(&buf).into_owned())
     }
 
@@ -335,7 +366,7 @@ pub(crate) fn parse_gguf_header(
         tensors.push((off, tname, ttype));
     }
 
-    let header_end = r.pos()?;
+    let header_end = r.pos();
     let data_start = header_end
         .checked_add(31)
         .ok_or_else(|| ArgusError::InvalidGguf("data_start overflow".into()))?
@@ -347,5 +378,132 @@ pub(crate) fn parse_gguf_header(
         meta,
         tensors,
         tensor_shapes,
+    })
+}
+
+/// Sum total on-disk bytes across a single-file or multi-shard split GGUF model.
+pub(crate) fn total_model_disk_bytes(path: &Path) -> u64 {
+    discover_gguf_shards(path, None)
+        .into_iter()
+        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+        .sum()
+}
+
+fn compute_shard_tensor_sizes(hdr: &mut ParsedGgufHeader) -> Vec<(u64, String, u32)> {
+    hdr.tensors.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let tail_limit = hdr.file_len.saturating_sub(hdr.data_start);
+    let mut out = Vec::with_capacity(hdr.tensors.len());
+    for (idx, (off, name, ttype)) in hdr.tensors.iter().enumerate() {
+        let nxt = if idx + 1 < hdr.tensors.len() {
+            hdr.tensors[idx + 1].0
+        } else {
+            (*off).max(tail_limit)
+        };
+        let sz = nxt.saturating_sub(*off);
+        out.push((sz, name.clone(), *ttype));
+    }
+    out
+}
+
+/// Discover sibling split-GGUF shards (`<prefix>-00001-of-0000N.gguf` .. `<prefix>-0000N-of-0000N.gguf`).
+pub(crate) fn discover_gguf_shards(path: &Path, split_count_hint: Option<usize>) -> Vec<PathBuf> {
+    let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+        return vec![path.to_path_buf()];
+    };
+    let Some(parent) = path.parent() else {
+        return vec![path.to_path_buf()];
+    };
+    let lower = fname.to_ascii_lowercase();
+    let Some(ext_pos) = lower.rfind(".gguf") else {
+        return vec![path.to_path_buf()];
+    };
+    let stem = &fname[..ext_pos];
+    let ext = &fname[ext_pos..];
+    let Some((left, total_s)) = stem.rsplit_once("-of-") else {
+        return vec![path.to_path_buf()];
+    };
+    let Some((prefix, idx_s)) = left.rsplit_once('-') else {
+        return vec![path.to_path_buf()];
+    };
+    if idx_s.len() != 5 || total_s.len() != 5 {
+        return vec![path.to_path_buf()];
+    }
+    let Ok(total_from_name) = total_s.parse::<usize>() else {
+        return vec![path.to_path_buf()];
+    };
+    let total = split_count_hint
+        .filter(|&c| c > 1)
+        .unwrap_or(total_from_name)
+        .min(MAX_SPLIT_SHARDS);
+    if total <= 1 {
+        return vec![path.to_path_buf()];
+    }
+    let mut shards = Vec::with_capacity(total);
+    for idx in 1..=total {
+        let cand = parent.join(format!("{prefix}-{idx:05}-of-{total:05}{ext}"));
+        if cand.is_file() {
+            shards.push(cand);
+        }
+    }
+    if shards.is_empty() {
+        vec![path.to_path_buf()]
+    } else {
+        shards
+    }
+}
+
+/// Parse a single-file or multi-shard GGUF model, merging tensor byte sizes and metadata cleanly.
+pub(crate) fn parse_gguf_model(
+    path: &Path,
+    include_tensor_shapes: bool,
+) -> Result<ParsedGgufModel> {
+    let mut first = parse_gguf_header(path, include_tensor_shapes)?;
+    let split_count_meta = match first.meta.get("split.count") {
+        Some(MetaVal::Int(v)) if *v > 1 => Some(*v as usize),
+        _ => None,
+    };
+    let shard_paths = discover_gguf_shards(path, split_count_meta);
+    if shard_paths.len() <= 1 {
+        let sized = compute_shard_tensor_sizes(&mut first);
+        return Ok(ParsedGgufModel {
+            meta: first.meta,
+            sized_tensors: sized,
+            tensor_shapes: first.tensor_shapes,
+            shard_count: 1,
+        });
+    }
+
+    let canon_first = std::fs::canonicalize(path).ok();
+    let mut merged_tensors = compute_shard_tensor_sizes(&mut first);
+    let mut merged_meta = first.meta;
+    let mut merged_shapes = first.tensor_shapes;
+    let mut loaded_shards = 1usize;
+
+    for sp in shard_paths {
+        if canon_first.is_some() && std::fs::canonicalize(&sp).ok() == canon_first {
+            continue;
+        }
+        if let Ok(mut shard_hdr) = parse_gguf_header(&sp, include_tensor_shapes) {
+            merged_tensors.extend(compute_shard_tensor_sizes(&mut shard_hdr));
+            // Merge any metadata present only on shard 0 (if user pointed at shard 2+).
+            for (k, v) in shard_hdr.meta {
+                merged_meta.entry(k).or_insert(v);
+            }
+            if let (Some(dst), Some(src)) = (merged_shapes.as_mut(), shard_hdr.tensor_shapes) {
+                dst.extend(src);
+            }
+            loaded_shards += 1;
+        }
+    }
+
+    Ok(ParsedGgufModel {
+        meta: merged_meta,
+        sized_tensors: merged_tensors,
+        tensor_shapes: merged_shapes,
+        shard_count: loaded_shards,
     })
 }

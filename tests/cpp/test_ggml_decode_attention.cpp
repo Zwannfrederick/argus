@@ -174,7 +174,7 @@ void test_sinks() {
     ggml_tensor * stock = ggml_flash_attn_ext(graph_ctx, ggml_permute(graph_ctx, q, 0, 2, 1, 3),
                                               ggml_permute(graph_ctx, k, 0, 2, 1, 3),
                                               ggml_permute(graph_ctx, v, 0, 2, 1, 3), mask, scale, 0.0f, 0.0f);
-    ggml_flash_attn_ext_add_sinks(stock, sinks);
+    ggml_flash_attn_ext_set_sinks(stock, sinks);
     ggml_prec_set_acc(stock, GGML_PREC_F32);
     ggml_cgraph * graph = ggml_new_graph(graph_ctx);
     ggml_build_forward_expand(graph, k1);

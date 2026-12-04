@@ -11,7 +11,7 @@ Built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [v2.3.0 Multi-Arch Benchmarks](docs/measurements/v230-2026-12-03/SUMMARY.md) · [v2.2.1 MoE Ledger](docs/measurements/v221-2026-12-03/README.md) · [Migration Guide](docs/MIGRATION_v2.2.md) · [Changelog](CHANGELOG.md)
+[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [v2.4.0 Phase II/III Validation](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [v2.3.0 Multi-Arch Benchmarks](docs/measurements/v230-2026-12-03/SUMMARY.md) · [v2.2.1 MoE Ledger](docs/measurements/v221-2026-12-03/README.md) · [Migration Guide](docs/MIGRATION_v2.2.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -30,13 +30,49 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 
 ---
 
-## Measured Performance (`v2.3.0`)
+## Backend Compatibility & Verified Hardware Scope (`v2.4.0`)
 
-### Verified Hardware Scope & Untested Platforms
-- **Verified ONLY on:** Consumer laptop with **NVIDIA RTX 3050 Ti Laptop GPU (4 GiB GDDR6, PCIe Gen3 ×4 ~3.2 GB/s root-port ceiling)** + **Intel Core i5-11300H (4P/8T, AVX-512 VNNI)** + **32 GiB DDR4** (Linux, `nice -n 5`, equal-quality greedy `temperature=0, seed=42`).
-- **Untested Hardware Platforms (`UNTESTED` — NO performance claims made):** GPUs with `>=8 GiB` VRAM (e.g., L40S, RTX 4090, GB10), AMD ROCm, Intel/AMD Vulkan, Apple Metal, unified-memory (UMA) hosts, and Multi-GPU setups have architectural abstractions in place only and have **not** been benchmarked.
+| Backend / Hardware | Regimes | Status | Evidence Ledger |
+|---|---|---|---|
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [Phase I (4 GB R1)](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase II (T4/L4/A100 Qwen4-35B-A3B)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III Hardening](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **CPU-Only (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **VERIFIED** | [Phase I CPU A/B](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase III P0](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **VERIFIED** | [Phase I Vulkan `/dev/dri`](docs/measurements/v240-2026-12-04/SUMMARY.md) |
+| **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Plan](docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(NOT production-ready until physical MI300X validation)* |
+| **NVIDIA Blackwell (`B200` / `RTX 50xx`) & Apple Metal** | — | **`UNTESTED`** | Not yet tested on physical silicon |
 
-### 7-Model Multi-Architecture Matrix ([full raw JSON ledger](docs/measurements/v230-2026-12-03/SUMMARY.md))
+---
+
+## Measured Performance (`v2.4.0` Live Validation & `v2.3.0` Reference)
+
+### Highlight: Real 3-Shard `Qwen4-35B-A3B` (`32.90 GB`) Live on 4 GB VRAM
+
+On a consumer **NVIDIA RTX 3050 Ti Laptop GPU (4 GiB VRAM, PCIe Gen3 ×4)** + **Intel i5-11300H (4P/8T)** + **32 GiB DDR4**, ARGUS `v2.4.0` runs the real 3-shard `Qwen4-35B-A3B-Q4_K_M` (`32.90 GB` on disk, `10.99 GiB` PLE N-gram table) at **`20.39–20.83 tok/s`** decode with **`16,384` allocated context capacity** (`37–56` tok measured multi-turn prompts), **`3,064 MiB` peak VRAM (`730 MiB` free)**, **`10.99 GiB` PLE kept lazy on SSD** (`20.0 GiB` initial SSD read, `+40.8 MiB` paged during chat), clean cancellation recovery, and **`0.465 s` shutdown** (`0` coredumps).
+
+### `v2.4.0` Cross-Hardware `Qwen4-35B-A3B` & Regression Matrix ([Phase II](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md))
+
+> **Context Transparency:** Every row separates **Allocated Context Capacity (`-c`)** from **Measured Prompt Context Length** actually evaluated during the run.
+
+| Hardware (Regime) | Model & Placement | Allocated Ctx (`-c`) | Measured Prompt Ctx | Decode (`tok/s`) | Prefill (`tok/s`) | Peak VRAM / Host RSS | Parity & Reliability |
+|---|---|---:|---:|---:|---:|---:|---|
+| **RTX 3050 Ti 4 GB (`R1 CUDA`)** | **`Qwen4-35B-A3B`** (3-shard `32.9 GB`), `ncmoe=40`, `kv=gpu`, PLE lazy | `16,384` | `37–56 tok` (3-turn) | **`20.39–20.83`** | `984–1,285 ms` TTFT | **`3,064 MiB`** (`730` free) / `19.3 GiB` | Cancel OK (`"15"`), `0.465 s` stop, PLE lazy SSD (`+40.8 MiB`) |
+| **RTX 3050 Ti 4 GB (`R1 CUDA`)** | **`Qwen4-35B-A3B`** (3-shard `32.9 GB`), `ncmoe=40`, `kv=gpu`, PLE lazy | `4,096` | `37–56 tok` (3-turn) | **`16.97–17.30`** | `1,517–1,992 ms` TTFT | **`2,980 MiB`** / `19.2 GiB` | `0.815 s` stop, `20/20` CUDA native PASS |
+| **Tesla T4 16 GB (`R2 CUDA`, `12 GiB` RAM)** | **`Qwen4-35B-A3B`**, `ncmoe=16`, `kv=gpu` *(vs `ncmoe=14, -nkvo`: `12.31`)* | `16,384` | `4,838 tok` (pp4k) | **`13.73`** (`+11.5%`) | `41.25` | **`13,447 MiB`** (`-824` vs `-nkvo`) / `8.2 GiB` | Calibrated Joint RAM+VRAM Admission Guard |
+| **NVIDIA L4 24 GB (`R3` / `R2 CUDA`)** | **`Qwen4-35B-A3B`**, `ncmoe=0`, `kv=gpu` *(opt-in MTP `n=1..2`: `51.5–76.4`)* | `32,768` | `2,437` / `4,838` / **`27,574 tok`** | **`54.68`** (`1.07×` stock) | **`2,115`** (`1.48×`) / `2,112` (27.6K) | **`20,638 MiB`** / `2.1 GiB` | Bit-exact parity, 27.6K `needle_ok`, `-np 4` cancel iso |
+| **A100-SXM4 40 GB (`R3 CUDA`)** | **`Qwen4-35B-A3B`**, `ncmoe=0`, `kv=gpu` *(opt-in MTP `n=2`: `113.5–137.4`)* | `32,768` / `65,536` | `2,437` / `4,838` / **`55,112 tok`** | **`98.07`** (`0.995×` stock) | **`3,490`** (4K) / **`3,527`** (55.1K) | **`20,900`** / **`21,248 MiB`** (`+0.07%` pred) / `2.3 GiB` | Bit-exact parity, 55.1K `needle_ok`, `-np 4` cancel iso |
+| **RTX 3050 Ti 4 GB (`R1` Regression)** | `gemma-4-26B_q4_0-it` (`ncmoe=30, p3=cal`) | `32,768` | short decode (`K=8/4/2`) | **`22.75 / 36.25 / 50.81`** | (`+8.3%..+11.4%` vs `v2.3.0`) | `2,412 MiB` / `13.6 GiB` | Zero regression, `0.314 s` stop |
+| **RTX 3050 Ti 4 GB (`R1` Regression)** | `Qwen3.6-35B-A3B-Q4_K_S` (`ncmoe=40, p3=cal`) | `32,768` | short decode (`K=8/4/2`) | **`29.71 / 41.27 / 54.65`** | (`+8.3%..+14.5%` vs `v2.3.0`) | `2,098 MiB` / `18.5 GiB` | Zero regression, `1.016 s` stop |
+| **Intel Iris Xe Vulkan (`R4 UMA`) / CPU (`R0`)** | `qwen2.5-0.5b-instruct-q4_k_m` (`/dev/dri` Mesa ANV 25.2.8 / CPU) | `4,096` | short decode | **`56.61` (Vk) / `56.21` (CPU)** | — | UMA (`p3=false, kv_mirror=0`) | Bit-exact parity |
+
+### Known Limitations & Explicit Guardrails (`v2.4.0`)
+- **Adaptive MTP (`ARGUS_ADAPTIVE_MTP=0`) is OFF by default:** Phase II physical A100/L4 ablations showed `Qwen4-35B-A3B` single-layer MTP peaks at `n=1..2` (`+25%..+59%`), while stacking low `moe_top_k` with MTP causes logit distribution shift (`14.3%–30.2%` acceptance collapse). Low-K + MTP is blocked by default (`ARGUS_MTP_ALLOW_LOW_K=1` experimental override only); Phase III calibrated the `n=1..2` verification-duration + effective `tok/s` controller (`test_argus_adaptive_mtp` verified).
+- **Qwen4 P3 Layer-Major Prefill is Intentionally Disabled:** Code-level audit of `qwen4exp.cpp` and `llama-context.cpp` proved 4 structural incompatibilities (no `argus_pass` layer slicing, `4×` HC residual width vs `1×` buffer, PLE `ubatch.token==nullptr` hash corruption on `il>0`, missing `llama_memory_hybrid_idx_context::argus_seek()`). Disabled honestly in both C++ and Rust (`planner/moe.rs`).
+- **Qwen4 Native VoC Gate:** Explicit `unsupported_dim_mismatch` fallback (`projection_applied: false`) for `8192`-dim `qwen4exp` output embeddings until a dedicated gate is trained (never applies ad-hoc/random projections).
+- **AMD ROCm (`COMPILE_VERIFIED / HW_PENDING`) & Untested Silicon:** ROCm 6.3.3 `hipcc` compilation (`gfx942`/`gfx1100`) is verified, but physical MI300X runtime validation is pending; **NVIDIA Blackwell (`B200`/`RTX 50xx`)** and **Apple Metal** remain **`UNTESTED`**.
+- **Stochastic MTP `N=32`-Seed Probe:** Verifies non-collapse (`32/32` unique) only; small-sample `N=32` Wilson CI (`~7.7%` SE) is not a high-power distribution equivalence proof.
+
+### `v2.3.0` 7-Model Multi-Architecture Reference Baseline ([full raw JSON ledger](docs/measurements/v230-2026-12-03/SUMMARY.md))
+
+Verified on **RTX 3050 Ti 4 GiB (PCIe Gen3 ×4 ~3.2 GB/s)** + **Intel Core i5-11300H (4P/8T, AVX-512 VNNI)** + **32 GiB DDR4** (equal-quality greedy `temperature=0, seed=42`):
 
 | Architecture Class | Model (Size) | Placement & Key Flags | Decode / Throughput | Prefill | Peak VRAM | Greedy Parity |
 |---|---|---|---:|---:|---:|:---:|
@@ -74,9 +110,9 @@ flowchart LR
 
     D <-->|"HTTP / SSE (Zero-FFI boundary)"| S
 
-    subgraph Cpp["C++ / CUDA Data Plane (llama-server + libargus)"]
-        S["llama-server (5bacb7c + argus.patch)<br/>Explicit Lifecycle Shutdown · Native VoC · Dynamic K · Multi-LoRA"]
-        K["libargus Kernels<br/>P3 Async DMA (MoE) · K1/S1 Tiered KV · Dense+MoE Dynamic RAM<br/>Hetero Overlap · Level-1/2 Dense+MoE Profiler"]
+    subgraph Cpp["C++ / CUDA / Vulkan / HIP Data Plane (llama-server + libargus)"]
+        S["llama-server (1579b02 + argus.patch)<br/>qwen4exp · PLE Lazy · Explicit Shutdown · Native VoC · Opt-In MTP · Multi-LoRA"]
+        K["libargus Kernels (Backend HAL)<br/>P3 Async DMA (MoE) · K1/S1 Tiered KV · Dense+MoE Dynamic RAM<br/>Hetero Overlap · Level-1/2 Dense+MoE Profiler"]
         S --- K
     end
 ```
@@ -97,15 +133,14 @@ ARGUS_INSTALL_SYSTEMD=1 ./scripts/install_argus.sh
 
 ### 2. Build `llama-server` with `libargus`
 
-Apply [`integrations/llama.cpp/argus.patch`](integrations/llama.cpp/argus.patch) onto pinned `llama.cpp` revision `5bacb7c868a2bc98682de15f447fc1ce17c9c49c`:
+Use [`scripts/build_backend.sh`](scripts/build_backend.sh) with `--profile portable` (AVX2 baseline, AVX-512 OFF, multi-arch CUDA `75;80;86;89`, emits `argus_build_fingerprint.json`) or `--profile native` (local machine optimized), targeting pinned `llama.cpp` revision `1579b02545274244eb159d204218d8dfab37baf0`:
 
 ```bash
-git -C /path/to/llama.cpp apply /path/to/argus/integrations/llama.cpp/argus.patch
-cmake -S /path/to/llama.cpp -B /path/to/llama.cpp/build-cuda \
-  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 \
-  -DGGML_CUDA_FA=ON -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16" \
-  -DGGML_NATIVE=ON -DARGUS_CORE_DIR=/path/to/argus/argus_cache/csrc
-cmake --build /path/to/llama.cpp/build-cuda --target llama-server -j"$(nproc)"
+# Distributable AVX2 portable release build:
+bash scripts/build_backend.sh cuda --profile portable
+
+# Local hardware-optimized build (-DGGML_NATIVE=ON):
+bash scripts/build_backend.sh auto --profile native
 ```
 
 ### 3. Diagnose, Plan, Auto-Tune, Start, and Benchmark
@@ -167,6 +202,8 @@ for event in client.chat_stream(
 | `ARGUS_P3_UNREPACK_THREADS` | `2` (4+ cores) | Parallel CPU strip un-repack threads (`1` or `2`) inside the P3 DMA worker. |
 | `ARGUS_RS_GPU_OPT` | unset | Opt-in GPU recurrent-state placement toggle for hybrid SSM/DeltaNet models (`1` / `0`). |
 | `ARGUS_VOC_DIR` / `--argus-voc-dir` | unset | Trusted startup directory containing VoC calibration files for Native C++ MoE routing. |
+| `ARGUS_ADAPTIVE_MTP` | `0` (OFF) | Opt-in calibrated Adaptive MTP (`n=1..2` for single-layer heads, verification-time + effective `tok/s` net-benefit controller); R2/R3 (`>=10 GiB` VRAM) only. |
+| `ARGUS_MTP_ALLOW_LOW_K` | `0` (OFF) | Experimental override allowing MTP when `moe_top_k < K_default` (blocked by default due to logit distribution shift). |
 | `ARGUS_CUDA_GRAPH_EXT` | `0` (OFF) | Opt-in CUDA Graph capture for `libargus` S1 & `tier_append` ops (default OFF on 4 GiB hetero decode). |
 | `ARGUS_DECODE_PROFILE` | `0` (OFF) | `1`: decode host + async CUDA event breakdown (`argus profile`); `2`: adds Dense `GGML_OP_MUL_MAT` (`cpu_mm_compute_ms`) & MoE `MUL_MAT_ID` + `lm_head`/`logits_d2h`/`sample_ms`. |
 | `ARGUS_EXPERT_STATS` / `ARGUS_EXPERT_TRACE` | `0` / unset | Opt-in router-level MoE expert counters (`GET /argus/expert-stats`) and binary `ARGETRC` v1 trace for `argus replay`. |

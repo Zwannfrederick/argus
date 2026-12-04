@@ -122,8 +122,18 @@ impl AppState {
     }
 
     pub async fn cached_gguf_layout(&self, path: &Path) -> Option<GgufLayout> {
-        let mut cache = self.cache.write().await;
-        cache.get_or_inspect_gguf(path)
+        if let Some(hit) = self.cache.read().await.peek_fresh_gguf(path) {
+            return Some(hit);
+        }
+        let owned = path.to_path_buf();
+        let parsed = tokio::task::spawn_blocking(move || {
+            argus_core::gguf::inspect_gguf_layout(&owned, false).ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        self.cache.write().await.insert_gguf(path, parsed.clone());
+        Some(parsed)
     }
 
     pub async fn active_model_layout(&self) -> Option<GgufLayout> {
@@ -353,6 +363,9 @@ fn hardware_profile_summary(hw: &HardwareProfile) -> Value {
             "vendor": g.vendor_name,
             "name": g.name,
             "backend": format!("{:?}", g.backend),
+            "usable": g.usable,
+            "supported_backends": g.supported_backends.iter().map(|b| b.as_str()).collect::<Vec<_>>(),
+            "is_unified_memory": g.is_unified_memory,
             "vram_total_mib": g.total_vram_mib,
             "cuda_usable": g.cuda_usable,
             "pcie_max_bw_gbs": g.pcie_max_bw_gbs,
@@ -581,9 +594,15 @@ async fn api_models(State(state): State<AppState>) -> Json<Value> {
     let cache = state.cache.clone();
     let models = tokio::task::spawn_blocking(move || {
         let dirs = default_model_scan_dirs(repo_root.as_deref(), cfg.model_dirs.as_deref());
-        let mut guard = cache.blocking_write();
         list_local_models_with_inspector(&dirs, cfg.llama_server_model.as_deref(), |p| {
-            guard.get_or_inspect_gguf(p)
+            // Check read lock first and perform GGUF disk parsing OUTSIDE the cache lock
+            // so concurrent /api/status and /api/chat requests are never stalled.
+            if let Some(hit) = cache.blocking_read().peek_fresh_gguf(p) {
+                return Some(hit);
+            }
+            let parsed = argus_core::gguf::inspect_gguf_layout(p, false).ok()?;
+            cache.blocking_write().insert_gguf(p, parsed.clone());
+            Some(parsed)
         })
     })
     .await

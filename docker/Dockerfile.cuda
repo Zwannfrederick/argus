@@ -1,0 +1,51 @@
+# ARGUS v2.4.0 — NVIDIA CUDA build (SM 75/80/86/89/90)
+FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ARG LLAMA_CPP_REV=1579b02545274244eb159d204218d8dfab37baf0
+ARG CUDA_ARCHITECTURES="75;80;86;89"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git ca-certificates curl pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /src/argus
+COPY . .
+
+RUN cargo build --manifest-path rust/Cargo.toml --release --bins
+
+RUN git init -q /src/llama.cpp \
+ && git -C /src/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git \
+ && git -C /src/llama.cpp fetch -q --depth 1 origin "${LLAMA_CPP_REV}" \
+ && git -C /src/llama.cpp checkout -q FETCH_HEAD \
+ && git -C /src/llama.cpp apply /src/argus/integrations/llama.cpp/argus.patch \
+ && cmake -S /src/llama.cpp -B /src/llama.cpp/build-cuda \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" \
+      -DGGML_CUDA_FA=ON \
+      -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16" \
+      -DGGML_NATIVE=OFF \
+      -DLLAMA_CURL=OFF \
+      -DARGUS_CORE_DIR=/src/argus/argus_cache/csrc \
+ && cmake --build /src/llama.cpp/build-cuda --target llama-server -j"$(nproc)"
+
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04 AS runtime
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 libssl3 ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/argus/rust/target/release/argus /usr/local/bin/argus
+COPY --from=builder /src/argus/rust/target/release/argusd /usr/local/bin/argusd
+COPY --from=builder /src/llama.cpp/build-cuda/bin/ /opt/argus/bin/
+
+ENV LD_LIBRARY_PATH="/opt/argus/bin:/usr/local/cuda/lib64"
+ENV ARGUS_LLAMA_SERVER="/opt/argus/bin/llama-server"
+ENV ARGUS_DEVICE_MODE="cuda"
+
+EXPOSE 8899
+ENTRYPOINT ["/usr/local/bin/argusd", "--host", "0.0.0.0", "--port", "8899", "--manage-backend"]

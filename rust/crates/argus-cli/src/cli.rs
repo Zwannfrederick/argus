@@ -43,6 +43,9 @@ pub enum Commands {
         p3_buffers: Option<String>,
         #[arg(long)]
         load_mode: Option<String>,
+        /// Lazy tensor loading policy for PLE/N-gram tables (`auto`, `on`, `off`).
+        #[arg(long)]
+        lazy_mode: Option<String>,
         #[arg(long)]
         no_host: Option<bool>,
         #[arg(long)]
@@ -51,6 +54,9 @@ pub enum Commands {
         voc_dir: Option<String>,
         #[arg(long)]
         cuda_graph_ext: Option<bool>,
+        /// Enable opt-in closed-loop Adaptive MTP draft controller (`ARGUS_ADAPTIVE_MTP=1`).
+        #[arg(long, default_value_t = false)]
+        adaptive_mtp: bool,
         #[arg(long)]
         decode_profile: Option<u8>,
         #[arg(long)]
@@ -59,9 +65,12 @@ pub enum Commands {
         p3_coalesce: Option<bool>,
         #[arg(long)]
         dynamic_k_policy: Option<String>,
-        /// Target device mode (`auto`, `gpu`, or `cpu`).
+        /// Target device mode (`auto`, `gpu`, `cpu`, `cuda`, `rocm`, or `vulkan`).
         #[arg(long)]
         device: Option<String>,
+        /// Explicit llama.cpp device selector (`--device`, e.g. `CUDA0`, `ROCm0`, `Vulkan0`).
+        #[arg(long)]
+        gpu_device: Option<String>,
         /// Explicit GPU layer count (`-ngl`; 0 = CPU-only, 999 = full GPU).
         #[arg(long)]
         ngl: Option<i32>,
@@ -119,11 +128,20 @@ pub enum Commands {
         kv_cache_type: Option<String>,
         #[arg(long)]
         load_mode: Option<String>,
+        /// Lazy tensor loading policy (`auto`, `on`, `off`).
+        #[arg(long)]
+        lazy_mode: Option<String>,
         #[arg(long)]
         no_host: Option<bool>,
-        /// Target device mode (`auto`, `gpu`, or `cpu`).
+        /// Target device mode (`auto`, `gpu`, `cpu`, `cuda`, `rocm`, or `vulkan`).
         #[arg(long)]
         device: Option<String>,
+        /// Explicit llama.cpp device selector (`--device`, e.g. `CUDA0`, `ROCm0`, `Vulkan0`).
+        #[arg(long)]
+        gpu_device: Option<String>,
+        /// Simulate opt-in Adaptive MTP placement (`draft-mtp` + `ARGUS_ADAPTIVE_MTP=1`).
+        #[arg(long, default_value_t = false)]
+        adaptive_mtp: bool,
         /// Explicit GPU layer count (`-ngl`).
         #[arg(long)]
         ngl: Option<i32>,

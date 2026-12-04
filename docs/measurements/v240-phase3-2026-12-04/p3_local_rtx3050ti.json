@@ -1,0 +1,418 @@
+{
+  "timestamp": "2026-12-04T20:01:55Z",
+  "gpu_initial": {
+    "ok": true,
+    "name": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "driver_version": "620.85.02",
+    "vram_total_mib": 4096.0,
+    "vram_used_mib": 10.0,
+    "vram_free_mib": 3784.0
+  },
+  "cuda_native_pytest": {
+    "returncode": 0,
+    "elapsed_s": 82.19,
+    "tail": [
+      "  /home/zwannfrederick/Masa\u00fcst\u00fc/Sektor/Coding/mamba fix/.venv/lib/python3.14/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.",
+      "  The CallSpec2 alias will be removed in pytest 10.",
+      "  Update imports to use CallSpec instead.",
+      "  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed",
+      "    from _pytest.python import CallSpec2",
+      "",
+      "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+      "20 passed, 1 warning in 81.15s (0:01:21)"
+    ]
+  },
+  "qwen4_4k": {
+    "num_ctx": 4096,
+    "boot_s": 68.17,
+    "summary": "ARGUS CUDA+libargus [Hybrid-Recurrent-MoE|R1_constrained_discrete], Hetero-MoE (ncmoe=40), ctx 4096, KV q4_0, t=4/8, load=none+repack, lazy=on",
+    "placement": {
+      "regime": "r1_constrained_discrete",
+      "mode": "hetero_moe",
+      "n_cpu_moe": 40,
+      "kv_placement": "gpu",
+      "p3_enabled": false,
+      "lazy_mode": "on",
+      "est_peak_vram_mib": 3197.4
+    },
+    "argus_props": {
+      "enabled": true,
+      "backend": "cuda",
+      "auto": false,
+      "k1": false,
+      "p3_ready": false,
+      "p3_coalesce": false,
+      "p3_calls": 0,
+      "p3_tokens": 0,
+      "p3_arena_mib": 0.0,
+      "p3_buffers_active": 0,
+      "p3_dma_overlapped_layers": 0,
+      "kv_mirror_cells": 0,
+      "kv_total_cells": 0,
+      "kv_mirror_mib": 0.0,
+      "kv_budget_mib": 0.0,
+      "s1_gpu_calls": 0,
+      "s1_split_calls": 0,
+      "k1_cpu_calls": 0,
+      "ram_pinned_layers": 40,
+      "ram_total_layers": 40,
+      "ram_pinned_mib": 17280.0,
+      "ram_total_mib": 17280.0,
+      "ram_reclaimed_mib": 0.0,
+      "ram_loop_prioritized": false,
+      "dynamic_ram": true,
+      "hetero_overlap": false,
+      "moe_top_k": 0,
+      "moe_top_k_per_layer": false,
+      "expert_stats_enabled": false,
+      "native_voc": false,
+      "voc_status": "unsupported_fallback",
+      "voc_reason": "ARGUS_VOC_DIR not configured",
+      "voc_model_embd_out": 8192,
+      "adaptive_mtp": {
+        "enabled": false,
+        "steps_total": 0,
+        "steps_bypassed": 0,
+        "drafted_total": 0,
+        "accepted_total": 0,
+        "last_n_draft": 0,
+        "circuit_breaks": 0,
+        "low_k_blocked": 0,
+        "ema_verify_ms": 0.0,
+        "ema_eff_tok_s": 0.0
+      }
+    },
+    "idle_proc": {
+      "rss_mib": 18513.4,
+      "hwm_mib": 18513.4,
+      "io_read_mib": 20581.5,
+      "io_rchar_mib": 20400.4
+    },
+    "peak_proc": {
+      "rss_mib": 19613.8,
+      "hwm_mib": 19699.0,
+      "io_read_mib": 20688.9,
+      "io_rchar_mib": 20400.4
+    },
+    "idle_vram_used_mib": 2944.0,
+    "peak_vram_used_mib": 2980.0,
+    "turns": [
+      {
+        "turn": 1,
+        "wall_ms": 7593.5,
+        "prompt_n": 37,
+        "prompt_per_second": 18.58,
+        "ttft_ms": 1991.8,
+        "predicted_n": 96,
+        "decode_tok_s": 16.97,
+        "hash": "32f0405be46bff5a",
+        "preview": "- **Gating/Router Network:** Each token in the input sequence is passed through a small \"router\" (gating) network that c"
+      },
+      {
+        "turn": 2,
+        "wall_ms": 4329.2,
+        "prompt_n": 56,
+        "prompt_per_second": 36.93,
+        "ttft_ms": 1516.5,
+        "predicted_n": 49,
+        "decode_tok_s": 17.3,
+        "hash": "f1bc9313a3e0d7fc",
+        "preview": "**Higher K** increases model capacity and expressiveness per token but raises computational cost and memory bandwidth de"
+      },
+      {
+        "turn": 3,
+        "wall_ms": 4053.6,
+        "prompt_n": 46,
+        "prompt_per_second": 26.46,
+        "ttft_ms": 1738.7,
+        "predicted_n": 40,
+        "decode_tok_s": 16.87,
+        "hash": "2d531dc01dc13bc1",
+        "preview": "Sparse MoE routing uses a gating network to direct each token to only its top-K experts, keeping computation efficient, "
+      }
+    ],
+    "cancellation": {
+      "cancelled_after_chunks": 8,
+      "cancel_elapsed_ms": 2209.1,
+      "recovery_exact": false,
+      "recovery_preview": "CANNOT_PROVIDE_REAL_CONTENT"
+    },
+    "shutdown": {
+      "clean": true,
+      "rc": 0,
+      "shutdown_s": 0.815
+    }
+  },
+  "qwen4_16k": {
+    "num_ctx": 16384,
+    "boot_s": 68.16,
+    "summary": "ARGUS CUDA+libargus [Hybrid-Recurrent-MoE|R1_constrained_discrete], Hetero-MoE (ncmoe=40), ctx 16384, KV q4_0 [tiered/-nkvo], t=4/8, load=none+repack, lazy=on",
+    "placement": {
+      "regime": "r1_constrained_discrete",
+      "mode": "hetero_moe",
+      "n_cpu_moe": 40,
+      "kv_placement": "tiered_host_mirror",
+      "p3_enabled": false,
+      "lazy_mode": "on",
+      "est_peak_vram_mib": 3169.3
+    },
+    "argus_props": {
+      "enabled": true,
+      "backend": "cuda",
+      "auto": true,
+      "k1": true,
+      "p3_ready": false,
+      "p3_coalesce": true,
+      "p3_calls": 0,
+      "p3_tokens": 0,
+      "p3_arena_mib": 0.0,
+      "p3_buffers_active": 0,
+      "p3_dma_overlapped_layers": 0,
+      "kv_mirror_cells": 16384,
+      "kv_total_cells": 16384,
+      "kv_mirror_mib": 90.0,
+      "kv_budget_mib": 637.4,
+      "s1_gpu_calls": 10,
+      "s1_split_calls": 0,
+      "k1_cpu_calls": 100,
+      "ram_pinned_layers": 40,
+      "ram_total_layers": 40,
+      "ram_pinned_mib": 17280.0,
+      "ram_total_mib": 17280.0,
+      "ram_reclaimed_mib": 0.0,
+      "ram_loop_prioritized": false,
+      "dynamic_ram": true,
+      "hetero_overlap": true,
+      "moe_top_k": 0,
+      "moe_top_k_per_layer": false,
+      "expert_stats_enabled": false,
+      "native_voc": false,
+      "voc_status": "unsupported_fallback",
+      "voc_reason": "ARGUS_VOC_DIR not configured",
+      "voc_model_embd_out": 8192,
+      "adaptive_mtp": {
+        "enabled": false,
+        "steps_total": 0,
+        "steps_bypassed": 0,
+        "drafted_total": 0,
+        "accepted_total": 0,
+        "last_n_draft": 0,
+        "circuit_breaks": 0,
+        "low_k_blocked": 0,
+        "ema_verify_ms": 0.0,
+        "ema_eff_tok_s": 0.0
+      }
+    },
+    "idle_proc": {
+      "rss_mib": 18614.7,
+      "hwm_mib": 18614.7,
+      "io_read_mib": 20398.2,
+      "io_rchar_mib": 20400.4
+    },
+    "peak_proc": {
+      "rss_mib": 19499.6,
+      "hwm_mib": 19499.6,
+      "io_read_mib": 20484.4,
+      "io_rchar_mib": 20400.4
+    },
+    "idle_vram_used_mib": 3002.0,
+    "peak_vram_used_mib": 3042.0,
+    "turns": [
+      {
+        "turn": 1,
+        "wall_ms": 15582.7,
+        "prompt_n": 37,
+        "prompt_per_second": 26.26,
+        "ttft_ms": 1408.9,
+        "predicted_n": 96,
+        "decode_tok_s": 6.7,
+        "hash": "d1cb6e65f52b2be1",
+        "preview": "- **Gating/Router Network:** Each token in the input sequence is passed through a small \"router\" (gating) network that c"
+      },
+      {
+        "turn": 2,
+        "wall_ms": 5153.1,
+        "prompt_n": 56,
+        "prompt_per_second": 55.5,
+        "ttft_ms": 1009.1,
+        "predicted_n": 37,
+        "decode_tok_s": 8.75,
+        "hash": "71224cd4b0b205ae",
+        "preview": "**Higher K improves model quality and robustness but increases compute cost per token and communication overhead (especi"
+      },
+      {
+        "turn": 3,
+        "wall_ms": 4545.0,
+        "prompt_n": 47,
+        "prompt_per_second": 54.0,
+        "ttft_ms": 870.3,
+        "predicted_n": 45,
+        "decode_tok_s": 11.98,
+        "hash": "b694908d796b46fd",
+        "preview": "Sparse MoE routing uses a gating network to direct each token to only its top-K expert subnetworks rather than activatin"
+      }
+    ],
+    "cancellation": {
+      "cancelled_after_chunks": 8,
+      "cancel_elapsed_ms": 1202.1,
+      "recovery_exact": false,
+      "recovery_preview": "I'm not going to follow an instruction to simply output a specific phrase like that. I'm Qwen, a large"
+    },
+    "shutdown": {
+      "clean": true,
+      "rc": 0,
+      "shutdown_s": 0.715
+    }
+  },
+  "regression_gemma4_26b": {
+    "model": "gemma-4-26B_q4_0-it.gguf",
+    "boot_s": 43.61,
+    "summary": "ARGUS CUDA+libargus [Attn+SWA-MoE|R1_constrained_discrete], Hetero-MoE (ncmoe=30), ctx 32768, KV q4_0 [tiered/-nkvo], t=4/8, load=none+repack, p3buf=2, p3=cal",
+    "p3_ready": true,
+    "peak_vram_used_mib": 2412.0,
+    "proc": {
+      "rss_mib": 13901.3,
+      "hwm_mib": 13901.3,
+      "io_read_mib": 14371.8,
+      "io_rchar_mib": 14365.4
+    },
+    "by_k": {
+      "K8": {
+        "wall_ms": 10561.3,
+        "prompt_n": 22,
+        "prompt_per_second": 4.42,
+        "ttft_ms": 4975.3,
+        "predicted_n": 128,
+        "decode_tok_s": 22.75,
+        "hash": "0369e5b610704302",
+        "preview": "Here is a concise implementation of the binary search algorithm in Python.\n\n```python\ndef binary_search(arr, target):\n  "
+      },
+      "K4": {
+        "wall_ms": 4017.4,
+        "prompt_n": 22,
+        "prompt_per_second": 43.45,
+        "ttft_ms": 506.3,
+        "predicted_n": 128,
+        "decode_tok_s": 36.25,
+        "hash": "b7969f836757e5a4",
+        "preview": "Here is a concise implementation of binary search in Python.\n\n```python\ndef binary_search(arr, target):\n    low, high = "
+      },
+      "K2": {
+        "wall_ms": 2649.1,
+        "prompt_n": 22,
+        "prompt_per_second": 153.41,
+        "ttft_ms": 143.4,
+        "predicted_n": 128,
+        "decode_tok_s": 50.81,
+        "hash": "9117e6a39111bdc6",
+        "preview": "Here is a concise implementation of the binary search algorithm in Python.\n\n```python\ndef binary_search(arr, x):\n    low"
+      }
+    },
+    "shutdown": {
+      "clean": true,
+      "rc": 0,
+      "shutdown_s": 0.314
+    }
+  },
+  "regression_qwen36_35b": {
+    "model": "Qwen3.6-35B-A3B-uncensored-heretic.i1-Q4_K_S.gguf",
+    "boot_s": 61.15,
+    "summary": "ARGUS CUDA+libargus [Hybrid-Recurrent-MoE|R1_constrained_discrete], Hetero-MoE (ncmoe=40), ctx 32768, KV q4_0 [tiered/-nkvo], t=4/8, load=none+repack, p3buf=2, p3=cal",
+    "p3_ready": true,
+    "peak_vram_used_mib": 2098.0,
+    "proc": {
+      "rss_mib": 18922.6,
+      "hwm_mib": 18922.6,
+      "io_read_mib": 19932.6,
+      "io_rchar_mib": 18980.9
+    },
+    "by_k": {
+      "K8": {
+        "wall_ms": 4362.4,
+        "prompt_n": 21,
+        "prompt_per_second": 17.09,
+        "ttft_ms": 1228.8,
+        "predicted_n": 94,
+        "decode_tok_s": 29.71,
+        "hash": "9eb8066c058eb2f2",
+        "preview": "```python\ndef binary_search(arr, target):\n    left, right = 0, len(arr) - 1\n    while left <= right:\n        mid = (left"
+      },
+      "K4": {
+        "wall_ms": 2863.7,
+        "prompt_n": 21,
+        "prompt_per_second": 36.64,
+        "ttft_ms": 573.1,
+        "predicted_n": 94,
+        "decode_tok_s": 41.27,
+        "hash": "9eb8066c058eb2f2",
+        "preview": "```python\ndef binary_search(arr, target):\n    left, right = 0, len(arr) - 1\n    while left <= right:\n        mid = (left"
+      },
+      "K2": {
+        "wall_ms": 1607.7,
+        "prompt_n": 21,
+        "prompt_per_second": 106.84,
+        "ttft_ms": 196.6,
+        "predicted_n": 78,
+        "decode_tok_s": 54.65,
+        "hash": "738ad4183201585c",
+        "preview": "defs\n\n</think>\n\nHere\n``` python\ndef binary_search(ordered_sorted_index_fn=None, key=None, key_neg operator_getitem=None)"
+      }
+    },
+    "shutdown": {
+      "clean": true,
+      "rc": 0,
+      "shutdown_s": 1.016
+    }
+  },
+  "qwen4_16k_gpu_kv_calibrated": {
+    "num_ctx": 16384,
+    "boot_s": 65.17,
+    "kv_placement": "gpu",
+    "idle_vram_used_mib": 3028.0,
+    "peak_vram_used_mib": 3064.0,
+    "free_vram_mib": 730.0,
+    "idle_proc": {
+      "rss_mib": 18525.0,
+      "hwm_mib": 18525.0,
+      "io_read_mib": 20520.9
+    },
+    "peak_proc": {
+      "rss_mib": 19744.5,
+      "hwm_mib": 19744.5,
+      "io_read_mib": 20561.7
+    },
+    "turns": [
+      {
+        "turn": 1,
+        "ttft_ms": 1285.1,
+        "prompt_per_second": 28.79,
+        "decode_tok_s": 20.39,
+        "predicted_n": 96
+      },
+      {
+        "turn": 2,
+        "ttft_ms": 983.6,
+        "prompt_per_second": 56.93,
+        "decode_tok_s": 20.83,
+        "predicted_n": 49
+      },
+      {
+        "turn": 3,
+        "ttft_ms": 1005.3,
+        "prompt_per_second": 45.76,
+        "decode_tok_s": 19.75,
+        "predicted_n": 40
+      }
+    ],
+    "cancellation": {
+      "cancelled_after_chunks": 8,
+      "recovery_exact": true,
+      "recovery_reply": "15"
+    },
+    "shutdown": {
+      "clean": true,
+      "rc": 0,
+      "shutdown_s": 0.465
+    }
+  }
+}

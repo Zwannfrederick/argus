@@ -1,6 +1,6 @@
 """ARGUS: general-purpose hardware-adaptive inference runtime for llama.cpp.
 
-Architecture (v2.3.0):
+Architecture (v2.4.0):
 - ``rust/`` (``argusd`` + ``argus``): Native Rust control plane, OS-flock singleton daemon,
   composable ``ModelCapabilities`` GGUF inspector, universal hardware discovery (CPU topology,
   root-port-clamped PCIe link ceilings, NVML, RAM/swap/PSI), architecture-aware ``PlacementPlan``
@@ -18,4 +18,4 @@ Architecture (v2.3.0):
 from argus_cache.client import ArgusClient, ArgusClientError, SseEvent
 
 __all__ = ["ArgusClient", "ArgusClientError", "SseEvent", "__version__"]
-__version__ = "2.3.0"
+__version__ = "2.4.0"

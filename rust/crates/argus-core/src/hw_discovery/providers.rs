@@ -1,0 +1,478 @@
+//! Unified, D3cold-safe multi-vendor GPU telemetry & discovery providers:
+//! - NVIDIA (`0x10de`): sysfs D3cold guard -> dynamic `libnvidia-ml.so.1` -> `nvidia-smi` fallback
+//! - AMD (`0x1002`): `amdgpu` sysfs (`mem_info_vram_*`, `gpu_busy_percent`, `hwmon` temp/power) + ROCm version
+//! - Intel / Vulkan (`0x8086` + discrete Vulkan): DRM sysfs `hwmon` + Vulkan ICD availability & UMA budget
+
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::os::raw::{c_char, c_int, c_uint, c_ulonglong, c_void};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+#[repr(C)]
+struct NvmlMemory {
+    total: c_ulonglong,
+    free: c_ulonglong,
+    used: c_ulonglong,
+}
+
+#[repr(C)]
+struct NvmlUtilization {
+    gpu: c_uint,
+    memory: c_uint,
+}
+
+type NvmlReturn = c_int;
+type NvmlDevice = *mut c_void;
+const NVML_SUCCESS: NvmlReturn = 0;
+const NVML_TEMPERATURE_GPU: c_uint = 0;
+
+#[derive(Debug, Clone, Default)]
+pub struct NvmlDeviceInfo {
+    pub bus_id: String,
+    pub name: String,
+    pub total_mib: f64,
+    pub free_mib: f64,
+    pub used_mib: f64,
+    pub utilization_pct: f64,
+    pub driver_version: Option<String>,
+    pub temperature_c: Option<u32>,
+    pub power_draw_w: Option<f64>,
+    pub power_limit_w: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AmdSysfsInfo {
+    pub name: String,
+    pub total_mib: f64,
+    pub free_mib: f64,
+    pub used_mib: f64,
+    pub utilization_pct: f64,
+    pub driver_version: Option<String>,
+    pub temperature_c: Option<u32>,
+    pub power_draw_w: Option<f64>,
+    pub power_limit_w: Option<f64>,
+    pub rocm_runtime_present: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VulkanIcdPresence {
+    pub has_intel_icd: bool,
+    pub has_amd_icd: bool,
+    pub has_nvidia_icd: bool,
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// Inspect standard Linux Vulkan ICD directories without waking any GPU or loading Vulkan drivers.
+pub fn detect_vulkan_icds_from(dirs: &[&Path]) -> VulkanIcdPresence {
+    let mut out = VulkanIcdPresence::default();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !name.ends_with(".json") {
+                continue;
+            }
+            if name.contains("intel") {
+                out.has_intel_icd = true;
+            }
+            if name.contains("radeon") || name.contains("amd") {
+                out.has_amd_icd = true;
+            }
+            if name.contains("nvidia") {
+                out.has_nvidia_icd = true;
+            }
+        }
+    }
+    out
+}
+
+pub fn detect_vulkan_icds() -> VulkanIcdPresence {
+    detect_vulkan_icds_from(&[
+        Path::new("/usr/share/vulkan/icd.d"),
+        Path::new("/etc/vulkan/icd.d"),
+    ])
+}
+
+/// Detect installed ROCm version from `/opt/rocm/.info/version` or `/sys/module/amdgpu/version`.
+pub fn detect_rocm_version_from(rocm_version_file: &Path, amdgpu_mod_ver: &Path) -> Option<String> {
+    if let Ok(s) = fs::read_to_string(rocm_version_file) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(format!("rocm-{trimmed}"));
+        }
+    }
+    if let Ok(s) = fs::read_to_string(amdgpu_mod_ver) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(format!("amdgpu-{trimmed}"));
+        }
+    }
+    None
+}
+
+/// Read temperature (C) and power draw/limit (W) from Linux PCI device `hwmon/hwmon*` directory.
+pub fn read_pci_hwmon_metrics(pci_dev_dir: &Path) -> (Option<u32>, Option<f64>, Option<f64>) {
+    let hwmon_root = pci_dev_dir.join("hwmon");
+    let Ok(entries) = fs::read_dir(&hwmon_root) else {
+        return (None, None, None);
+    };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    let mut temp_c = None;
+    let mut power_draw_w = None;
+    let mut power_limit_w = None;
+
+    for dir in dirs {
+        if temp_c.is_none() {
+            for cand in ["temp1_input", "temp2_input"] {
+                if let Ok(raw) = fs::read_to_string(dir.join(cand)) {
+                    if let Ok(milli_c) = raw.trim().parse::<u64>() {
+                        if milli_c > 0 && milli_c < 200_000 {
+                            temp_c = Some((milli_c / 1000) as u32);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if power_draw_w.is_none() {
+            for cand in ["power1_average", "power1_input"] {
+                if let Ok(raw) = fs::read_to_string(dir.join(cand)) {
+                    if let Ok(micro_w) = raw.trim().parse::<u64>() {
+                        power_draw_w = Some(round1(micro_w as f64 / 1_000_000.0));
+                        break;
+                    }
+                }
+            }
+        }
+        if power_limit_w.is_none() {
+            for cand in ["power1_cap", "power1_cap_max"] {
+                if let Ok(raw) = fs::read_to_string(dir.join(cand)) {
+                    if let Ok(micro_w) = raw.trim().parse::<u64>() {
+                        if micro_w > 0 {
+                            power_limit_w = Some(round1(micro_w as f64 / 1_000_000.0));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (temp_c, power_draw_w, power_limit_w)
+}
+
+/// Read AMD GPU VRAM, utilization, thermal/power, and product name purely from Linux sysfs (D3cold-safe).
+pub fn read_amd_sysfs_info(
+    pci_dev_dir: &Path,
+    bus_id: &str,
+    device_id: &str,
+    rocm_version_file: &Path,
+    amdgpu_mod_ver: &Path,
+    kfd_dev_path: &Path,
+) -> AmdSysfsInfo {
+    let total_mib = fs::read_to_string(pci_dev_dir.join("mem_info_vram_total"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|b| round1(b as f64 / 1_048_576.0))
+        .unwrap_or(0.0);
+    let used_mib = fs::read_to_string(pci_dev_dir.join("mem_info_vram_used"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|b| round1(b as f64 / 1_048_576.0))
+        .unwrap_or(0.0);
+    let free_mib = round1((total_mib - used_mib).max(0.0));
+    let utilization_pct = fs::read_to_string(pci_dev_dir.join("gpu_busy_percent"))
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .map(round1)
+        .unwrap_or_else(|| {
+            if total_mib > 0.0 {
+                round1((used_mib / total_mib) * 100.0)
+            } else {
+                0.0
+            }
+        });
+    let product_name = fs::read_to_string(pci_dev_dir.join("product_name"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let name = product_name.unwrap_or_else(|| format!("AMD GPU ({bus_id} {device_id})"));
+    let (temperature_c, power_draw_w, power_limit_w) = read_pci_hwmon_metrics(pci_dev_dir);
+    let driver_version = detect_rocm_version_from(rocm_version_file, amdgpu_mod_ver);
+    let rocm_runtime_present =
+        kfd_dev_path.exists() || rocm_version_file.is_file() || total_mib > 0.0;
+
+    AmdSysfsInfo {
+        name,
+        total_mib,
+        free_mib,
+        used_mib,
+        utilization_pct,
+        driver_version,
+        temperature_c,
+        power_draw_w,
+        power_limit_w,
+        rocm_runtime_present,
+    }
+}
+
+/// Conservative UMA usable memory estimate for integrated GPUs (e.g., Intel Iris Xe, AMD APU)
+/// based on `/proc/meminfo` (capped at 50% of total RAM to protect OS/desktop stability).
+pub fn estimate_uma_vram_from_meminfo(meminfo_path: &Path) -> (f64, f64, f64) {
+    let Ok(text) = fs::read_to_string(meminfo_path) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let mut total_kb = 0u64;
+    let mut avail_kb = 0u64;
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let Some(k) = it.next() else { continue };
+        let Some(v) = it.next().and_then(|n| n.parse::<u64>().ok()) else {
+            continue;
+        };
+        match k {
+            "MemTotal:" => total_kb = v,
+            "MemAvailable:" => avail_kb = v,
+            _ => {}
+        }
+    }
+    if total_kb == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let ram_total_mib = total_kb as f64 / 1024.0;
+    let ram_avail_mib = avail_kb as f64 / 1024.0;
+    let uma_total = round1((ram_total_mib * 0.50).max(0.0));
+    // Keep at least 20% of RAM or 3 GiB free for OS/desktop when advertising free UMA budget.
+    let os_reserve = (ram_total_mib * 0.20).max(3072.0);
+    let uma_free = round1((ram_avail_mib - os_reserve).max(0.0).min(uma_total));
+    let uma_used = round1((uma_total - uma_free).max(0.0));
+    (uma_total, uma_free, uma_used)
+}
+
+/// Query active NVIDIA GPUs via dynamically loaded `libnvidia-ml.so.1`.
+///
+/// SAFETY: All signatures match the stable NVIDIA Management Library (NVML) C ABI.
+/// Callers MUST pass only PCI bus IDs verified as non-suspended (`runtime_status != "suspended"`).
+pub fn query_nvml_by_bus_ids(active_bus_ids: &[String]) -> BTreeMap<String, NvmlDeviceInfo> {
+    let mut map = BTreeMap::new();
+    if active_bus_ids.is_empty() {
+        return map;
+    }
+    let Ok(lib) = (unsafe {
+        libloading::Library::new("libnvidia-ml.so.1")
+            .or_else(|_| libloading::Library::new("libnvidia-ml.so"))
+    }) else {
+        return map;
+    };
+
+    unsafe {
+        let Ok(init) = lib.get::<unsafe extern "C" fn() -> NvmlReturn>(b"nvmlInit_v2") else {
+            return map;
+        };
+        let Ok(shutdown) = lib.get::<unsafe extern "C" fn() -> NvmlReturn>(b"nvmlShutdown") else {
+            return map;
+        };
+        let Ok(by_bus) = lib
+            .get::<unsafe extern "C" fn(*const c_char, *mut NvmlDevice) -> NvmlReturn>(
+                b"nvmlDeviceGetHandleByPciBusId_v2",
+            )
+        else {
+            return map;
+        };
+        let Ok(get_name) = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn>(
+                b"nvmlDeviceGetName",
+            )
+        else {
+            return map;
+        };
+        let Ok(get_mem) = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> NvmlReturn>(
+                b"nvmlDeviceGetMemoryInfo",
+            )
+        else {
+            return map;
+        };
+        let get_drv = lib
+            .get::<unsafe extern "C" fn(*mut c_char, c_uint) -> NvmlReturn>(
+                b"nvmlSystemGetDriverVersion",
+            )
+            .ok();
+        let get_util = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> NvmlReturn>(
+                b"nvmlDeviceGetUtilizationRates",
+            )
+            .ok();
+        let get_temp = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> NvmlReturn>(
+                b"nvmlDeviceGetTemperature",
+            )
+            .ok();
+        let get_power = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn>(
+                b"nvmlDeviceGetPowerUsage",
+            )
+            .ok();
+        let get_power_lim = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> NvmlReturn>(
+                b"nvmlDeviceGetEnforcedPowerLimit",
+            )
+            .ok();
+
+        if init() != NVML_SUCCESS {
+            return map;
+        }
+        let driver_version = get_drv.and_then(|f| {
+            let mut buf = [0 as c_char; 80];
+            if f(buf.as_mut_ptr(), buf.len() as c_uint) == NVML_SUCCESS {
+                Some(CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        });
+
+        for bus_id in active_bus_ids {
+            let Ok(c_bus) = CString::new(bus_id.as_str()) else {
+                continue;
+            };
+            let mut handle: NvmlDevice = std::ptr::null_mut();
+            if by_bus(c_bus.as_ptr(), &mut handle) != NVML_SUCCESS || handle.is_null() {
+                continue;
+            }
+            let mut name_buf = [0 as c_char; 96];
+            let name = if get_name(handle, name_buf.as_mut_ptr(), name_buf.len() as c_uint)
+                == NVML_SUCCESS
+            {
+                CStr::from_ptr(name_buf.as_ptr())
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                format!("NVIDIA GPU ({bus_id})")
+            };
+            let mut mem = NvmlMemory {
+                total: 0,
+                free: 0,
+                used: 0,
+            };
+            if get_mem(handle, &mut mem) != NVML_SUCCESS {
+                continue;
+            }
+            let total_mib = mem.total as f64 / 1_048_576.0;
+            let free_mib = mem.free as f64 / 1_048_576.0;
+            let used_mib = mem.used as f64 / 1_048_576.0;
+            let mut util_pct = if total_mib > 0.0 {
+                (used_mib / total_mib) * 100.0
+            } else {
+                0.0
+            };
+            if let Some(ref f) = get_util {
+                let mut u = NvmlUtilization { gpu: 0, memory: 0 };
+                if f(handle, &mut u) == NVML_SUCCESS {
+                    util_pct = f64::from(u.gpu);
+                }
+            }
+            let temperature_c = get_temp.as_ref().and_then(|f| {
+                let mut t: c_uint = 0;
+                (f(handle, NVML_TEMPERATURE_GPU, &mut t) == NVML_SUCCESS).then_some(t)
+            });
+            let power_draw_w = get_power.as_ref().and_then(|f| {
+                let mut mw: c_uint = 0;
+                (f(handle, &mut mw) == NVML_SUCCESS).then(|| round1(f64::from(mw) / 1000.0))
+            });
+            let power_limit_w = get_power_lim.as_ref().and_then(|f| {
+                let mut mw: c_uint = 0;
+                (f(handle, &mut mw) == NVML_SUCCESS).then(|| round1(f64::from(mw) / 1000.0))
+            });
+            map.insert(
+                bus_id.to_ascii_lowercase(),
+                NvmlDeviceInfo {
+                    bus_id: bus_id.clone(),
+                    name,
+                    total_mib: round1(total_mib),
+                    free_mib: round1(free_mib),
+                    used_mib: round1(used_mib),
+                    utilization_pct: round1(util_pct),
+                    driver_version: driver_version.clone(),
+                    temperature_c,
+                    power_draw_w,
+                    power_limit_w,
+                },
+            );
+        }
+        let _ = shutdown();
+    }
+    map
+}
+
+/// Fallback NVIDIA CLI query (invoked ONLY when no NVIDIA GPU is suspended in D3cold).
+pub fn query_nvidia_smi_fallback() -> Option<Vec<NvmlDeviceInfo>> {
+    let mut child = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=pci.bus_id,name,memory.used,memory.free,memory.total,temperature.gpu,utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            if !status.success() {
+                return None;
+            }
+            let out = child.wait_with_output().ok()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut devices = Vec::new();
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+                if parts.len() < 5 {
+                    continue;
+                }
+                let used = parts[2].parse::<f64>().ok()?;
+                let free = parts[3].parse::<f64>().ok()?;
+                let total = parts[4].parse::<f64>().ok()?;
+                let temp = parts.get(5).and_then(|s| s.parse::<u32>().ok());
+                let util = parts
+                    .get(6)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or_else(|| {
+                        if total > 0.0 {
+                            (used / total) * 100.0
+                        } else {
+                            0.0
+                        }
+                    });
+                devices.push(NvmlDeviceInfo {
+                    bus_id: parts[0].to_string(),
+                    name: parts[1].to_string(),
+                    used_mib: round1(used),
+                    free_mib: round1(free),
+                    total_mib: round1(total),
+                    utilization_pct: round1(util),
+                    driver_version: None,
+                    temperature_c: temp,
+                    power_draw_w: None,
+                    power_limit_w: None,
+                });
+            }
+            return (!devices.is_empty()).then_some(devices);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

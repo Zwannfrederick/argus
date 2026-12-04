@@ -33,6 +33,11 @@
             <option value="deep">Derin (K=8 + Think)</option>
             <option value="hourglass">Katman Profili (4/8/4)</option>
           </select>
+          <select id="think-select" class="select-clean" aria-label="Düşünme seviyesi">
+            <option value="low" selected>Think: Düşük</option>
+            <option value="off">Think: Kapalı</option>
+            <option value="high">Think: Yüksek</option>
+          </select>
           <select id="lora-select" class="select-clean hidden" aria-label="LoRA kaseti"></select>
         </div>
         <div class="topbar-right">
@@ -81,7 +86,7 @@
         <button id="error-banner-close" class="icon-btn-sm" type="button" aria-label="Uyarıyı kapat">×</button>
       </div>
 
-      <main id="messages" class="messages" aria-live="polite">
+      <main id="messages" class="messages">
         <div id="empty-state" class="empty-state">
           <h1 class="empty-title">ARGUS</h1>
           <p id="empty-sub" class="empty-sub">Yerel adaptif çıkarım çalışma zamanı</p>
@@ -98,6 +103,7 @@
             +
             <input id="img-input" type="file" accept="image/*" hidden>
           </label>
+          <button id="web-btn" type="button" class="web-btn" aria-pressed="false" title="Web araması (isteğe bağlı)">Web</button>
           <textarea id="prompt" rows="1" placeholder="Bir mesaj yazın…" autocomplete="off" aria-label="Mesaj"></textarea>
           <button id="send-btn" type="submit" class="send-btn" title="Gönder" aria-label="Gönder">↑</button>
         </form>

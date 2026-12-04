@@ -530,6 +530,61 @@ a:focus-visible {
 
 .turn-meta .k-tag { color: var(--accent); }
 
+.web-sources {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.web-source-link {
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  transition: border-color 180ms ease, color 180ms ease;
+}
+
+.web-source-link:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.web-btn {
+  height: 40px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.web-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.web-btn.active {
+  border-color: var(--accent);
+  background: rgba(229, 169, 76, 0.14);
+  color: var(--accent);
+}
+
 .regen-btn {
   background: transparent;
   border: 1px solid var(--border);

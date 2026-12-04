@@ -11,7 +11,7 @@ use crate::capabilities::{
     QuantInventory, RecurrentKind, RecurrentTopology, StructuralTraits, VisionCapability,
 };
 use crate::error::Result;
-use crate::gguf_reader::{parse_gguf_header, MetaVal};
+use crate::gguf_reader::{parse_gguf_model, MetaVal};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GgufLayout {
@@ -27,6 +27,14 @@ pub struct GgufLayout {
     pub moe_total_mib: f64,
     pub non_moe_mib: f64,
     pub gpu_non_moe_mib: f64,
+    #[serde(default)]
+    pub ple_mib: f64,
+    #[serde(default)]
+    pub mtp_non_moe_mib: f64,
+    #[serde(default)]
+    pub mtp_moe_mib: f64,
+    #[serde(default)]
+    pub shard_count: usize,
     pub moe_layers_mib: Vec<f64>,
     pub p3_arena_mib: f64,
     pub kv_elems_per_token: u64,
@@ -95,13 +103,13 @@ fn parse_blk_index(name: &str) -> Option<usize> {
     name.split('.').nth(1)?.parse::<usize>().ok()
 }
 
-/// Inspect a GGUF v2/v3 header and compute both legacy `GgufLayout` fields and composable `ModelCapabilities`.
+/// Inspect a single-file or multi-shard GGUF v2/v3 model and compute `GgufLayout` + `ModelCapabilities`.
 pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<GgufLayout> {
-    let parsed = parse_gguf_header(path, include_tensor_shapes)?;
+    let parsed = parse_gguf_model(path, include_tensor_shapes)?;
     let meta = parsed.meta;
-    let mut tensors = parsed.tensors;
+    let tensors = parsed.sized_tensors;
     let tensor_shapes = parsed.tensor_shapes;
-    let tail_limit = parsed.file_len.saturating_sub(parsed.data_start);
+    let shard_count = parsed.shard_count;
 
     let get_str = |k: &str| -> Option<String> {
         match meta.get(k) {
@@ -120,12 +128,6 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     let arch = get_str("general.architecture").unwrap_or_default();
     let block_count_meta = get_int(&format!("{arch}.block_count"), 0).max(0) as usize;
 
-    tensors.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-
     let nextn_meta = get_int(&format!("{arch}.nextn_predict_layers"), 0) > 0;
     let has_mtp = nextn_meta || tensors.iter().any(|(_, name, _)| name.contains(".nextn."));
     let has_output_weight = tensors.iter().any(|(_, name, _)| name == "output.weight");
@@ -135,10 +137,16 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     let has_kv_sharing = tensors
         .iter()
         .any(|(_, name, _)| name.contains("kv_shared"));
+    let has_indexer_tensors = tensors
+        .iter()
+        .any(|(_, name, _)| name.contains(".index_k_proj.") || name.contains(".attn_idx_"));
 
     let mut non_moe_bytes: u64 = 0;
     let mut embd_bytes: u64 = 0;
     let mut lm_head_bytes: u64 = 0;
+    let mut ple_bytes: u64 = 0;
+    let mut mtp_non_moe_bytes: u64 = 0;
+    let mut mtp_moe_bytes: u64 = 0;
     let mut moe_by_layer: BTreeMap<usize, u64> = BTreeMap::new();
     let mut moe_weight_types: BTreeSet<u32> = BTreeSet::new();
     let mut moe_weight_bytes_total: u64 = 0;
@@ -152,21 +160,28 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     let mut layers_with_deltanet: BTreeSet<usize> = BTreeSet::new();
     let mut has_shared_expert = false;
 
-    for (idx, (off, name, ttype)) in tensors.iter().enumerate() {
-        let nxt = if idx + 1 < tensors.len() {
-            tensors[idx + 1].0
-        } else {
-            (*off).max(tail_limit)
-        };
-        let sz = nxt.saturating_sub(*off);
-        if name.contains(".nextn.")
-            || (block_count_meta > 0 && name.starts_with(&format!("blk.{block_count_meta}.")))
-        {
+    for &(sz, ref name, ttype) in &tensors {
+        let blk_idx = parse_blk_index(name);
+        let is_mtp_tensor = name.contains(".nextn.")
+            || (block_count_meta > 0 && blk_idx.is_some_and(|il| il >= block_count_meta));
+        if is_mtp_tensor {
+            if name.contains("_exps.") {
+                mtp_moe_bytes = mtp_moe_bytes.saturating_add(sz);
+            } else {
+                mtp_non_moe_bytes = mtp_non_moe_bytes.saturating_add(sz);
+            }
+            continue;
+        }
+        // PLE N-gram tables (`per_layer_token_embd.*`, up to 14-21 GiB on Qwen4) are host/lazy-mmap
+        // input tables (`LLM_TENSOR_LAYER_INPUT` / `TENSOR_READ_LAZY`) and MUST NOT inflate GPU VRAM
+        // or eager RAM weight budgets.
+        if name.starts_with("per_layer_token_embd.") {
+            ple_bytes = ple_bytes.saturating_add(sz);
             continue;
         }
         let is_weight = name.ends_with(".weight");
         if name.contains("_exps.") && name.starts_with("blk.") {
-            if let Some(il) = parse_blk_index(name) {
+            if let Some(il) = blk_idx {
                 if block_count_meta == 0 || il < block_count_meta {
                     *moe_by_layer.entry(il).or_insert(0) += sz;
                     let lp = layer_map.entry(il).or_insert_with(|| LayerWeightProfile {
@@ -176,13 +191,13 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
                     lp.moe_bytes = lp.moe_bytes.saturating_add(sz);
                     lp.has_routed_moe = true;
                     if is_weight {
-                        moe_weight_types.insert(*ttype);
+                        moe_weight_types.insert(ttype);
                         moe_weight_bytes_total = moe_weight_bytes_total.saturating_add(sz);
-                        if *ttype == 2 || *ttype == 12 {
+                        if ttype == 2 || ttype == 12 {
                             moe_weight_bytes_repackable =
                                 moe_weight_bytes_repackable.saturating_add(sz);
                         }
-                        quants.moe_exps.record(*ttype, sz);
+                        quants.moe_exps.record(ttype, sz);
                     }
                 }
             }
@@ -193,19 +208,19 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
         if name.starts_with("token_embd.") {
             embd_bytes = embd_bytes.saturating_add(sz);
             if is_weight {
-                quants.embd.record(*ttype, sz);
+                quants.embd.record(ttype, sz);
             }
             continue;
         }
         if name == "output.weight" || name.starts_with("output.") {
             lm_head_bytes = lm_head_bytes.saturating_add(sz);
             if is_weight {
-                quants.lm_head.record(*ttype, sz);
+                quants.lm_head.record(ttype, sz);
             }
             continue;
         }
 
-        if let Some(il) = parse_blk_index(name) {
+        if let Some(il) = blk_idx {
             if block_count_meta > 0 && il >= block_count_meta {
                 continue;
             }
@@ -220,27 +235,27 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
                     layers_with_deltanet.insert(il);
                 }
                 if is_weight {
-                    quants.ssm.record(*ttype, sz);
+                    quants.ssm.record(ttype, sz);
                 }
             } else if name.contains(".time_mix_") || name.contains(".wkv") {
                 lp.ssm_bytes = lp.ssm_bytes.saturating_add(sz);
                 layers_with_wkv.insert(il);
                 if is_weight {
-                    quants.ssm.record(*ttype, sz);
+                    quants.ssm.record(ttype, sz);
                 }
             } else if name.contains(".shortconv.") {
                 lp.ssm_bytes = lp.ssm_bytes.saturating_add(sz);
                 layers_with_shortconv.insert(il);
                 if is_weight {
-                    quants.ssm.record(*ttype, sz);
+                    quants.ssm.record(ttype, sz);
                 }
             } else if name.contains("_shexp.") {
                 lp.shared_bytes = lp.shared_bytes.saturating_add(sz);
                 has_shared_expert = true;
                 if is_weight {
-                    quants.shared_ffn.record(*ttype, sz);
+                    quants.shared_ffn.record(ttype, sz);
                 }
-            } else if name.contains(".attn_") {
+            } else if name.contains(".attn_") || name.contains(".index_") {
                 lp.attn_bytes = lp.attn_bytes.saturating_add(sz);
                 if name.contains(".attn_k.")
                     || name.contains(".attn_v.")
@@ -251,21 +266,21 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
                     layers_with_attn_kv.insert(il);
                 }
                 if is_weight {
-                    quants.attn.record(*ttype, sz);
+                    quants.attn.record(ttype, sz);
                 }
             } else if name.contains(".ffn_") {
                 lp.dense_ffn_bytes = lp.dense_ffn_bytes.saturating_add(sz);
                 if is_weight {
-                    quants.dense_ffn.record(*ttype, sz);
+                    quants.dense_ffn.record(ttype, sz);
                 }
             } else {
                 lp.other_bytes = lp.other_bytes.saturating_add(sz);
                 if is_weight {
-                    quants.other.record(*ttype, sz);
+                    quants.other.record(ttype, sz);
                 }
             }
         } else if is_weight {
-            quants.other.record(*ttype, sz);
+            quants.other.record(ttype, sz);
         }
     }
 
@@ -359,6 +374,21 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
         Some(MetaVal::IntArray(v)) => Some(v.as_slice()),
         _ => None,
     };
+    let recurrent_layers_arr = match meta.get(&format!("{arch}.attention.recurrent_layers")) {
+        Some(MetaVal::IntArray(v)) => Some(v.as_slice()),
+        _ => None,
+    };
+    let indexer_head_size =
+        get_int(&format!("{arch}.attention.indexer.key_length"), 0).max(0) as u64;
+    let indexer_top_k = get_int(&format!("{arch}.attention.indexer.top_k"), 0).max(0) as u64;
+    let has_compress_ratios = match meta.get(&format!("{arch}.attention.compress_ratios")) {
+        Some(MetaVal::IntArray(v)) => v.iter().any(|&r| r > 1),
+        Some(MetaVal::Int(v)) => *v > 1,
+        _ => false,
+    };
+    let has_sparse_indexer = indexer_head_size > 0 || has_indexer_tensors;
+    let hyper_connection_count =
+        get_int(&format!("{arch}.hyper_connection.count"), 0).max(0) as u64;
 
     let head_count = get_int(&format!("{arch}.attention.head_count"), 0).max(0) as u64;
     let head_kv_key = format!("{arch}.attention.head_count_kv");
@@ -438,9 +468,14 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
                 || layers_with_wkv.contains(&il)
                 || layers_with_shortconv.contains(&il);
             let h_kv = head_kv(il);
-            let layer_is_rec = tensor_is_rec
-                || (any_recurrent_signal && h_kv == 0 && !layers_with_attn_kv.contains(&il))
-                || (any_recurrent_signal && fa_interval > 0 && (il + 1) % fa_interval != 0);
+            let meta_is_rec = recurrent_layers_arr
+                .and_then(|arr| arr.get(il).copied())
+                .map(|v| v != 0);
+            let layer_is_rec = meta_is_rec.unwrap_or_else(|| {
+                tensor_is_rec
+                    || (any_recurrent_signal && h_kv == 0 && !layers_with_attn_kv.contains(&il))
+                    || (any_recurrent_signal && fa_interval > 0 && (il + 1) % fa_interval != 0)
+            });
 
             if layer_is_rec {
                 lp.is_recurrent = true;
@@ -560,6 +595,17 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
     let total_weight_mib =
         ((non_moe_bytes.saturating_add(moe_by_layer.values().copied().sum::<u64>())) as f64)
             / 1_048_576.0;
+    let ple_mib = (ple_bytes as f64) / 1_048_576.0;
+    let mtp_non_moe_mib = (mtp_non_moe_bytes as f64) / 1_048_576.0;
+    let mtp_moe_mib = (mtp_moe_bytes as f64) / 1_048_576.0;
+    let indexer_kpool_row = if has_compress_ratios { 2u64 } else { 1u64 };
+    let indexer_kv_elems_per_token = if has_sparse_indexer && indexer_head_size > 0 {
+        (full_attn_layers as u64)
+            .saturating_mul(indexer_head_size)
+            .saturating_mul(indexer_kpool_row)
+    } else {
+        0
+    };
 
     let capabilities = ModelCapabilities {
         arch_raw: arch.clone(),
@@ -577,6 +623,10 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
             head_dim_v_swa: v_len_swa,
             full_attention_interval: fa_interval,
             has_kv_sharing,
+            has_sparse_indexer,
+            indexer_head_size,
+            indexer_top_k,
+            indexer_kv_elems_per_token,
             kv_elems_per_token,
             swa_kv_elems_fixed,
         },
@@ -600,7 +650,12 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
             loop_end: if has_loop { loop_end_raw } else { -1 },
             loop_count: if has_loop { loop_count_raw } else { 1 },
             has_per_layer_embd,
+            ple_mib,
+            hyper_connection_count,
             has_mtp_nextn: has_mtp,
+            mtp_non_moe_mib,
+            mtp_moe_mib,
+            shard_count,
             has_output_weight,
             context_length_train,
             vocab_size,
@@ -644,9 +699,13 @@ pub fn inspect_gguf_layout(path: &Path, include_tensor_shapes: bool) -> Result<G
         moe_total_mib,
         non_moe_mib: (non_moe_bytes as f64) / 1_048_576.0,
         gpu_non_moe_mib: (gpu_non_moe_bytes as f64) / 1_048_576.0,
+        ple_mib,
+        mtp_non_moe_mib,
+        mtp_moe_mib,
+        shard_count,
         moe_layers_mib,
         p3_arena_mib,
-        kv_elems_per_token,
+        kv_elems_per_token: kv_elems_per_token.saturating_add(indexer_kv_elems_per_token),
         swa_kv_elems_fixed,
         sliding_window: swa_window,
         loop_start: if has_loop { loop_start_raw } else { -1 },

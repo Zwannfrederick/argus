@@ -161,7 +161,7 @@ struct ArgusP3UploadItem {
 };
 using ArgusP3PostCopyFn = void (*)(ggml_tensor * host_tensor, int layer_idx, bool release_overflow);
 
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
 ArgusP3Dma * argus_p3_dma_create();
 void         argus_p3_dma_destroy(ArgusP3Dma * dma);
 void         argus_p3_dma_submit(ArgusP3Dma * dma, int slot, int layer_idx,

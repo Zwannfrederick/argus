@@ -241,7 +241,7 @@ inline ArgusDecodeProfileSnapshot argus_decode_profile_snapshot() {
 
 struct ArgusCudaProfRing;
 
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
 ArgusCudaProfRing * argus_cuda_prof_create();
 void                argus_cuda_prof_destroy(ArgusCudaProfRing * ring);
 int                 argus_cuda_prof_begin(void * ctx, struct ggml_backend * backend, uint8_t tag);

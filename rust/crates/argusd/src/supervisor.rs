@@ -541,6 +541,11 @@ pub fn probe_capabilities_from_props(
         .and_then(|m| m.get("vision"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let backend_kind = argus
+        .and_then(|a| a.get("backend"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let supports_adaptive_mtp = argus.and_then(|a| a.get("adaptive_mtp")).is_some();
     BackendCapabilities {
         protocol_version: 1,
         binary_path,
@@ -550,6 +555,8 @@ pub fn probe_capabilities_from_props(
         supports_native_voc,
         supports_profile_reset: libargus,
         vision,
+        backend_kind,
+        supports_adaptive_mtp,
     }
 }
 

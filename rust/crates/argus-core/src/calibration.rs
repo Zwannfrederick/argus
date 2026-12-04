@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::command::{read_binary_build_fingerprint, PINNED_UPSTREAM_LLAMA_REV};
 use crate::config::{runtime_dir, ArgusConfig};
 use crate::error::Result;
 use crate::gguf::GgufLayout;
@@ -86,7 +87,9 @@ pub fn compute_model_fingerprint(model_path: &Path, layout: &GgufLayout) -> Stri
     format!("mdl-{h:016x}-{file_size}")
 }
 
-/// Fingerprint of the runtime + compiled `llama-server` binary (invalidates on binary rebuild).
+/// Fingerprint of the runtime + compiled `llama-server` binary.
+/// Incorporates CPU ISA, GPU architecture, backend, compiler/runtime version, upstream commit,
+/// and binary size/mtime so cached artifacts & calibration entries invalidate on any axis change.
 pub fn compute_runtime_fingerprint(binary_path: &Path, backend_kind: &str) -> String {
     let (sz, mtime) = fs::metadata(binary_path)
         .map(|m| {
@@ -99,7 +102,27 @@ pub fn compute_runtime_fingerprint(binary_path: &Path, backend_kind: &str) -> St
             (m.len(), mt)
         })
         .unwrap_or((0, 0));
-    format!("argus-{}-{backend_kind}-{sz}-{mtime}", crate::VERSION)
+    if let Some(bfp) = read_binary_build_fingerprint(binary_path) {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in bfp.canonical_cache_key().as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        return format!(
+            "argus-{}-{backend_kind}|prof={}|isa={}|gpu={}|rev={}|bfp={h:016x}|sz={sz}|mt={mtime}",
+            crate::VERSION,
+            bfp.profile,
+            bfp.cpu_isa,
+            bfp.gpu_arch,
+            &bfp.upstream_commit[..bfp.upstream_commit.len().min(12)],
+        );
+    }
+    let isa = crate::hw_discovery::detect_cpu_isa().summary_tag();
+    let rev_short = &PINNED_UPSTREAM_LLAMA_REV[..12];
+    format!(
+        "argus-{}-{backend_kind}|isa={isa}|rev={rev_short}|sz={sz}|mt={mtime}",
+        crate::VERSION
+    )
 }
 
 pub struct CalibrationKeyInputs<'a> {

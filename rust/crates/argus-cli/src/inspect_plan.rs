@@ -69,8 +69,15 @@ pub fn run_inspect(path: &Path, shapes: bool, base_model: Option<&Path>, as_json
                         !layout.has_output_weight
                     );
                     println!(
-                        "Weights: non-MoE={:.1} MiB | MoE={:.1} MiB | P3 arena={:.1} MiB | Recurrent state={:.2} MiB",
-                        layout.gpu_non_moe_mib, layout.moe_total_mib, layout.p3_arena_mib, rs_mib
+                        "Weights: non-MoE={:.1} MiB | MoE={:.1} MiB | PLE={:.1} MiB | MTP={:.1}+{:.1} MiB | P3 arena={:.1} MiB | Recurrent state={:.2} MiB | Shards={}",
+                        layout.gpu_non_moe_mib,
+                        layout.moe_total_mib,
+                        layout.ple_mib,
+                        layout.mtp_non_moe_mib,
+                        layout.mtp_moe_mib,
+                        layout.p3_arena_mib,
+                        rs_mib,
+                        layout.shard_count.max(1)
                     );
                     println!(
                         "Quants: {} (dense_repack={:.2}, moe_repack={:.2}, embedding_only={}, projector={})",
@@ -104,8 +111,11 @@ pub struct PlanArgs {
     pub num_ctx: Option<u32>,
     pub kv_cache_type: Option<String>,
     pub load_mode: Option<String>,
+    pub lazy_mode: Option<String>,
     pub no_host: Option<bool>,
     pub device: Option<String>,
+    pub gpu_device: Option<String>,
+    pub adaptive_mtp: bool,
     pub ngl: Option<i32>,
     pub no_vision: bool,
     pub tuning_mode: Option<String>,
@@ -147,11 +157,20 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
     if let Some(lm) = args.load_mode {
         cfg.load_mode = Some(lm);
     }
+    if let Some(lz) = args.lazy_mode {
+        cfg.lazy_mode = Some(lz);
+    }
     if let Some(nh) = args.no_host {
         cfg.no_host = Some(nh);
     }
     if let Some(dev) = args.device {
         cfg.device_mode = dev;
+    }
+    if let Some(gd) = args.gpu_device {
+        cfg.gpu_device = Some(gd);
+    }
+    if args.adaptive_mtp {
+        cfg.adaptive_mtp = true;
     }
     if let Some(n) = args.ngl {
         cfg.n_gpu_layers = Some(n);
@@ -172,17 +191,10 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
     };
 
     let gpu = if let Some(fv) = args.free_vram_mib {
-        GpuTelemetry {
-            available: fv > 0.0,
-            all_suspended: false,
-            source: "simulated".into(),
-            gpus: Vec::new(),
-            used_mib: 0.0,
-            free_mib: fv,
-            total_mib: fv,
-            utilization_pct: 0.0,
-            gpu_name: "Simulated GPU".into(),
-        }
+        let sim_backend =
+            argus_core::hw_discovery::GpuBackendKind::parse_device_mode(&cfg.device_mode)
+                .unwrap_or(argus_core::hw_discovery::GpuBackendKind::Cuda);
+        GpuTelemetry::simulated(fv, sim_backend, false)
     } else {
         collect_host_telemetry(false).gpu
     };
@@ -227,9 +239,10 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
                 );
                 if let Some(ref pl) = lp.placement {
                     println!(
-                        "Mod: {:?} ({}) | ngl={}/{} | VRAM idle={:.1} MiB, peak={:.1} MiB, kalan={:.1} MiB | RS={:.1} MiB",
+                        "Mod: {:?} ({}|{}) | ngl={}/{} | VRAM idle={:.1} MiB, peak={:.1} MiB, kalan={:.1} MiB | RS={:.1} MiB",
                         pl.mode,
                         pl.architecture_class,
+                        pl.memory_regime.as_str(),
                         pl.n_gpu_layers,
                         pl.total_layers,
                         pl.estimated_idle_vram_mib,
@@ -238,11 +251,13 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
                         pl.recurrent_state_mib,
                     );
                     println!(
-                        "Detay: ncmoe={:?}, kv_offload={}, p3_buf={}, load_mode={:?}, no_host={}, no_mmproj_offload={}",
+                        "Detay: ncmoe={:?}, kv_offload={}, p3_buf={}, load_mode={:?}, lazy_mode={:?}, mtp={:?}, no_host={}, no_mmproj_offload={}",
                         pl.n_cpu_moe,
                         pl.kv_offload,
                         pl.p3_buffers,
                         pl.load_mode,
+                        pl.lazy_mode,
+                        pl.mtp_placement,
                         pl.no_host,
                         pl.no_mmproj_offload,
                     );

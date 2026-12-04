@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::gguf::{inspect_gguf_layout, GgufLayout};
+use crate::gguf_reader::total_model_disk_bytes;
 
 const EXCLUDED_PREFIXES: &[&str] = &["mmproj-", "mtp-", "dspark-", "dflash-"];
 /// Allow small dedicated embedding models (~20–90 MiB) while skipping tiny helper files.
@@ -26,11 +27,154 @@ pub struct LocalModelInfo {
     pub is_embedding: bool,
     pub moe_q4_0: bool,
     pub has_vision: bool,
+    #[serde(default)]
+    pub has_mtp: bool,
     pub active: bool,
+}
+
+/// Detect whether a filename is a non-first GGUF split shard (`*-00002-of-0000N.gguf`).
+pub fn is_secondary_gguf_shard(fname_lower: &str) -> bool {
+    let Some(stem) = fname_lower.strip_suffix(".gguf") else {
+        return false;
+    };
+    let Some((left, total_s)) = stem.rsplit_once("-of-") else {
+        return false;
+    };
+    let Some((_, idx_s)) = left.rsplit_once('-') else {
+        return false;
+    };
+    if idx_s.len() != 5 || total_s.len() != 5 {
+        return false;
+    }
+    matches!((idx_s.parse::<u32>(), total_s.parse::<u32>()), (Ok(i), Ok(n)) if i > 1 && n > 1 && i <= n)
+}
+
+/// Find a sibling sidecar `mtp-*.gguf` file matching a model (e.g. `mtp-gemma-4-26B-Q8_0.gguf`).
+pub fn match_mtp_for_model(model_path: &Path) -> Option<String> {
+    let parent = model_path.parent()?;
+    if !parent.is_dir() {
+        return None;
+    }
+    let low = model_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let model_tokens = extract_model_family_tokens(&low);
+    if model_tokens.is_empty() {
+        return None;
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = fs::read_dir(parent) {
+        let mut items: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        items.sort();
+        for p in items {
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if p.is_file() && fname.starts_with("mtp") && fname.ends_with(".gguf") {
+                candidates.push(p);
+            } else if p.is_dir() && fname.starts_with("mtp") {
+                if let Ok(sub) = fs::read_dir(&p) {
+                    let mut sub_items: Vec<PathBuf> = sub.flatten().map(|e| e.path()).collect();
+                    sub_items.sort();
+                    for sp in sub_items {
+                        if sp.is_file()
+                            && sp
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.eq_ignore_ascii_case("gguf"))
+                                .unwrap_or(false)
+                        {
+                            candidates.push(sp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let scored: Vec<(usize, PathBuf)> = candidates
+        .into_iter()
+        .filter_map(|p| {
+            let n = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mut cand_tokens = extract_model_family_tokens(&n);
+            if p.parent() != Some(parent) {
+                if let Some(pn) = p
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .and_then(|s| s.to_str())
+                {
+                    cand_tokens.extend(extract_model_family_tokens(&pn.to_ascii_lowercase()));
+                }
+            }
+            if cand_tokens.is_empty() {
+                return None;
+            }
+            cand_tokens
+                .is_subset(&model_tokens)
+                .then_some((cand_tokens.len(), p))
+        })
+        .collect();
+    if scored.is_empty() {
+        return None;
+    }
+    let best = scored.iter().map(|(s, _)| *s).max().unwrap_or(0);
+    let mut matched: Vec<PathBuf> = scored
+        .into_iter()
+        .filter(|(s, _)| *s == best)
+        .map(|(_, p)| p)
+        .collect();
+    matched.sort_by_key(|p| {
+        let n = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let rank = if n.contains("q8_0") {
+            0u8
+        } else if n.contains("q4_k") || n.contains("q4_0") {
+            1
+        } else if n.contains("bf16") || n.contains("f16") {
+            2
+        } else {
+            3
+        };
+        let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(u64::MAX);
+        (rank, sz)
+    });
+    matched.first().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Find a sibling `mmproj` GGUF matching a vision-capable model, preferring Q8_0 > F16 > BF16.
 pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
+    let base_embd_dim = inspect_gguf_layout(model_path, false)
+        .ok()
+        .map(|l| l.capabilities.structure.embd_dim)
+        .filter(|&d| d > 0);
+    match_mmproj_for_model_with_inspector(model_path, base_embd_dim, |p| {
+        inspect_gguf_layout(p, false).ok()
+    })
+}
+
+fn match_mmproj_for_model_with_inspector<F>(
+    model_path: &Path,
+    base_embd_dim: Option<u64>,
+    mut inspect: F,
+) -> Option<String>
+where
+    F: FnMut(&Path) -> Option<GgufLayout>,
+{
     let parent = model_path.parent()?;
     if !parent.is_dir() {
         return None;
@@ -80,17 +224,13 @@ pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
     if model_tokens.is_empty() {
         return None;
     }
-    let base_embd_dim = inspect_gguf_layout(model_path, false)
-        .ok()
-        .map(|l| l.capabilities.structure.embd_dim)
-        .filter(|&d| d > 0);
 
     let scored: Vec<(usize, PathBuf)> = candidates
         .into_iter()
         .filter_map(|p| {
             // Primary signal: when both GGUF headers are real & declare dimensions, reject mismatched clip projection_dim!
             let mut metadata_bonus = 0usize;
-            if let Ok(mm_layout) = inspect_gguf_layout(&p, false) {
+            if let Some(mm_layout) = inspect(&p) {
                 let vis = &mm_layout.capabilities.vision;
                 if !vis.is_projector_file {
                     return None;
@@ -164,6 +304,7 @@ pub fn match_mmproj_for_model(model_path: &Path) -> Option<String> {
 fn extract_model_family_tokens(raw: &str) -> BTreeSet<String> {
     const STOP_TOKENS: &[&str] = &[
         "mmproj",
+        "mtp",
         "gguf",
         "it",
         "instruct",
@@ -270,6 +411,7 @@ where
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if !fname.ends_with(".gguf")
+                || is_secondary_gguf_shard(&fname)
                 || EXCLUDED_PREFIXES.iter().any(|pre| fname.starts_with(pre))
             {
                 continue;
@@ -280,7 +422,8 @@ where
             let Ok(sz) = fs::metadata(&rp).map(|m| m.len()) else {
                 continue;
             };
-            if sz < MIN_MODEL_BYTES || !seen.insert(rp.clone()) {
+            let total_bytes = total_model_disk_bytes(&rp).max(sz);
+            if total_bytes < MIN_MODEL_BYTES || !seen.insert(rp.clone()) {
                 continue;
             }
             let Some(layout) = inspect(&rp) else {
@@ -299,10 +442,14 @@ where
             let is_recurrent = layout.capabilities.has_recurrent();
             let is_embedding = layout.capabilities.embedding.is_embedding_only;
             let is_moe = layout.capabilities.has_routed_moe() || !layout.moe_layers_mib.is_empty();
+            let base_embd_dim = (layout.capabilities.structure.embd_dim > 0)
+                .then_some(layout.capabilities.structure.embd_dim);
+            let has_vision =
+                match_mmproj_for_model_with_inspector(&rp, base_embd_dim, &mut inspect).is_some();
             items.push(LocalModelInfo {
                 name,
                 path: rp.to_string_lossy().into_owned(),
-                size_gib: ((sz as f64 / 1_073_741_824.0) * 100.0).round() / 100.0,
+                size_gib: ((total_bytes as f64 / 1_073_741_824.0) * 100.0).round() / 100.0,
                 architecture: if layout.architecture.is_empty() {
                     "unknown".into()
                 } else {
@@ -314,7 +461,8 @@ where
                 is_recurrent,
                 is_embedding,
                 moe_q4_0: layout.moe_q4_0,
-                has_vision: match_mmproj_for_model(&rp).is_some(),
+                has_vision,
+                has_mtp: layout.has_mtp || match_mtp_for_model(&rp).is_some(),
                 active: is_active,
             });
         }

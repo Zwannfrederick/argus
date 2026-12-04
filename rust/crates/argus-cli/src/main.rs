@@ -166,8 +166,11 @@ async fn main() {
             num_ctx,
             kv_cache_type,
             load_mode,
+            lazy_mode,
             no_host,
             device,
+            gpu_device,
+            adaptive_mtp,
             ngl,
             no_vision,
             tuning_mode,
@@ -186,8 +189,11 @@ async fn main() {
                 num_ctx,
                 kv_cache_type,
                 load_mode,
+                lazy_mode,
                 no_host,
                 device,
+                gpu_device,
+                adaptive_mtp,
                 ngl,
                 no_vision,
                 tuning_mode,
@@ -579,15 +585,18 @@ async fn main() {
             vram_reserve_mib,
             p3_buffers,
             load_mode,
+            lazy_mode,
             no_host,
             ubatch_size,
             voc_dir,
             cuda_graph_ext,
+            adaptive_mtp,
             decode_profile,
             p3_unrepack_threads,
             p3_coalesce,
             dynamic_k_policy,
             device,
+            gpu_device,
             ngl,
             no_vision,
             tuning_mode,
@@ -648,6 +657,9 @@ async fn main() {
             if let Some(lm) = load_mode {
                 cfg.load_mode = Some(lm);
             }
+            if let Some(lz) = lazy_mode {
+                cfg.lazy_mode = Some(lz);
+            }
             if let Some(nh) = no_host {
                 cfg.no_host = Some(nh);
             }
@@ -659,6 +671,9 @@ async fn main() {
             }
             if let Some(cg) = cuda_graph_ext {
                 cfg.cuda_graph_ext = cg;
+            }
+            if adaptive_mtp {
+                cfg.adaptive_mtp = true;
             }
             if let Some(dp) = decode_profile {
                 cfg.decode_profile = dp;
@@ -674,6 +689,9 @@ async fn main() {
             }
             if let Some(dev) = device {
                 cfg.device_mode = dev;
+            }
+            if let Some(gd) = gpu_device {
+                cfg.gpu_device = Some(gd);
             }
             if let Some(n) = ngl {
                 cfg.n_gpu_layers = Some(n);

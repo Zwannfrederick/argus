@@ -152,7 +152,7 @@ fn pick_ephemeral_port() -> Result<u16, String> {
 
 fn current_gpu_temp_c() -> Option<u32> {
     discover_hardware_profile(true)
-        .primary_cuda_gpu()
+        .primary_gpu()
         .and_then(|g| g.temperature_c)
 }
 
@@ -463,7 +463,7 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
     let allow_wake = opts.mode != "safe";
     let hw = discover_hardware_profile(allow_wake);
     let ddr_bw_gbs = measure_ddr_bandwidth_gbs();
-    let pcie_bw_gbs = hw.primary_cuda_gpu().map(|g| g.pcie_max_bw_gbs);
+    let pcie_bw_gbs = hw.primary_gpu().map(|g| g.pcie_max_bw_gbs);
 
     let bin =
         resolve_llama_server_binary(cfg.llama_server_bin.as_deref(), opts.repo_root.as_deref());

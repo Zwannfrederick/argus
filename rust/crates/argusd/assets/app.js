@@ -16,6 +16,7 @@
     chatList: document.getElementById("chat-list"),
     modelSelect: document.getElementById("model-select"),
     routingSelect: document.getElementById("routing-select"),
+    thinkSelect: document.getElementById("think-select"),
     loraSelect: document.getElementById("lora-select"),
     metricsBtn: document.getElementById("metrics-btn"),
     statusDot: document.getElementById("status-dot"),
@@ -35,6 +36,7 @@
     emptyState: document.getElementById("empty-state"),
     emptySub: document.getElementById("empty-sub"),
     composer: document.getElementById("composer"),
+    webBtn: document.getElementById("web-btn"),
     prompt: document.getElementById("prompt"),
     sendBtn: document.getElementById("send-btn"),
     imgBtn: document.getElementById("img-btn"),
@@ -43,13 +45,49 @@
     imageStorageNote: document.getElementById("image-storage-note"),
   };
 
+  const PREFS_KEY = "argus_ui_prefs_v1";
   let chats = loadChats();
   let activeId = chats[0]?.id || null;
   let pendingImgs = [];
   let streaming = false;
+  let statusInFlight = false;
   let loadedLoras = [];
   let activeModelPath = "";
   let storageWarned = false;
+  let webSearchOn = false;
+
+  function loadPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+      if (p && typeof p === "object") {
+        if (typeof p.think === "string" && ["off", "low", "high"].includes(p.think) && el.thinkSelect) {
+          el.thinkSelect.value = p.think;
+        }
+        if (typeof p.web === "boolean") {
+          webSearchOn = p.web;
+        }
+      }
+    } catch {}
+    syncWebBtn();
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({
+        think: el.thinkSelect ? el.thinkSelect.value : "low",
+        web: webSearchOn,
+      }));
+    } catch {}
+  }
+
+  function syncWebBtn() {
+    if (!el.webBtn) return;
+    el.webBtn.classList.toggle("active", webSearchOn);
+    el.webBtn.setAttribute("aria-pressed", webSearchOn ? "true" : "false");
+    el.webBtn.title = webSearchOn
+      ? "Web araması AÇIK (DuckDuckGo)"
+      : "Web araması KAPALI (tıklayarak aç)";
+  }
 
   function showError(msg) {
     if (!msg) return;
@@ -160,6 +198,15 @@
   function formatMeta(m) {
     if (!m) return "";
     const parts = [];
+    if (m.web_searching) parts.push('<span class="k-tag">Web\'de aranıyor…</span>');
+    else if (Array.isArray(m.web_sources) && m.web_sources.length) {
+      parts.push(`<span class="k-tag">Web (${m.web_sources.length} kaynak)</span>`);
+    } else if (m.web_error) {
+      parts.push("Web kapalı/hata");
+    }
+    if (m.reasoning_effort && m.reasoning_effort !== "off") {
+      parts.push(`Think:${MD.escapeHtml(m.reasoning_effort)}`);
+    }
     if (m.lora) parts.push(MD.escapeHtml(m.lora));
     if (m.moe_top_k_layers) parts.push(`<span class="k-tag">K=${MD.escapeHtml(m.moe_top_k_layers)}</span>`);
     else if (m.moe_top_k) parts.push(`<span class="k-tag">K=${Number(m.moe_top_k)}</span>`);
@@ -168,6 +215,29 @@
     if (m.tok_s) parts.push(`${Number(m.tok_s).toFixed(1)} tok/s`);
     if (m.cached_n) parts.push(`cache ${Number(m.cached_n)}`);
     return parts.join(" · ");
+  }
+
+  function renderWebSourcesInto(container, sources) {
+    container.innerHTML = "";
+    if (!Array.isArray(sources) || !sources.length) {
+      container.classList.add("hidden");
+      return;
+    }
+    let added = 0;
+    for (const s of sources) {
+      const url = typeof s?.url === "string" ? s.url.trim() : "";
+      if (!/^https?:\/\/[^\s<>"']+$/i.test(url)) continue;
+      const a = document.createElement("a");
+      a.className = "web-source-link";
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = s.title || url;
+      a.title = `${s.title || ""}\n${url}`.trim();
+      container.appendChild(a);
+      added += 1;
+    }
+    container.classList.toggle("hidden", added === 0);
   }
 
   function buildTurnNode(msg, isLastAssistant) {
@@ -203,6 +273,11 @@
       body.className = "body";
       body.innerHTML = MD.renderMarkdown(msg.text || "");
       wrap.appendChild(body);
+
+      const sourcesWrap = document.createElement("div");
+      sourcesWrap.className = "web-sources hidden";
+      renderWebSourcesInto(sourcesWrap, msg.meta?.web_sources);
+      wrap.appendChild(sourcesWrap);
 
       const footer = document.createElement("div");
       footer.className = "turn-footer";
@@ -290,24 +365,103 @@
 
   async function streamAssistantTurn(chat, apiMessages) {
     clearError();
+    if (el.emptyState.parentElement === el.messages) {
+      el.emptyState.remove();
+    }
+    // Remove previous regen button without re-rendering prior turns.
+    el.messages.querySelectorAll(".regen-btn").forEach((b) => b.remove());
+
     const assistantMsg = { role: "assistant", text: "", thinking: "", meta: {} };
     chat.messages.push(assistantMsg);
-    renderMessages();
+    const turnEl = buildTurnNode(assistantMsg, false);
+    el.messages.appendChild(turnEl);
+    el.messages.scrollTop = el.messages.scrollHeight;
 
-    const turnEl = el.messages.lastElementChild;
     const bodyEl = turnEl.querySelector(".body");
+    const sourcesEl = turnEl.querySelector(".web-sources");
+    const footerEl = turnEl.querySelector(".turn-footer");
     const metaEl = turnEl.querySelector(".turn-meta");
     let thinkEl = null;
 
+    const thinkVal = el.thinkSelect ? el.thinkSelect.value : "low";
     const reqBody = {
       messages: apiMessages,
       routing: el.routingSelect.value,
+      reasoning_effort: thinkVal,
+      enable_thinking: thinkVal !== "off",
+      web_search: webSearchOn,
       think_k: 4,
       temperature: 0.6,
-      max_tokens: 2048,
+      max_tokens: 4096,
     };
     if (loadedLoras.length) {
       reqBody.lora_id = Number(el.loraSelect.value);
+    }
+
+    // Coalesce high-frequency SSE token chunks onto animation frames (~65ms Markdown throttle)
+    // so rapid 20+ tok/s streaming never blocks the browser main thread or thrashes layout.
+    let dirtyText = false;
+    let dirtyThink = false;
+    let dirtyMeta = false;
+    let rafId = 0;
+    let lastMdPaint = 0;
+    let flushTimer = 0;
+
+    function flushRender(force) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = 0;
+      }
+      if (!dirtyText && !dirtyThink && !dirtyMeta && !force) return;
+      const nearBottom =
+        el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
+
+      if (dirtyMeta) {
+        metaEl.innerHTML = formatMeta(assistantMsg.meta);
+        renderWebSourcesInto(sourcesEl, assistantMsg.meta.web_sources);
+        dirtyMeta = false;
+      }
+      if (dirtyThink) {
+        if (!thinkEl) {
+          const det = document.createElement("details");
+          det.className = "think-box";
+          det.open = true;
+          det.innerHTML = `<summary>Düşünme</summary><div class="think-body"></div>`;
+          turnEl.insertBefore(det, bodyEl);
+          thinkEl = det.querySelector(".think-body");
+        }
+        thinkEl.textContent = assistantMsg.thinking;
+        dirtyThink = false;
+      }
+      if (dirtyText || force) {
+        const now = performance.now();
+        if (force || now - lastMdPaint >= 65) {
+          bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+          lastMdPaint = now;
+          dirtyText = false;
+        } else if (!flushTimer) {
+          flushTimer = setTimeout(() => {
+            flushTimer = 0;
+            scheduleRender();
+          }, Math.max(16, 65 - (now - lastMdPaint)));
+        }
+      }
+      if (nearBottom) {
+        el.messages.scrollTop = el.messages.scrollHeight;
+      }
+    }
+
+    function scheduleRender() {
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          flushRender(false);
+        });
+      }
     }
 
     setStreaming(true);
@@ -323,7 +477,8 @@
           ? "Sunucu şu an yoğun (kuyruk dolu); lütfen birkaç saniye sonra tekrar deneyin."
           : `İstek başarısız (HTTP ${resp.status}): ${errText.slice(0, 260) || "Bilinmeyen hata"}`;
         assistantMsg.text = `[${friendly}]`;
-        bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+        dirtyText = true;
+        flushRender(true);
         showError(friendly);
         return;
       }
@@ -336,11 +491,16 @@
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
-        const nearBottom = el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 90;
         buf += dec.decode(value, { stream: true });
         const lines = buf.split("\n");
         buf = lines.pop() || "";
-        for (const line of lines) {
+        let hadUpdate = false;
+        for (const rawLine of lines) {
+          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+          if (!line) {
+            evName = "message";
+            continue;
+          }
           if (line.startsWith("event:")) {
             evName = line.slice(6).trim();
           } else if (line.startsWith("data:")) {
@@ -348,44 +508,51 @@
             try { data = JSON.parse(line.slice(5).trim()); } catch { continue; }
             if (evName === "meta") {
               Object.assign(assistantMsg.meta, data);
-              metaEl.innerHTML = formatMeta(assistantMsg.meta);
+              dirtyMeta = true;
+              hadUpdate = true;
             } else if (evName === "thinking") {
               assistantMsg.thinking += data.text || "";
-              if (!thinkEl) {
-                const det = document.createElement("details");
-                det.className = "think-box";
-                det.open = true;
-                det.innerHTML = `<summary>Düşünme</summary><div class="think-body"></div>`;
-                turnEl.insertBefore(det, bodyEl);
-                thinkEl = det.querySelector(".think-body");
-              }
-              thinkEl.textContent = assistantMsg.thinking;
+              dirtyThink = true;
+              hadUpdate = true;
             } else if (evName === "token") {
               assistantMsg.text += data.text || "";
-              bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+              dirtyText = true;
+              hadUpdate = true;
             } else if (evName === "done") {
               Object.assign(assistantMsg.meta, data);
-              metaEl.innerHTML = formatMeta(assistantMsg.meta);
+              delete assistantMsg.meta.web_searching;
+              dirtyMeta = true;
               if (thinkEl) thinkEl.parentElement.open = false;
+              hadUpdate = true;
             } else if (evName === "error") {
               const em = data.message || "bilinmiyor";
               assistantMsg.text += `\n\n[Hata: ${em}]`;
-              bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+              dirtyText = true;
               showError(em);
+              hadUpdate = true;
             }
-            if (nearBottom) el.messages.scrollTop = el.messages.scrollHeight;
           }
         }
+        if (hadUpdate) scheduleRender();
       }
     } catch (err) {
       const msg = `Bağlantı hatası: ${err.message}`;
       assistantMsg.text += `\n\n[${msg}]`;
-      bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+      dirtyText = true;
       showError(msg);
     } finally {
+      delete assistantMsg.meta.web_searching;
+      dirtyMeta = true;
+      flushRender(true);
       setStreaming(false);
+      if (thinkEl) thinkEl.parentElement.open = false;
+      const regen = document.createElement("button");
+      regen.type = "button";
+      regen.className = "regen-btn";
+      regen.textContent = "↻ Yeniden Üret";
+      regen.onclick = () => regenerateLast();
+      footerEl.appendChild(regen);
       saveChats();
-      renderMessages();
       refreshStatus();
     }
   }
@@ -400,7 +567,12 @@
       chat.title = text.slice(0, 42);
       renderChatList();
     }
-    chat.messages.push({ role: "user", text, images: pendingImgs.slice() });
+    const userMsg = { role: "user", text, images: pendingImgs.slice() };
+    chat.messages.push(userMsg);
+    if (el.emptyState.parentElement === el.messages) {
+      el.emptyState.remove();
+    }
+    el.messages.appendChild(buildTurnNode(userMsg, false));
     const apiMessages = buildApiMessages(chat);
 
     pendingImgs = [];
@@ -417,6 +589,9 @@
     if (!chat.messages.length) return;
     if (chat.messages[chat.messages.length - 1].role === "assistant") {
       chat.messages.pop();
+      if (el.messages.lastElementChild?.classList.contains("turn-assistant")) {
+        el.messages.lastElementChild.remove();
+      }
     }
     if (!chat.messages.length) return;
     const apiMessages = buildApiMessages(chat);
@@ -538,6 +713,8 @@
   }
 
   async function refreshStatus() {
+    if (statusInFlight) return;
+    statusInFlight = true;
     try {
       const r = await fetch("/api/status");
       const st = await r.json();
@@ -587,6 +764,8 @@
     } catch {
       el.statusDot.className = "dot offline";
       el.metricsStrip.textContent = "Bağlantı yok";
+    } finally {
+      statusInFlight = false;
     }
   }
 
@@ -696,6 +875,16 @@
   };
 
   el.modelSelect.onchange = () => switchModelOrProfile(el.modelSelect.value, el.vramProfileSelect.value);
+  if (el.thinkSelect) {
+    el.thinkSelect.onchange = savePrefs;
+  }
+  if (el.webBtn) {
+    el.webBtn.onclick = () => {
+      webSearchOn = !webSearchOn;
+      syncWebBtn();
+      savePrefs();
+    };
+  }
 
   el.imgInput.onchange = () => {
     const f = el.imgInput.files?.[0];
@@ -736,7 +925,10 @@
     renderChatList();
     renderMessages();
   }
-  refreshModels();
+  loadPrefs();
   refreshStatus();
-  setInterval(refreshStatus, 8000);
+  refreshModels();
+  setInterval(() => {
+    if (!streaming) refreshStatus();
+  }, 8000);
 })();

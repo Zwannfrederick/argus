@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "argus_cache"
-version = "2.3.0"
+version = "2.4.0"
 description = "ARGUS: General-purpose hardware-adaptive inference runtime for Dense, MoE, Hybrid, SSM, and Embedding models — Rust control plane, auto-tuner, OpenAI gateway, C++/CUDA libargus, and zero-dependency Python SDK"
 readme = "README.md"
 authors = [

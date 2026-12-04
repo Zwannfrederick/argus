@@ -4,7 +4,7 @@ use argus_core::calibration::{
     build_calibration_key_for_config, resolve_calibration_store_path, CalibrationStore,
 };
 use argus_core::command::{
-    binary_has_libargus, default_argus_llama_server, resolve_llama_server_binary,
+    default_argus_llama_server, inspect_binary_backends, resolve_llama_server_binary,
 };
 use argus_core::config::ArgusConfig;
 use argus_core::gguf::inspect_gguf_layout;
@@ -151,15 +151,22 @@ pub fn run_doctor(
                 .unwrap_or_default();
             checks.push(DoctorCheck {
                 name: format!("gpu:{}", g.index),
-                status: if g.cuda_usable || g.runtime_status == "suspended" {
+                status: if g.usable || g.runtime_status == "suspended" {
                     "ok"
                 } else {
                     "warn"
                 }
                 .into(),
                 detail: format!(
-                    "{} {} ({:?}, cuda_usable={}, status={}) VRAM={} {pcie}{temp}",
-                    g.vendor_name, g.name, g.backend, g.cuda_usable, g.runtime_status, vram
+                    "{} {} ({:?}, usable={}, uma={}, backends={:?}, status={}) VRAM={} {pcie}{temp}",
+                    g.vendor_name,
+                    g.name,
+                    g.backend,
+                    g.usable,
+                    g.is_unified_memory,
+                    g.supported_backends,
+                    g.runtime_status,
+                    vram
                 ),
             });
         }
@@ -175,14 +182,17 @@ pub fn run_doctor(
             .arg("--version")
             .output()
             .is_ok();
-    let has_libargus = binary_has_libargus(bin_path, expected_argus.as_deref());
+    let bin_info = inspect_binary_backends(bin_path, expected_argus.as_deref());
     if !has_bin {
         all_ok = false;
     }
     checks.push(DoctorCheck {
         name: "backend_binary".into(),
         status: if has_bin { "ok" } else { "fail" }.into(),
-        detail: format!("{bin} (found={has_bin}, libargus={has_libargus})"),
+        detail: format!(
+            "{bin} (found={has_bin}, backends={:?}, libargus={}, lazy_mode={})",
+            bin_info.compiled_backends, bin_info.has_libargus, bin_info.supports_lazy_mode
+        ),
     });
 
     // 4. Model capabilities, CalibrationStore, & LoRA compatibility check

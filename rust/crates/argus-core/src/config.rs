@@ -19,7 +19,8 @@ pub const LLAMA_KV_CACHE_TYPES: &[&str] = &[
 
 pub const VRAM_PROFILES: &[&str] = &["balanced", "decode", "prefill", "coexist"];
 pub const DYNAMIC_K_POLICIES: &[&str] = &["auto", "fast", "balanced", "deep", "hourglass"];
-pub const DEVICE_MODES: &[&str] = &["auto", "gpu", "cpu"];
+pub const DEVICE_MODES: &[&str] = &["auto", "gpu", "cpu", "cuda", "rocm", "vulkan"];
+pub const LAZY_MODES: &[&str] = &["auto", "on", "off"];
 pub const TUNING_MODES: &[&str] = &["safe", "fast", "comprehensive"];
 pub const QUALITY_MODES: &[&str] = &["exact", "balanced_kv", "fast_k"];
 pub const NUMA_POLICIES: &[&str] = &["distribute", "isolate", "numactl"];
@@ -173,8 +174,16 @@ pub struct ArgusConfig {
     pub max_restarts: u32,
     pub backoff_initial_ms: u64,
     pub backoff_max_ms: u64,
-    /// Execution device policy (`auto`, `gpu`, or `cpu`).
+    /// Execution device policy (`auto`, `gpu`, `cpu`, `cuda`, `rocm`, or `vulkan`).
     pub device_mode: String,
+    /// Optional explicit backend device selector passed to `llama-server --device` (e.g. `CUDA0`, `ROCm0`, `Vulkan0`).
+    pub gpu_device: Option<String>,
+    /// Lazy tensor loading policy for large PLE/N-gram tables (`auto`, `on`, or `off`).
+    pub lazy_mode: Option<String>,
+    /// Opt-in closed-loop Adaptive MTP draft-length controller (`ARGUS_ADAPTIVE_MTP=1`, default OFF).
+    pub adaptive_mtp: bool,
+    /// Optional P3 H2D chunk size override in MiB (`1..=16`, forwarded as `ARGUS_P3_CHUNK_MIB`).
+    pub p3_chunk_mib: Option<u32>,
     /// Optional explicit `-ngl` override (`0` forces CPU-only).
     pub n_gpu_layers: Option<i32>,
     /// Enable/disable multimodal vision projector loading (`false` = `--no-vision`).
@@ -257,6 +266,10 @@ impl Default for ArgusConfig {
             backoff_initial_ms: 1000,
             backoff_max_ms: 30_000,
             device_mode: "auto".into(),
+            gpu_device: None,
+            lazy_mode: None,
+            adaptive_mtp: false,
+            p3_chunk_mib: None,
             n_gpu_layers: None,
             vision_enabled: true,
             tuning_mode: "safe".into(),
@@ -464,6 +477,24 @@ impl ArgusConfig {
                 self.device_mode
             )));
         }
+        if let Some(ref gd) = self.gpu_device {
+            validate_safe_path_str(gd, "gpu_device", true)?;
+        }
+        if let Some(ref lm) = self.lazy_mode {
+            if !LAZY_MODES.contains(&lm.as_str()) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "lazy_mode must be one of {}; got {lm:?}",
+                    LAZY_MODES.join(", ")
+                )));
+            }
+        }
+        if let Some(cm) = self.p3_chunk_mib {
+            if !(1..=16).contains(&cm) {
+                return Err(ArgusError::InvalidConfig(format!(
+                    "p3_chunk_mib must be in 1..=16; got {cm}"
+                )));
+            }
+        }
         if let Some(ngl) = self.n_gpu_layers {
             if !(-1..=1024).contains(&ngl) {
                 return Err(ArgusError::InvalidConfig(format!(
@@ -583,6 +614,20 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("ARGUS_DEVICE_MODE") {
             self.device_mode = v.to_ascii_lowercase();
+        }
+        if let Some(v) = non_empty("ARGUS_GPU_DEVICE") {
+            self.gpu_device = Some(v);
+        }
+        if let Some(v) = non_empty("ARGUS_LAZY_MODE") {
+            self.lazy_mode = Some(v.to_ascii_lowercase());
+        }
+        if let Some(v) = non_empty("ARGUS_ADAPTIVE_MTP") {
+            self.adaptive_mtp = parse_bool("ARGUS_ADAPTIVE_MTP", &v)?;
+        }
+        if let Some(v) = non_empty("ARGUS_P3_CHUNK_MIB") {
+            self.p3_chunk_mib = Some(v.parse::<u32>().map_err(|_| {
+                ArgusError::InvalidConfig(format!("invalid ARGUS_P3_CHUNK_MIB: {v:?}"))
+            })?);
         }
         if let Some(v) = non_empty("ARGUS_N_GPU_LAYERS") {
             self.n_gpu_layers = Some(v.parse::<i32>().map_err(|_| {

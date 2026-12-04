@@ -11,7 +11,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[English](README.md) · [Mimari](docs/architecture.md) · [OpenAI Uyumluluğu](docs/openai-compatibility.md) · [v2.3.0 Çoklu Mimari Ölçümleri](docs/measurements/v230-2026-12-03/SUMMARY.md) · [v2.2.1 MoE Defteri](docs/measurements/v221-2026-12-03/README.md) · [Geçiş Rehberi](docs/MIGRATION_v2.2.md) · [Sürüm Geçmişi](CHANGELOG.md)
+[English](README.md) · [Mimari](docs/architecture.md) · [OpenAI Uyumluluğu](docs/openai-compatibility.md) · [v2.4.0 Faz II/III Doğrulama](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [v2.3.0 Çoklu Mimari Ölçümleri](docs/measurements/v230-2026-12-03/SUMMARY.md) · [v2.2.1 MoE Defteri](docs/measurements/v221-2026-12-03/README.md) · [Geçiş Rehberi](docs/MIGRATION_v2.2.md) · [Sürüm Geçmişi](CHANGELOG.md)
 
 </div>
 
@@ -30,13 +30,49 @@ MoE optimizasyonları (`P3` asenkron DMA prefill, `CPU_REPACK`, katmanlı `K1`/`
 
 ---
 
-## Ölçülen Performans (`v2.3.0`)
+## Backend Uyumluluğu ve Doğrulanmış Donanım Kapsamı (`v2.4.0`)
 
-### Doğrulanan Donanım Kapsamı ve Test Edilmemiş Platformlar
-- **Yalnızca şu donanımda doğrulandı:** **NVIDIA RTX 3050 Ti Laptop GPU (4 GiB GDDR6, anakart PCIe Gen3 ×4 ~3.2 GB/s tavan)** + **Intel Core i5-11300H (4P/8T, AVX-512 VNNI)** + **32 GiB DDR4** (Linux, `nice -n 5`, eşit kalite `temperature=0, seed=42`).
-- **Test Edilmemiş Platformlar (`[TEST EDİLMEDİ]` — performans iddiası YOKTUR):** `>=8 GiB` VRAM GPU'lar (L40S, RTX 4090, GB10 vb.), AMD ROCm, Intel/AMD Vulkan, Apple Metal, unified-memory (UMA) sistemleri ve çoklu GPU kurulumlarında yalnızca mimari soyutlamalar mevcuttur; bu donanımlarda henüz ölçüm yapılmamıştır.
+| Backend / Donanım | Rejimler | Durum | Kanıt Defteri |
+|---|---|---|---|
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **DOĞRULANDI** | [Faz I (4 GB R1)](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Faz II (T4/L4/A100 Qwen4-35B-A3B)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Faz III Sertleştirme](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **Yalnızca CPU (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **DOĞRULANDI** | [Faz I CPU A/B](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Faz III P0](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **DOĞRULANDI** | [Faz I Vulkan `/dev/dri`](docs/measurements/v240-2026-12-04/SUMMARY.md) |
+| **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Planı](docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(fiziksel MI300X doğrulaması tamamlanmadan üretime hazır değildir)* |
+| **NVIDIA Blackwell (`B200` / `RTX 50xx`) ve Apple Metal** | — | **`TEST EDİLMEDİ`** | Fiziksel donanımda henüz test edilmedi |
 
-### 7 Modelli Çoklu Mimari Ölçüm Tablosu ([ham JSON ölçüm defteri](docs/measurements/v230-2026-12-03/SUMMARY.md))
+---
+
+## Ölçülen Performans (`v2.4.0` Canlı Doğrulama ve `v2.3.0` Referansı)
+
+### Öne Çıkan Sonuç: Gerçek 3-Shard `Qwen4-35B-A3B` (`32.90 GB`) — 4 GB VRAM Canlı Doğrulama
+
+Tüketici seviyesi **NVIDIA RTX 3050 Ti Laptop GPU (4 GiB VRAM, PCIe Gen3 ×4)** + **Intel i5-11300H (4P/8T)** + **32 GiB DDR4** üzerinde ARGUS `v2.4.0`, gerçek 3-shard `Qwen4-35B-A3B-Q4_K_M` (`32.90 GB` disk, `10.99 GiB` PLE N-gram tablosu) modelini **`16,384` ayrılan context kapasitesi** (`37–56` tok ölçülen çok turlu sohbet promptları) ile **`20.39–20.83 tok/s`** decode hızında, **`3,064 MiB` pik VRAM (`730 MiB` boş)** kullanarak çalıştırır; **`10.99 GiB` PLE tablosu SSD üzerinde lazy kalır** (`20.0 GiB` ilk SSD okuması, 3 turlu sohbette yalnızca `+40.8 MiB` ek okuma), akış iptali temiz toparlanır ve kapanış **`0.465 s`** (`0` coredump) sürer.
+
+### `v2.4.0` Çoklu Donanım `Qwen4-35B-A3B` ve Regresyon Tablosu ([Faz II](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Faz III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md))
+
+> **Context Şeffaflığı:** Her satırda **Ayrılan Context Kapasitesi (`-c`)** ile koşu sırasında gerçekten işlenen **Ölçülen Prompt Context Uzunluğu** ayrı sütunlarda verilmiştir.
+
+| Donanım (Rejim) | Model ve Yerleşim | Ayrılan Ctx (`-c`) | Ölçülen Prompt Ctx | Decode (`tok/s`) | Prefill (`tok/s`) | Pik VRAM / Host RSS | Parity ve Güvenilirlik |
+|---|---|---:|---:|---:|---:|---:|---|
+| **RTX 3050 Ti 4 GB (`R1 CUDA`)** | **`Qwen4-35B-A3B`** (3-shard `32.9 GB`), `ncmoe=40`, `kv=gpu`, PLE lazy | `16,384` | `37–56 tok` (3 tur) | **`20.39–20.83`** | `984–1,285 ms` TTFT | **`3,064 MiB`** (`730` boş) / `19.3 GiB` | İptal OK (`"15"`), `0.465 s` kapanış, PLE lazy SSD (`+40.8 MiB`) |
+| **RTX 3050 Ti 4 GB (`R1 CUDA`)** | **`Qwen4-35B-A3B`** (3-shard `32.9 GB`), `ncmoe=40`, `kv=gpu`, PLE lazy | `4,096` | `37–56 tok` (3 tur) | **`16.97–17.30`** | `1,517–1,992 ms` TTFT | **`2,980 MiB`** / `19.2 GiB` | `0.815 s` kapanış, `20/20` CUDA native PASS |
+| **Tesla T4 16 GB (`R2 CUDA`, `12 GiB` RAM)** | **`Qwen4-35B-A3B`**, `ncmoe=16`, `kv=gpu` *(vs `ncmoe=14, -nkvo`: `12.31`)* | `16,384` | `4,838 tok` (pp4k) | **`13.73`** (`+11.5%`) | `41.25` | **`13,447 MiB`** (`-824` vs `-nkvo`) / `8.2 GiB` | Kalibre edilmiş Birleşik RAM+VRAM Admission Guard |
+| **NVIDIA L4 24 GB (`R3` / `R2 CUDA`)** | **`Qwen4-35B-A3B`**, `ncmoe=0`, `kv=gpu` *(opsiyonel MTP `n=1..2`: `51.5–76.4`)* | `32,768` | `2,437` / `4,838` / **`27,574 tok`** | **`54.68`** (`1.07×` stock) | **`2,115`** (`1.48×`) / `2,112` (27.6K) | **`20,638 MiB`** / `2.1 GiB` | Bit-exact parity, 27.6K `needle_ok`, `-np 4` iptal izolasyonu |
+| **A100-SXM4 40 GB (`R3 CUDA`)** | **`Qwen4-35B-A3B`**, `ncmoe=0`, `kv=gpu` *(opsiyonel MTP `n=2`: `113.5–137.4`)* | `32,768` / `65,536` | `2,437` / `4,838` / **`55,112 tok`** | **`98.07`** (`0.995×` stock) | **`3,490`** (4K) / **`3,527`** (55.1K) | **`20,900`** / **`21,248 MiB`** (`+0.07%` tahmin) / `2.3 GiB` | Bit-exact parity, 55.1K `needle_ok`, `-np 4` iptal izolasyonu |
+| **RTX 3050 Ti 4 GB (`R1` Regresyon)** | `gemma-4-26B_q4_0-it` (`ncmoe=30, p3=cal`) | `32,768` | kısa decode (`K=8/4/2`) | **`22.75 / 36.25 / 50.81`** | (`+8.3%..+11.4%` vs `v2.3.0`) | `2,412 MiB` / `13.6 GiB` | Sıfır regresyon, `0.314 s` kapanış |
+| **RTX 3050 Ti 4 GB (`R1` Regresyon)** | `Qwen3.6-35B-A3B-Q4_K_S` (`ncmoe=40, p3=cal`) | `32,768` | kısa decode (`K=8/4/2`) | **`29.71 / 41.27 / 54.65`** | (`+8.3%..+14.5%` vs `v2.3.0`) | `2,098 MiB` / `18.5 GiB` | Sıfır regresyon, `1.016 s` kapanış |
+| **Intel Iris Xe Vulkan (`R4 UMA`) / CPU (`R0`)** | `qwen2.5-0.5b-instruct-q4_k_m` (`/dev/dri` Mesa ANV 25.2.8 / CPU) | `4,096` | kısa decode | **`56.61` (Vk) / `56.21` (CPU)** | — | UMA (`p3=false, kv_mirror=0`) | Bit-exact parity |
+
+### Bilinen Sınırlamalar ve Açık Korumalar (`v2.4.0`)
+- **Adaptive MTP (`ARGUS_ADAPTIVE_MTP=0`) Varsayılan Kapalıdır:** Faz II A100/L4 ölçümleri tek katmanlı Qwen4 MTP için optimum noktanın `n=1..2` olduğunu (`+25%..+59%`), düşük `moe_top_k` + MTP birleşiminin ise logit dağılım kayması nedeniyle kabul oranını çökerttiğini (`%14.3–%30.2`) kanıtladı. Düşük K + MTP varsayılan olarak engellenir (`ARGUS_MTP_ALLOW_LOW_K=1` yalnızca açık deneysel override içindir).
+- **Qwen4 P3 Layer-Major Prefill Bilinçli Olarak Kapalıdır:** `qwen4exp.cpp` ve `llama-context.cpp` kod denetiminde 4 yapısal uyumsuzluk kanıtlandığı için (`argus_pass` dilimleme yokluğu, `4×` HC residual genişliği, `il>0` PLE `ubatch.token==nullptr` bozulması, `llama_memory_hybrid_idx_context::argus_seek()` eksikliği) P3 hem C++ hem Rust planlayıcıda (`planner/moe.rs`) kapalı tutulur.
+- **Qwen4 Native VoC Gate:** `8192` boyutlu eğitilmiş bir gate bulunmadığından boyut dönüştürme veya rastgele projection yapılmaz; açık `unsupported_dim_mismatch` (`projection_applied: false`) fallback döner.
+- **AMD ROCm (`COMPILE_VERIFIED / HW_PENDING`) ve Test Edilmemiş Donanımlar:** ROCm 6.3.3 `hipcc` derlemesi (`gfx942`/`gfx1100`) doğrulanmıştır ancak fiziksel MI300X testleri beklenmektedir; **NVIDIA Blackwell (`B200`/`RTX 50xx`)** ve **Apple Metal** **`TEST EDİLMEDİ`** durumundadır.
+- **Stokastik MTP `N=32` Tohum Testi:** Mod çökmesi olmadığını doğrulayan (`32/32` benzersiz) kaba bir smoke testidir; `N=32` Wilson güven aralığı (`~7.7%` SE) yüksek güçlü dağılım eşdeğerliği kanıtı yerine geçmez.
+
+### `v2.3.0` 7 Modelli Çoklu Mimari Referans Tablosu ([ham JSON ölçüm defteri](docs/measurements/v230-2026-12-03/SUMMARY.md))
+
+**NVIDIA RTX 3050 Ti Laptop GPU (4 GiB, PCIe Gen3 ×4 ~3.2 GB/s)** + **Intel Core i5-11300H (4P/8T, AVX-512 VNNI)** + **32 GiB DDR4** referans baseline'ı (`temperature=0, seed=42`):
 
 | Mimari Sınıfı | Model (Boyut) | Yerleşim ve Bayraklar | Decode / Hız | Prefill | Pik VRAM | Greedy Parity |
 |---|---|---|---:|---:|---:|:---:|
@@ -74,9 +110,9 @@ flowchart LR
 
     D <-->|"HTTP / SSE (Sıfır-FFI sınırı)"| S
 
-    subgraph Cpp["C++ / CUDA Hesaplama Düzlemi (llama-server + libargus)"]
-        S["llama-server (5bacb7c + argus.patch)<br/>Açık Kapanış · Native VoC · Dynamic K · Multi-LoRA"]
-        K["libargus Çekirdekleri<br/>P3 Async DMA (MoE) · K1/S1 Katmanlı KV · Dense+MoE Dynamic RAM<br/>Hetero Overlap · Level-1/2 Dense+MoE Profiler"]
+    subgraph Cpp["C++ / CUDA / Vulkan / HIP Hesaplama Düzlemi (llama-server + libargus)"]
+        S["llama-server (1579b02 + argus.patch)<br/>qwen4exp · PLE Lazy · Açık Kapanış · Native VoC · Opt-In MTP · Multi-LoRA"]
+        K["libargus Çekirdekleri (Backend HAL)<br/>P3 Async DMA (MoE) · K1/S1 Katmanlı KV · Dense+MoE Dynamic RAM<br/>Hetero Overlap · Level-1/2 Dense+MoE Profiler"]
         S --- K
     end
 ```
@@ -97,15 +133,14 @@ ARGUS_INSTALL_SYSTEMD=1 ./scripts/install_argus.sh
 
 ### 2. `libargus` ile `llama-server` Derleme
 
-[`integrations/llama.cpp/argus.patch`](integrations/llama.cpp/argus.patch) yamasını sabit `llama.cpp` `5bacb7c868a2bc98682de15f447fc1ce17c9c49c` sürümüne uygulayın:
+[`scripts/build_backend.sh`](scripts/build_backend.sh) betiğiyle `--profile portable` (AVX2 temel profil, AVX-512 kapalı, çoklu CUDA `75;80;86;89`, `argus_build_fingerprint.json` üretir) veya `--profile native` (yerel makineye özel) profilini seçerek sabit `llama.cpp` `1579b02545274244eb159d204218d8dfab37baf0` sürümünü derleyin:
 
 ```bash
-git -C /path/to/llama.cpp apply /path/to/argus/integrations/llama.cpp/argus.patch
-cmake -S /path/to/llama.cpp -B /path/to/llama.cpp/build-cuda \
-  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 \
-  -DGGML_CUDA_FA=ON -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16" \
-  -DGGML_NATIVE=ON -DARGUS_CORE_DIR=/path/to/argus/argus_cache/csrc
-cmake --build /path/to/llama.cpp/build-cuda --target llama-server -j"$(nproc)"
+# Dağıtılabilir AVX2 taşınabilir release derlemesi:
+bash scripts/build_backend.sh cuda --profile portable
+
+# Yerel donanıma özel optimize derleme (-DGGML_NATIVE=ON):
+bash scripts/build_backend.sh auto --profile native
 ```
 
 ### 3. Tanıla, Planla, Kalibre Et ve Başlat

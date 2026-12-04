@@ -2,9 +2,10 @@
 // refreshes, and the split decode graph (see ggml_kv_tiers.h).
 #include "ggml_kv_tiers.h"
 #include "ggml_decode_attention.h"
+#include "argus_backend.h"
 #include "argus_config.h"
 #include "argus_telemetry.h"
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
 #include "ggml_split_attention.h"
 #include "ggml-cuda.h"
 #endif
@@ -76,7 +77,7 @@ void sync_mirror_from_host(const ggml_tensor * host, ggml_tensor * device, int64
         ggml_backend_tensor_set(device, host->data, 0, static_cast<size_t>(cells) * host->nb[1]);
         return;
     }
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
     if (argus_cuda_sync_mirror_from_host(host, device, cells)) { return; }
 #endif
     const int64_t ne0 = host->ne[0], total = cells * ne0;
@@ -198,6 +199,10 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
         else { pending[entry.dev].emplace_back(host, &entry); }
     }
     for (auto & [dev, entries] : pending) {
+        if (argus_backend_is_uma(dev)) {
+            std::fprintf(stderr, "ARGUS KV tiers: skipping device mirror on unified-memory (UMA) GPU\n");
+            continue;
+        }
         ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
         const size_t alignment = ggml_backend_buft_get_alignment(buft);
         ggml_context * probe_ctx = ggml_init({ggml_tensor_overhead() * entries.size(), nullptr, true});
@@ -312,7 +317,13 @@ void argus_kv_mirrors_attach() {
 }
 
 ggml_backend_buffer_type_t argus_kv_host_buffer_type() {
-#ifdef ARGUS_CUDA
+    ggml_backend_dev_t dev = argus_backend_find_primary_gpu();
+    if (dev) {
+        if (ggml_backend_buffer_type_t host_buft = argus_backend_host_buffer_type(dev)) {
+            return host_buft;
+        }
+    }
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
     return ggml_backend_cuda_host_buffer_type();
 #else
     return nullptr;
@@ -335,7 +346,7 @@ ggml_tensor * argus_kv_append(ggml_context * ctx, ggml_tensor * host, ggml_tenso
         if (detached) { return nullptr; }
         mirror = {it->second.device, it->second.cells};
     }
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
     const bool decode_batch = rows->ne[1] <= argus_k1_max_tokens();
     const bool mirror_prefill = argus_get_config().prefill_on_gpu && n_kv > 0 && n_kv <= mirror.cells;
     if (host->buffer && ggml_backend_buffer_get_type(host->buffer) == ggml_backend_cuda_host_buffer_type() &&
@@ -359,7 +370,7 @@ ggml_tensor * argus_kv_append(ggml_context * ctx, ggml_tensor * host, ggml_tenso
 
 bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, ggml_tensor * & k, ggml_tensor * & v,
                                    bool unsupported_features) {
-#ifdef ARGUS_CUDA
+    // Pure GGML view path: works across CUDA, ROCm/HIP, and Vulkan whenever device mirrors exist.
     Mirror keys, values;
     if (unsupported_features || !argus_get_config().prefill_on_gpu || q->ne[2] <= argus_k1_max_tokens() ||
         !k || !v || !k->view_src || !v->view_src || k->view_offs != 0 || v->view_offs != 0 ||
@@ -372,10 +383,6 @@ bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, gg
     k = ggml_view_4d(ctx, keys.device, k->ne[0], k->ne[1], k->ne[2], 1, k_nb1, k_nb2, k_nb2 * k->ne[2], 0);
     v = ggml_view_4d(ctx, values.device, v->ne[0], v->ne[1], v->ne[2], 1, v_nb1, v_nb2, v_nb2 * v->ne[2], 0);
     return true;
-#else
-    (void) ctx; (void) q; (void) k; (void) v; (void) unsupported_features;
-    return false;
-#endif
 }
 
 void argus_kv_mirror_refresh(const ggml_tensor * host) {
@@ -408,7 +415,7 @@ void argus_kv_mirror_clear(const ggml_tensor * host) {
     sync_mirror_from_host(base, mirror.device, mirror.cells);
 }
 
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
 namespace {
 ggml_backend_t cuda_backend(ggml_backend_sched_t sched) {
     if (!sched) { return nullptr; }
@@ -433,7 +440,7 @@ bool assign_gpu(ggml_backend_sched_t sched, ggml_tensor * reduce) {
 ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t sched, ggml_backend_t cpu,
                                         ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
                                         bool unsupported_features, float scale, ggml_tensor * sinks) {
-#ifdef ARGUS_CUDA
+#if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
     Mirror keys, values;
     if (unsupported_features || !mask || !k->view_src || !v->view_src || q->ne[2] > argus_k1_max_tokens() ||
         k->ne[3] != 1 || v->ne[3] != 1 || !cuda_backend(sched) || !find(k->view_src, keys) || !find(v->view_src, values)) {

@@ -131,6 +131,8 @@ void reclaim_non_host_gguf_pages(const ArgusNamedTensors & model_tensors, int n_
     std::vector<std::pair<uintptr_t, uintptr_t>> host_ranges;
     for (const auto & [name, t] : model_tensors) {
         if (!t || !t->data || (t->buffer && !ggml_backend_buffer_is_host(t->buffer))) { continue; }
+        // Never interfere with lazy-mmap PLE/N-gram tables (e.g. Qwen4 per_layer_token_embd.weight).
+        if (name.find("per_layer_token_embd") != std::string::npos) { continue; }
         if (name.compare(0, 4, "blk.") == 0) {
             const int il = std::atoi(name.c_str() + 4);
             if (il >= n_layer) { continue; }
@@ -487,6 +489,7 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
                 const std::string prefix = "blk." + std::to_string(il) + ".";
                 for (const auto & [name, t] : model_tensors) {
                     if (!t || !t->data) { continue; }
+                    if (name.find("per_layer_token_embd") != std::string::npos) { continue; }
                     if (name.compare(0, prefix.size(), prefix) != 0) { continue; }
                     const bool is_host_buf = !t->buffer || ggml_backend_buffer_is_host(t->buffer)
                         || std::strcmp(ggml_backend_buffer_name(t->buffer), "CPU_REPACK") == 0;

@@ -1,26 +1,32 @@
-# `llama.cpp` Integration (`libargus` v2.2.1)
+# `llama.cpp` Integration (`libargus` v2.4.0)
 
-Pinned upstream revision: `5bacb7c868a2bc98682de15f447fc1ce17c9c49c` (`llama.cpp` master — unified binary for `gemma4`, `qwen35moe`, `inkling2`, `inkling2_loop`, and dense models).  
+Pinned upstream revision: `1579b02545274244eb159d204218d8dfab37baf0` (`llama.cpp` v1.1.1 / `b12977` — unified cross-vendor binary supporting `qwen4exp` + MTP + PLE `--lazy-mode`, `gemma4`, `qwen35moe`, `inkling2`, `inkling2_loop`, recurrent/RWKV-7, embedding, and dense models across CPU-only, CUDA, ROCm/HIP, and Vulkan).  
 Patch file: [`argus.patch`](argus.patch) (single unified patch).  
 Core implementation: `argus_cache/csrc/`:
-- `argus_config.h` — unified configuration, autonomous mode (`ARGUS_AUTO=1`), default-ON `ARGUS_P3_COALESCE=1`, separate `CPU_REPACK` vs `mmap` P3 crossover policies, per-K `ARGUS_P3_MIN_TOKENS_BY_K`, and default-OFF `ARGUS_CUDA_GRAPH_EXT=0`
-- `argus_hetero.h` — Linux/GPU hardware probe, adaptive `n_ubatch`, VRAM budget planner
-- `argus_telemetry.h` / `argus_decode_profile.h` / `argus_expert_stats.h` — lock-free atomic counters, default-OFF Level-1/Level-2 decode profiler (`ARGUS_DECODE_PROFILE=1|2`, including `last_gpu_split_hw_ms`, `lm_head_hw_ms`, `logits_d2h_hw_ms`, `sample_ms`, `gpu_active_hw_ms`, `gpu_idle_ms`), and opt-in router-level expert routing telemetry & buffered binary `ARGETRC` v1 trace (`ARGUS_EXPERT_STATS=1`, `ARGUS_EXPERT_TRACE=<path>`), exposed via `GET /props` (`"argus"`), `GET /argus/expert-stats`, and `POST /argus/reset`
-- `argus_voc.h` — native C++ single-pass Value-of-Computation gate (`ARGUS_VOC_DIR` / `--argus-voc-dir`), eliminating Python/NumPy from VoC routing
-- `argus_dynamic_ram.h` / `argus_dynamic_ram.cpp` — elastic host MoE RAM watchdog (512 MiB hysteresis, active under both `MADV_RANDOM` and `MADV_NORMAL`), non-active GGUF page reclaim, and looped-MoE priority pinning
-- `ggml_decode_attention.cpp` / `ggml_decode_simd.h` — `K1` exact grouped SIMD CPU decode (`f32`/`f16`/`q8_0`/`q4_0`, bit-identical across thread counts)
-- `ggml_kv_tiers.cpp` / `ggml_split_attention.cu` — `S1` split GPU+CPU decode, `C1` quantized mirror write-through (`f16`/`q8_0`/`q4_0`), `P2` GPU prefill attention, watermarked `argus_kv_mirrors_attach()` (copies only `[0, active_cells)`), and `~llama_io_read_{host,file,device}()` slot-restore refresh
-- `ggml_layer_prefill.h` / `ggml_layer_prefill.cpp` — `P3` layer-major MoE prefill with phase-shared VRAM arena (`qwen35moe`, `gemma4`), default-ON coalescing (`ARGUS_P3_COALESCE=1`), per-K crossover thresholds, and full compatibility with `--embeddings --pooling last`, SWA, prefix reuse, and KV restore
+- `argus_backend.h` / `argus_gpu_runtime.h` — backend-neutral GGML HAL (`GPU|IGPU`, UMA detection, pinned host buffer discovery) and CUDA/HIP runtime + Wave32/Wave64 subgroup compatibility shim
+- `argus_adaptive_mtp.h` — opt-in (`ARGUS_ADAPTIVE_MTP=1`, default OFF) lossless closed-loop Adaptive MTP draft-length controller: Phase III calibrated `n=1..2` bounds for single-layer MTP (`qwen4exp`), verification-duration + effective `tok/s` net-benefit modulation alongside acceptance EMA, default block on low-K (`moe_top_k < K_default`) + MTP (override via `ARGUS_MTP_ALLOW_LOW_K=1` or `argus_mtp_allow_low_k: true`), and exponential-backoff circuit breaker
+- `argus_voc.h` — native C++ single-pass Value-of-Computation gate (`ARGUS_VOC_DIR` / `--argus-voc-dir`), validating against true `llama_model_n_embd_out` (returns explicit `unsupported_dim_mismatch` fallback without projection when model embedding width differs, e.g. 4-branch `8192`-dim `qwen4exp`)
+- `ggml_layer_prefill.h` / `ggml_layer_prefill.cpp` — `P3` layer-major MoE prefill with phase-shared VRAM arena (`qwen35moe`, non-PLE `gemma4`; **`qwen4exp` is intentionally excluded** due to 4-branch HC residual width, PLE `ubatch.token!=nullptr`, and `llama_memory_hybrid_idx_context` QSA indexer cache without `argus_seek`), default-ON coalescing (`ARGUS_P3_COALESCE=1`), and per-K crossover thresholds
 - `gemma4.cpp` & `qwen35moe.cpp` — `ARGUS_HETERO_OVERLAP` async GPU shared-MLP / shared-expert overlap with CPU routed MoE
 - Runtime dynamic MoE & Single-Pass VoC (`llama_set_argus_moe_top_k`, `llama_set_argus_moe_top_k_layers`, `preserve_kv`) — per-request `moe_top_k` (`0..64`), per-layer `moe_top_k_layers` (up to 128 layers), and `preserve_kv: true` on `/embeddings` with `end-1` SWA checkpoint and strict `moe_top_k` KV-match guard
 
 ## Build
 
-Verify the checkout commit before applying the patch:
+Preferred cross-vendor builder (`--profile portable` for AVX2 distributable binaries with `argus_build_fingerprint.json`, or `--profile native` for host-tuned builds):
+
+```bash
+# Distributable AVX2 portable build (AVX-512 explicitly OFF; multi-arch CUDA 75;80;86;89):
+bash scripts/build_backend.sh cuda --profile portable
+
+# Local machine-optimized build (-DGGML_NATIVE=ON):
+bash scripts/build_backend.sh auto --profile native
+```
+
+Manual build from checkout (`1579b02545274244eb159d204218d8dfab37baf0`):
 
 ```bash
 git -C /path/to/llama.cpp rev-parse HEAD
-# expected: 5bacb7c868a2bc98682de15f447fc1ce17c9c49c
+# expected: 1579b02545274244eb159d204218d8dfab37baf0
 
 git -C /path/to/llama.cpp apply --check /path/to/ARGUS/integrations/llama.cpp/argus.patch
 git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/argus.patch
@@ -28,10 +34,10 @@ git -C /path/to/llama.cpp apply /path/to/ARGUS/integrations/llama.cpp/argus.patc
 cmake -S /path/to/llama.cpp -B /path/to/llama.cpp/build-cuda \
   -DCMAKE_BUILD_TYPE=Release \
   -DGGML_CUDA=ON \
-  -DCMAKE_CUDA_ARCHITECTURES=86 \
+  -DCMAKE_CUDA_ARCHITECTURES="75;80;86;89" \
   -DGGML_CUDA_FA=ON \
   -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16" \
-  -DGGML_NATIVE=ON \
+  -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF \
   -DARGUS_CORE_DIR=/path/to/ARGUS/argus_cache/csrc
 
 cmake --build /path/to/llama.cpp/build-cuda --target llama-server -j"$(nproc)"

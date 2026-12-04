@@ -8,9 +8,7 @@
 #include "ggml_cuda_external.h"
 #include "ggml_decode_attention.h"
 #include "argus_config.h"
-
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
+#include "argus_gpu_runtime.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,8 +28,8 @@ template <int D> constexpr int tile_cells = D >= 512 ? 16 : 32;
 // fall in different banks.
 template <int D> constexpr int row_words = D / 2 + 1;
 
-void check(cudaError_t status) {
-    if (status != cudaSuccess) { throw std::runtime_error(std::string("ARGUS split attention: ") + cudaGetErrorString(status)); }
+void check(argus_gpu_error_t status) {
+    if (status != argus_gpu_success) { throw std::runtime_error(std::string("ARGUS split attention: ") + argus_gpu_get_error_string(status)); }
 }
 
 std::atomic<uint64_t> gpu_kernel_ns[ARGUS_MAX_TRACKED_LAYERS];
@@ -66,13 +64,13 @@ struct Problem {
 
 __device__ float warp_sum(float x) {
     #pragma unroll
-    for (int offset = 16; offset > 0; offset /= 2) { x += __shfl_xor_sync(0xffffffffu, x, offset); }
+    for (int offset = 16; offset > 0; offset /= 2) { x += argus_shfl_xor_32(x, offset); }
     return x;
 }
 
 __device__ float warp_max(float x) {
     #pragma unroll
-    for (int offset = 16; offset > 0; offset /= 2) { x = fmaxf(x, __shfl_xor_sync(0xffffffffu, x, offset)); }
+    for (int offset = 16; offset > 0; offset /= 2) { x = fmaxf(x, argus_shfl_xor_32(x, offset)); }
     return x;
 }
 
@@ -157,9 +155,9 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
                     if (bias_at(p, tk, c_idx) != -INFINITY) { ok = true; break; }
                 }
             }
-            const uint32_t m_ok = __ballot_sync(0xffffffffu, ok);
+            const uint32_t m_ok = argus_ballot_32(ok);
             if (m_ok != 0u) {
-                found = c_base - (__ffs(m_ok) - 1);
+                found = c_base - (argus_ffs_u32(m_ok) - 1);
                 break;
             }
         }
@@ -190,7 +188,7 @@ __global__ void __launch_bounds__(rows_per_block * 32) decode_partials(Problem p
                 }
             }
             #pragma unroll
-            for (int offset = lanes_per_cell / 2; offset > 0; offset /= 2) { dot += __shfl_xor_sync(0xffffffffu, dot, offset); }
+            for (int offset = lanes_per_cell / 2; offset > 0; offset /= 2) { dot += argus_shfl_xor_32(dot, offset); }
             float score = -INFINITY;
             if (cell < n) {
                 const float bias = bias_at(p, token, t0 + cell);
@@ -318,13 +316,13 @@ __global__ void tier_append(const char * rows, size_t row_stride, const int64_t 
         float amax = fabsf(x), vmax = x;
         #pragma unroll
         for (int offset = 16; offset > 0; offset /= 2) {
-            const float o_amax = __shfl_xor_sync(0xffffffffu, amax, offset);
-            const float o_vmax = __shfl_xor_sync(0xffffffffu, vmax, offset);
+            const float o_amax = argus_shfl_xor_32(amax, offset);
+            const float o_vmax = argus_shfl_xor_32(vmax, offset);
             const int o_lane = lane ^ offset;
             if (o_amax > amax || (o_amax == amax && o_lane < lane)) { amax = o_amax; vmax = o_vmax; }
         }
         const float d = vmax / -8.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
-        const float x_hi = __shfl_down_sync(0xffffffffu, x, 16);
+        const float x_hi = argus_shfl_down_32(x, 16);
         const __half dh = __float2half_rn(d);
         const uint8_t q0 = static_cast<uint8_t>(min(15, max(0, static_cast<int>(x * id + 8.5f))));
         const uint8_t q1 = static_cast<uint8_t>(min(15, max(0, static_cast<int>(x_hi * id + 8.5f))));
@@ -352,7 +350,7 @@ Problem problem_of(const ggml_tensor * dst) {
 }
 
 template <int D>
-void launch_partials(const Problem & p, float * partials, cudaStream_t stream) {
+void launch_partials(const Problem & p, float * partials, argus_gpu_stream_t stream) {
     const dim3 grid((p.cells + chunk_cells - 1) / chunk_cells, p.heads_kv, (p.rows + rows_per_block - 1) / rows_per_block);
     decode_partials<D><<<grid, rows_per_block * 32, 0, stream>>>(p, partials);
 }
@@ -360,7 +358,7 @@ void launch_partials(const Problem & p, float * partials, cudaStream_t stream) {
 
 void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) {
     (void) device;
-    const auto stream = static_cast<cudaStream_t>(raw_stream);
+    const auto stream = static_cast<argus_gpu_stream_t>(raw_stream);
     if (argus_cuda_external_kind(dst) == argus_kind_tier_append) {
         // src[0] the mirror, src[1] the F32 rows, src[2] their I64 cell indices (on the device);
         // extra the host tensor, in pinned memory the device writes through its mapping.
@@ -372,7 +370,7 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
             static_cast<const int64_t *>(indices->data), width, static_cast<char *>(host->data), host->nb[1],
             static_cast<int>(host->type), static_cast<char *>(mirror->data), mirror->type != GGML_TYPE_F16,
             static_cast<long long>(mirror->ne[1] - 1));
-        check(cudaGetLastError());
+        check(argus_gpu_get_last_error());
         return;
     }
     if (argus_cuda_external_kind(dst) == argus_kind_partials_reduce) {
@@ -386,23 +384,23 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
         const int n_head = group ? static_cast<int>(dst->ne[1]) : 0;
         const int rows_per_head = group ? rows_total / (n_head / group) : 0;
         const bool do_prof = profile_kernels_enabled();
-        cudaEvent_t ev0 = nullptr, ev1 = nullptr;
+        argus_gpu_event_t ev0 = nullptr, ev1 = nullptr;
         if (do_prof) {
-            cudaEventCreate(&ev0);
-            cudaEventCreate(&ev1);
-            cudaEventRecord(ev0, stream);
+            argus_gpu_event_create(&ev0);
+            argus_gpu_event_create(&ev1);
+            argus_gpu_event_record(ev0, stream);
         }
         reduce_partials<<<static_cast<unsigned>(rows_total), 256, 0, stream>>>(
             static_cast<const float *>(partials->data), sinks, static_cast<float *>(dst->data),
             static_cast<int>(partials->ne[2]), rows_total, dv, group, n_head, rows_per_head);
-        check(cudaGetLastError());
+        check(argus_gpu_get_last_error());
         if (do_prof) {
-            cudaEventRecord(ev1, stream);
-            cudaEventSynchronize(ev1);
+            argus_gpu_event_record(ev1, stream);
+            argus_gpu_event_sync(ev1);
             float ms = 0.0f;
-            cudaEventElapsedTime(&ms, ev0, ev1);
-            cudaEventDestroy(ev0);
-            cudaEventDestroy(ev1);
+            argus_gpu_event_elapsed_ms(&ms, ev0, ev1);
+            argus_gpu_event_destroy(ev0);
+            argus_gpu_event_destroy(ev1);
             const int il = partials->src[1] ? argus_parse_layer_il(partials->src[1]) : 0;
             if (il >= 0 && il < ARGUS_MAX_TRACKED_LAYERS) {
                 gpu_kernel_ns[il].fetch_add(static_cast<uint64_t>(ms * 1e6f), std::memory_order_relaxed);
@@ -413,11 +411,11 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
     const Problem p = problem_of(dst);
     auto * partials = static_cast<float *>(dst->data);
     const bool do_prof = profile_kernels_enabled();
-    cudaEvent_t ev0 = nullptr, ev1 = nullptr;
+    argus_gpu_event_t ev0 = nullptr, ev1 = nullptr;
     if (do_prof) {
-        cudaEventCreate(&ev0);
-        cudaEventCreate(&ev1);
-        cudaEventRecord(ev0, stream);
+        argus_gpu_event_create(&ev0);
+        argus_gpu_event_create(&ev1);
+        argus_gpu_event_record(ev0, stream);
     }
     switch (dst->src[1]->ne[0]) {
         case 64: launch_partials<64>(p, partials, stream); break;
@@ -426,14 +424,14 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
         case 512: launch_partials<512>(p, partials, stream); break;
         default: throw std::runtime_error("ARGUS split attention: unsupported head dimension");
     }
-    check(cudaGetLastError());
+    check(argus_gpu_get_last_error());
     if (do_prof) {
-        cudaEventRecord(ev1, stream);
-        cudaEventSynchronize(ev1);
+        argus_gpu_event_record(ev1, stream);
+        argus_gpu_event_sync(ev1);
         float ms = 0.0f;
-        cudaEventElapsedTime(&ms, ev0, ev1);
-        cudaEventDestroy(ev0);
-        cudaEventDestroy(ev1);
+        argus_gpu_event_elapsed_ms(&ms, ev0, ev1);
+        argus_gpu_event_destroy(ev0);
+        argus_gpu_event_destroy(ev1);
         if (p.layer_il >= 0 && p.layer_il < ARGUS_MAX_TRACKED_LAYERS) {
             gpu_kernel_ns[p.layer_il].fetch_add(static_cast<uint64_t>(ms * 1e6f), std::memory_order_relaxed);
         }
@@ -528,15 +526,15 @@ bool argus_cuda_sync_mirror_from_host(const ggml_tensor * host, ggml_tensor * de
         (host->type != GGML_TYPE_Q8_0 && host->type != GGML_TYPE_Q4_0)) {
         return false;
     }
-    cudaPointerAttributes attr{};
-    if (cudaPointerGetAttributes(&attr, host->data) != cudaSuccess || !attr.devicePointer) {
-        cudaGetLastError();
+    argus_gpu_pointer_attributes_t attr{};
+    if (argus_gpu_pointer_get_attributes(&attr, host->data) != argus_gpu_success || !attr.devicePointer) {
+        argus_gpu_get_last_error();
         return false;
     }
     const int width = static_cast<int>(host->ne[0]);
     const dim3 grid(static_cast<unsigned>(cells), static_cast<unsigned>((width + 255) / 256));
     dequant_mirror_kernel<<<grid, 256>>>(static_cast<const char *>(attr.devicePointer), host->nb[1],
                                          static_cast<int>(host->type), width, static_cast<__half *>(device->data));
-    check(cudaDeviceSynchronize());
+    check(argus_gpu_device_sync());
     return true;
 }

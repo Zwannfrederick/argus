@@ -16,6 +16,10 @@ use tokio::sync::watch;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::api::AppState;
+use crate::web_search::{
+    extract_latest_user_query, format_web_context_prompt, inject_web_context_into_messages,
+    search_web,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct ChatReq {
@@ -29,6 +33,10 @@ pub struct ChatReq {
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
     pub enable_thinking: Option<bool>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub web_search: bool,
     pub lora_id: Option<i64>,
 }
 
@@ -332,6 +340,21 @@ async fn run_chat_stream(
         }
     }
 
+    let normalized_effort = req
+        .reasoning_effort
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "off" | "low" | "high" | "xhigh"));
+    if let Some(ref eff) = normalized_effort {
+        if eff == "off" {
+            enable_thinking = false;
+        } else {
+            enable_thinking = true;
+            meta.insert("reasoning_effort".into(), json!(eff));
+        }
+        meta.insert("enable_thinking".into(), json!(enable_thinking));
+    }
+
     if tx
         .send(sse_event("meta", Value::Object(meta)))
         .await
@@ -340,14 +363,87 @@ async fn run_chat_stream(
         return;
     }
 
+    let mut upstream_messages = req.messages;
+    if req.web_search {
+        if let Some(query) = extract_latest_user_query(&upstream_messages) {
+            if tx
+                .send(sse_event(
+                    "meta",
+                    json!({ "web_searching": true, "web_query": query }),
+                ))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let search_res = tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() != cancel_epoch {
+                        let _ = tx.send(sse_event("done", json!({ "cancelled": true }))).await;
+                        return;
+                    }
+                    Err("iptal edildi".into())
+                }
+                _ = tx.closed() => return,
+                res = search_web(&query, 5) => res,
+            };
+            match search_res {
+                Ok(sources) if !sources.is_empty() => {
+                    let ctx_text = format_web_context_prompt(&query, &sources);
+                    inject_web_context_into_messages(&mut upstream_messages, &ctx_text);
+                    let ui_sources: Vec<Value> = sources
+                        .iter()
+                        .map(|s| json!({ "title": s.title, "url": s.url }))
+                        .collect();
+                    if tx
+                        .send(sse_event(
+                            "meta",
+                            json!({ "web_searching": false, "web_sources": ui_sources }),
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Ok(_) => {
+                    let _ = tx
+                        .send(sse_event(
+                            "meta",
+                            json!({ "web_searching": false, "web_sources": [] }),
+                        ))
+                        .await;
+                }
+                Err(err) => {
+                    let _ = tx
+                        .send(sse_event(
+                            "meta",
+                            json!({ "web_searching": false, "web_error": err }),
+                        ))
+                        .await;
+                }
+            }
+        }
+    }
+
+    let mut chat_template_kwargs = serde_json::Map::new();
+    chat_template_kwargs.insert("enable_thinking".into(), json!(enable_thinking));
+    if enable_thinking {
+        if let Some(ref eff) = normalized_effort {
+            if eff != "off" {
+                chat_template_kwargs.insert("reasoning_effort".into(), json!(eff));
+            }
+        }
+    }
+
     let mut payload = serde_json::Map::new();
-    payload.insert("messages".into(), json!(req.messages));
+    payload.insert("messages".into(), json!(upstream_messages));
     payload.insert("stream".into(), json!(true));
     payload.insert("temperature".into(), json!(req.temperature));
     payload.insert("max_tokens".into(), json!(req.max_tokens));
     payload.insert(
         "chat_template_kwargs".into(),
-        json!({ "enable_thinking": enable_thinking }),
+        Value::Object(chat_template_kwargs),
     );
     payload.insert("timings_per_token".into(), json!(false));
     if lora_changed {

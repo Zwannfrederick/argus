@@ -129,6 +129,14 @@ pub struct AttentionTopology {
     pub head_dim_v_swa: u64,
     pub full_attention_interval: usize,
     pub has_kv_sharing: bool,
+    #[serde(default)]
+    pub has_sparse_indexer: bool,
+    #[serde(default)]
+    pub indexer_head_size: u64,
+    #[serde(default)]
+    pub indexer_top_k: u64,
+    #[serde(default)]
+    pub indexer_kv_elems_per_token: u64,
     pub kv_elems_per_token: u64,
     pub swa_kv_elems_fixed: u64,
 }
@@ -167,7 +175,17 @@ pub struct StructuralTraits {
     pub loop_end: i64,
     pub loop_count: u64,
     pub has_per_layer_embd: bool,
+    #[serde(default)]
+    pub ple_mib: f64,
+    #[serde(default)]
+    pub hyper_connection_count: u64,
     pub has_mtp_nextn: bool,
+    #[serde(default)]
+    pub mtp_non_moe_mib: f64,
+    #[serde(default)]
+    pub mtp_moe_mib: f64,
+    #[serde(default)]
+    pub shard_count: usize,
     pub has_output_weight: bool,
     pub context_length_train: u64,
     pub vocab_size: u64,
@@ -417,13 +435,17 @@ impl ModelCapabilities {
         ((self.recurrent.state_bytes_per_seq.saturating_mul(seqs)) as f64) / 1_048_576.0
     }
 
-    /// O(n_ctx) full-attention KV + fixed SWA KV memory in MiB (`0.0` on pure SSM/Recurrent models).
+    /// O(n_ctx) full-attention KV + sparse indexer KV + fixed SWA KV memory in MiB (`0.0` on pure SSM/Recurrent models).
     pub fn kv_cache_mib(&self, num_ctx: u32, kv_bytes_per_elem: f64) -> f64 {
         if !self.has_attention() {
             return 0.0;
         }
-        let elems = (f64::from(num_ctx) * (self.attention.kv_elems_per_token as f64))
-            + (self.attention.swa_kv_elems_fixed as f64);
+        let per_tok = self
+            .attention
+            .kv_elems_per_token
+            .saturating_add(self.attention.indexer_kv_elems_per_token);
+        let elems =
+            (f64::from(num_ctx) * (per_tok as f64)) + (self.attention.swa_kv_elems_fixed as f64);
         (elems * kv_bytes_per_elem) / 1_048_576.0
     }
 
