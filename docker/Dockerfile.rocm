@@ -30,6 +30,8 @@ RUN git init -q /src/llama.cpp \
       -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
       -DGGML_HIP=ON \
       -DGPU_TARGETS="${GPU_TARGETS}" \
+      -DAMDGPU_TARGETS="${GPU_TARGETS}" \
+      -DCMAKE_HIP_ARCHITECTURES="${GPU_TARGETS}" \
       -DGGML_CUDA_FA=ON \
       -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16" \
       -DGGML_NATIVE=OFF \

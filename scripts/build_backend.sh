@@ -244,6 +244,8 @@ case "$BACKEND" in
         CMAKE_ARGS+=(
             -DGGML_HIP=ON
             -DGPU_TARGETS="$ROCM_TARGETS"
+            -DAMDGPU_TARGETS="$ROCM_TARGETS"
+            -DCMAKE_HIP_ARCHITECTURES="$ROCM_TARGETS"
             -DGGML_CUDA_FA=ON
             -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16"
         )

@@ -139,7 +139,11 @@ jobs:
           cmake -S llama.cpp -B llama.cpp/build-rocm -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang \
             -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
-            -DGGML_HIP=ON -DGPU_TARGETS="gfx942;gfx1100" \
+            -DGGML_HIP=ON \
+            -DGPU_TARGETS="gfx942;gfx1100" \
+            -DAMDGPU_TARGETS="gfx942;gfx1100" \
+            -DCMAKE_HIP_ARCHITECTURES="gfx942;gfx1100" \
+            -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;f16-f16" \
             -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
             -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
           cmake --build llama.cpp/build-rocm --target llama-server -j4
