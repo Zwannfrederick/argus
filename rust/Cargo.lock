@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "argus-cli"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "argus-core",
  "clap",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "argus-core"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "libloading",
  "serde",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "argusd"
-version = "2.4.0"
+version = "2.4.1"
 dependencies = [
  "argus-core",
  "axum",

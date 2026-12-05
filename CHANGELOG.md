@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.1 — 2026-12-05
+
+### Fixed
+- **NVML `dlopen`/`dlclose` `eventfd` Leak Causing `EMFILE` (`os error 24`) After ~84 min (`hw_discovery/providers.rs`):** Cached `libnvidia-ml.so.1` in a process-wide lazy `OnceLock<Option<libloading::Library>>` with `NVML_LOCK` serialization while preserving per-poll `nvmlInit_v2()` / `nvmlShutdown()` so D3cold sleep safety is maintained without repeated `dlclose` calls. Verified `0` leaked FDs (`delta_total=0, delta_eventfd=0`) across 100 NVML poll cycles and live `argusd` telemetry polling (fixing Waybar getting stuck on `ARGUS · LOAD` once `RLIMIT_NOFILE=1024` was exhausted).
+
+---
+
 ## 2.4.0 — 2026-12-04
 
 ### Highlights — Qwen4-35B-A3B on 4 GB VRAM, Cross-Vendor UMM (R0–R4), & Release Hardening

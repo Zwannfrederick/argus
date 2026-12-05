@@ -9,7 +9,18 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_uint, c_ulonglong, c_void};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+/// Process-wide cached `libnvidia-ml.so.1` handle.
+///
+/// Repeated `dlopen` + `dlclose` cycles of `libnvidia-ml.so.1` leak 1 `anon_inode:[eventfd]`
+/// per poll on NVIDIA Linux drivers (exhausting default `RLIMIT_NOFILE=1024` in ~84 minutes of
+/// 5 s background telemetry polling and causing `EMFILE` accept errors). Keeping the shared
+/// library mapped once (lazily, ONLY when a non-suspended NVIDIA GPU is queried) while calling
+/// `nvmlInit_v2()` / `nvmlShutdown()` per poll preserves D3cold sleep safety with zero FD leaks.
+static NVML_LIB: OnceLock<Option<libloading::Library>> = OnceLock::new();
+static NVML_LOCK: Mutex<()> = Mutex::new(());
 
 #[repr(C)]
 struct NvmlMemory {
@@ -266,10 +277,15 @@ pub fn query_nvml_by_bus_ids(active_bus_ids: &[String]) -> BTreeMap<String, Nvml
     if active_bus_ids.is_empty() {
         return map;
     }
-    let Ok(lib) = (unsafe {
-        libloading::Library::new("libnvidia-ml.so.1")
-            .or_else(|_| libloading::Library::new("libnvidia-ml.so"))
-    }) else {
+    let _nvml_guard = NVML_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(lib) = NVML_LIB
+        .get_or_init(|| unsafe {
+            libloading::Library::new("libnvidia-ml.so.1")
+                .or_else(|_| libloading::Library::new("libnvidia-ml.so"))
+                .ok()
+        })
+        .as_ref()
+    else {
         return map;
     };
 
