@@ -1,8 +1,8 @@
-# ARGUS Architecture (v2.3.0)
+# ARGUS Architecture (v2.6.0)
 
 ARGUS is a pure, general-purpose, hardware-adaptive **inference runtime** for Dense, Sparse MoE, Hybrid Attention+SSM/Recurrent, Pure SSM, Multimodal, and Embedding models, built from three cleanly separated layers:
-- **Rust Control Plane & OpenAI Gateway (`rust/` → `argusd` + `argus`):** zero-Python runtime daemon with OS `flock` singleton guard, systemd/Waybar integration (`argus status --waybar`), composable `ModelCapabilities` GGUF inspector, universal hardware discovery (`hw_discovery`: CPU P/E/NUMA/caches/ISA, multi-vendor PCIe root-port-clamped GPU topology, NVML, RAM/swap/PSI), universal `PlacementPlan` (`FullGpu` / `PartialGpu` / `CpuOnly` / `HeteroMoe` / `UnknownUpstreamFit`), `CalibrationStore` + `argus tune` auto-tuner, architecture-gated OpenAI `/v1/*` gateway, embedded bare WebUI, and multi-arch `argus bench` / `argus doctor` / `argus profile` / `argus replay`.
-- **C++/CUDA Inference Core (`argus_cache/csrc/` → `libargus` + `integrations/llama.cpp/argus.patch`):** explicit lifecycle shutdown (`argus_kv_shutdown` / `argus_expert_cache_shutdown` eliminating static-destructor CUDA hangs), P3 double-buffered layer-major MoE prefill, `K1`/`S1`/`C1` exact tiered KV caches, generalized Dense+MoE `Dynamic RAM Watchdog`, heterogeneous CPU/GPU overlap, native C++ single-pass VoC routing (`argus_voc.h`), runtime dynamic `moe_top_k`, and opt-in Level-1/Level-2 decode profiler (including Dense CPU `GGML_OP_MUL_MAT` `cpu_mm_compute_ms`).
+- **Rust Control Plane & OpenAI Gateway (`rust/` → `argusd` + `argus`):** zero-Python runtime daemon with OS `flock` singleton guard, systemd/Waybar integration (`argus status --waybar`), composable `ModelCapabilities` GGUF inspector, universal hardware discovery (`hw_discovery`: CPU P/E/NUMA/caches/ISA, multi-vendor PCIe root-port-clamped GPU topology, NVML with cached handle leak-protection, RAM/swap/PSI), 5-regime universal `PlacementPlan` (`R0..R4`: `FullGpu` / `PartialGpu` / `CpuOnly` / `HeteroMoe` / `UnknownUpstreamFit`), opt-in `--num-ctx auto` / `--kv-cache-type auto` + pre-launch `memory_fit_preflight` refusal, Dense Partial-GPU VRAM opportunity-cost policy (`dense.rs`), `CalibrationStore` + `argus tune` auto-tuner, architecture-gated OpenAI `/v1/*` gateway, embedded bare WebUI (local bounded PDF/XLSX/DOCX preview + native OpenAI `web_search`/`web_fetch` tool loop + live SSE stream preservation across chat switches), and multi-arch `argus bench` / `argus doctor` / `argus profile` / `argus replay`.
+- **C++/CUDA Inference Core (`argus_cache/csrc/` → `libargus` + `integrations/llama.cpp/argus.patch`):** explicit lifecycle shutdown (`argus_kv_shutdown` / `argus_expert_cache_shutdown`), P3 double-buffered layer-major MoE prefill with phase-shared VRAM arena, **Parallel Heterogeneous Exact Attention (HEA)** (`ggml_decode_attention.cpp` `K1` || `ggml_split_attention.cu` `S1` + GPU `merge_two_partials` LSE merge via `hetero_overlap`), adaptive bandwidth-balanced HEA cost model (`argus_hea_planner.h` with online EMA bandwidth tracking), budget-gated Qwen4 QSA Indexer (`mem_idx`) GPU placement (`llama-memory-hybrid-idx.cpp`), generalized Dense+MoE `Dynamic RAM Watchdog`, native C++ single-pass VoC routing (`argus_voc.h`), runtime dynamic `moe_top_k`, and opt-in Level-1/Level-2 decode profiler (including per-attention `hea_gpu_pre_hw_ms`, `hea_cpu_paired_ms`, `hea_overlap_upper_bound_ms`, `hea_merge_hw_ms`).
 - **Thin Python SDK (`argus_cache.ArgusClient`):** pure-stdlib, zero-dependency HTTP/SSE client for `argusd`.
 
 Its optimization scope spans four axes on consumer GPU/RAM hardware (verified on RTX 3050 Ti 4 GB + i5-11300H + 32 GB DDR4, with hardware-agnostic abstractions for larger GPUs):
@@ -42,7 +42,7 @@ rust/ (argus CLI + argusd daemon — ZERO Python runtime dependency)
       - bench.rs (`argus bench`): reproducible TTFT/prefill/decode benchmark + P3 crossover sweep + profile saver.
       - replay.rs + replay_trace.rs (`argus replay`): ARGETRC v1 binary trace parser, distribution/Markov/cache replay.
 
-llama.cpp (5bacb7c) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (libargus)
+llama.cpp (1579b02) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (libargus)
   |
   +-- [1. Memory & Desktop Coexistence]
   |   - argus_dynamic_ram.cpp: GGUF page reclaim, priority pinning, 512 MiB hysteresis watchdog under ARGUS_AUTO=1.
@@ -58,9 +58,16 @@ llama.cpp (5bacb7c) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (li
   |     * Dedicated low-priority non-blocking dma_stream + 2x2 MiB pinned bounce ring + streaming Q4_0_8x8 un-repack.
   |   - ggml_kv_tiers.cpp: watermarked argus_kv_mirrors_attach() copying only populated [0, active_cells).
   |
-  +-- [3. Decode & Adaptive Compute Plane]
-      - ggml_decode_attention.cpp (K1) + ggml_split_attention.cu (S1/C1) + llama-kv-cache.cpp:
-        exact grouped SIMD CPU decode + quantized GPU mirror merge via log-sum-exp, GPU-resident Hadamard rotation.
+  +-- [3. Decode, Parallel HEA & Adaptive Compute Plane]
+      - ggml_decode_attention.cpp (K1) + ggml_split_attention.cu (S1/C1 + merge_two_partials) + argus_hea_planner.h:
+        * Parallel Heterogeneous Exact Attention (HEA): when KV overflows GPU mirror (`mirror_cells < n_kv`),
+          CPU K1 partials run concurrently with GPU S1 partials pre-launched via `ggml_backend_sched`
+          `hetero_overlap`, merged directly in VRAM via numerically stable FP32 log-sum-exp (`ARGUS_HEA_PARALLEL=1|0`).
+        * Adaptive HEA Cost Model (`argus_hea_planner.h`): selects `gpu_only` (zero spill when KV fits),
+          `parallel_hea`, `serial_s1`, or `cpu_k1` from effective GPU/CPU bandwidth & sync/merge costs,
+          refined online via EMA from CUDA event timings.
+      - llama-memory-hybrid-idx.cpp: budget-gated GPU placement of Qwen4 QSA Indexer (`mem_idx`) under `-nkvo`
+        (`ARGUS_IDX_GPU_OPT=0` preserves explicit CPU fallback), eliminating 164–328 MiB/tok PCIe H2D copies.
       - Heterogeneous Overlap (`gemma4`, `qwen35moe`): async GPU shared MLP/expert overlapped with CPU routed MoE.
       - Native C++ Single-Pass VoC (`argus_voc.h` + `server-context.cpp`): 1-HTTP `preserve_kv` probe, end-1 SWA
         checkpoint, strict `(prompt_moe_top_k, prompt_moe_top_k_layers)` KV reuse guard.

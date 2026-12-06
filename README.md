@@ -11,7 +11,7 @@ Built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/Zwannfrederick/argus/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[Türkçe](https://github.com/Zwannfrederick/argus/blob/main/README_TR.md) · [Architecture](https://github.com/Zwannfrederick/argus/blob/main/docs/architecture.md) · [Auto Memory Config](https://github.com/Zwannfrederick/argus/blob/main/docs/auto-memory-config-experiment.md) · [Local Document Chat](https://github.com/Zwannfrederick/argus/blob/main/docs/LOCAL_DOCUMENT_CHAT.md) · [KV Evidence](https://github.com/Zwannfrederick/argus/blob/main/docs/kv-tier-evidence.md) · [OpenAI Compatibility](https://github.com/Zwannfrederick/argus/blob/main/docs/openai-compatibility.md) · [v2.5.0 Validation](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II/III](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [Changelog](https://github.com/Zwannfrederick/argus/blob/main/CHANGELOG.md)
+[Türkçe](https://github.com/Zwannfrederick/argus/blob/main/README_TR.md) · [Architecture](https://github.com/Zwannfrederick/argus/blob/main/docs/architecture.md) · [v2.6.0 HEA Ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v260-2026-12-06/SUMMARY.md) · [Auto Memory Config](https://github.com/Zwannfrederick/argus/blob/main/docs/auto-memory-config-experiment.md) · [Local Document Chat](https://github.com/Zwannfrederick/argus/blob/main/docs/LOCAL_DOCUMENT_CHAT.md) · [KV Evidence](https://github.com/Zwannfrederick/argus/blob/main/docs/kv-tier-evidence.md) · [OpenAI Compatibility](https://github.com/Zwannfrederick/argus/blob/main/docs/openai-compatibility.md) · [v2.5.0 Validation](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md) · [Changelog](https://github.com/Zwannfrederick/argus/blob/main/CHANGELOG.md)
 
 </div>
 
@@ -39,11 +39,11 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 
 ---
 
-## Backend Compatibility & Verified Hardware Scope (`v2.5.0`)
+## Backend Compatibility & Verified Hardware Scope (`v2.6.0`)
 
 | Backend / Hardware | Regimes | Status | Evidence Ledger |
 |---|---|---|---|
-| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [v2.5.0 RTX 3050 Ti Ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II (T4/L4/A100)](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III Hardening](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [v2.6.0 HEA RTX 3050 Ti Ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v260-2026-12-06/SUMMARY.md) · [v2.5.0 Ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II (T4/L4/A100)](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase2-2026-12-04/REPORT.md) |
 | **CPU-Only (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **VERIFIED** | [Phase I CPU A/B](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase III P0](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
 | **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **VERIFIED** | [Phase I Vulkan `/dev/dri`](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-2026-12-04/SUMMARY.md) |
 | **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Plan](https://github.com/Zwannfrederick/argus/blob/main/docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(NOT production-ready until physical MI300X validation)* |
@@ -51,7 +51,24 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 
 ---
 
-## Measured Performance (`v2.5.0` Validation, `v2.4.0` Multi-GPU, & `v2.3.0` Reference)
+## Measured Performance (`v2.6.0` HEA Validation, `v2.5.0`, & `v2.4.0` Multi-GPU)
+
+### What's New & Verified in `v2.6.0` ([full RTX 3050 Ti HEA ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v260-2026-12-06/SUMMARY.md))
+
+- **P0 — Qwen4 QSA Indexer (`mem_idx`) GPU Offload Fix (`llama-memory-hybrid-idx.cpp`):**
+  - Under `-nkvo`, Qwen4's DeltaNet state (`mem_recr`, `63.1 MiB`) was already on `CUDA0`, but `mem_idx` (`80–160 MiB`) dropped to CPU RAM and forced `164.2 MiB/tok` (`16K`) / `320.3 MiB/tok` (`32K`) H2D copies across PCIe Gen3 ×4. Budget-gated GPU `mem_idx` placement (`ARGUS_IDX_GPU_OPT=0` preserves bit-exact CPU fallback) slashes H2D to **`337.5 KiB/tok`** (`486×–972×` less) and lifts `Qwen4-35B-A3B` (`f16` KV, `-nkvo`, `ncmoe=40`) to **`23.42 tok/s` at `16K`** (**`2.37×`** vs `v2.5.0` `9.90 tok/s`, **`+8.9%`** vs Stock GPU KV `21.50 tok/s`) and **`22.94 tok/s` at `32K`** (**`3.87×`** vs `v2.5.0` `5.93 tok/s`, where Stock GPU KV OOMs on 4 GB VRAM).
+- **P1 — Parallel Heterogeneous Exact Attention (HEA) + GPU LSE Merge:**
+  - Replaces serial GPU→CPU `prior` stalls with concurrent GPU S1 + CPU K1 partials scheduled via `hetero_overlap` and merged directly in VRAM via numerically stable FP32 log-sum-exp (`merge_two_partials`, `4.89e-8`–`4.66e-7` vs `float64` reference; `0.13–0.18 ms/tok` merge cost).
+  - **Clean Dense overflow (`qwen2.5-0.5b`, `16K`, `12,074` prompt tok, `24/24` layers overlapped):** **`+10.4%` to `+24.1%`** faster than serial S1/K1 across `f16`/`q8_0`/`q4_0` (peaking `107.37 → 133.26 tok/s` at the `87.5%` bandwidth-balanced equilibrium; `100%` GPU-only remains `164.43 tok/s` with zero unnecessary spill).
+  - **Real 4 GB MoE overflow (`gemma-4-26B`, `131K f16`, `75,160` prompt tok, `mirror=45,312/131,072`, `s1_split=55`, `CPU_REPACK`):** `5/5` global layers 100% GPU-overlapped (`hea_gpu=8.996 ms`, `d2h_sync` `16.32 → 6.68 ms = -9.63 ms/tok`, splits `82 → 72/tok`, `11.17 → 11.66 tok/s` median / `11.83` peak, bit-exact `3942c596df757931`).
+- **P2 — Adaptive HEA Cost Model (`argus_hea_planner.h`) & Dense VRAM Opportunity-Cost Planner (`dense.rs`):**
+  - Automatically chooses between `gpu_only` (zero spill when KV fits), `parallel_hea`, `serial_s1`, and `cpu_k1` using effective GPU/CPU bandwidths refined online via EMA (never hardcoding `82/18` and never discarding resident GPU mirror cells).
+  - On Partial-GPU Dense models (`tencent_UI-Mate-9B`, `32K f16`, 4 GB VRAM), trading full allocated KV VRAM for **+4 GPU layers** + compact S1 hot mirror + Parallel HEA improves decode by **`+20.6%` at `512` tok** (`8.26 → 9.96 tok/s`) and **`+54.5%` (`1.54×`) at `7,904` tok** (`6.81 → 10.52 tok/s`, `s1_split=30`, `-14.4%` TTFT).
+  - **Phase-Sharing Preserved:** `gemma-4-26B` `131K q4_0` (`15,389` prompt tok) retains `131,072/131,072` mirror, `19.29 tok/s`, `23.8–28.5 s` TTFT (`10.4×` vs Stock `-nkvo` `295.7 s`), bit-exact vs `v2.5.0`; `262,144` (`256K`) `q4_0` boots and decodes at `21.29 tok/s` on 4 GB VRAM.
+- **P3 — Custom Cell-Level Mixed-Precision KV (`NO-GO`):**
+  - 8-policy full-vocabulary KL/logit/needle/math-code-reasoning evaluation on `Qwen2.5-0.5B`, `Gemma 4 E4B`, and `Gemma 4 26B` proved native `q8_0` (`53.1%` KV, `7/7 ExactGen`, `KL=0.0005` on `Gemma 4 E4B`) and native `-ctk q8_0 -ctv q4_0` strictly Pareto-dominate custom `sink`/`recent`/`layer-sensitive` mixed-precision schemes. Not integrated into production runtime.
+- **WebUI Stream Navigation & Offline KAT VoC Evaluator:**
+  - Integrated live SSE background stream preservation across chat switches (`app.js`), offline paired Clopper-Pearson KAT VoC risk evaluator (`scripts/eval_kat_paired_risk.py`), and repository consolidation (all obsolete branches removed; experimental history preserved via `archive/*` annotated tags).
 
 ### What's New & Verified in `v2.5.0` ([full RTX 3050 Ti ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md))
 

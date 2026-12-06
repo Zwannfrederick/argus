@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.6.0 — 2026-12-06
+
+### Added
+- **P1 — Parallel Heterogeneous Exact Attention (HEA) + GPU LSE Merge (`3a2f7db`):**
+  - Added unnormalized CPU K1 partial reduction (`argus_ggml_decode_partials_cpu` in `ggml_decode_attention.{h,cpp}`) and a numerically stable FP32 GPU log-sum-exp merge kernel (`merge_two_partials` / `argus_kind_merge_partials` in `ggml_split_attention.cu` & `ggml_cuda_external.cu`), eliminating the serial GPU→CPU `prior` stall and `out` H2D copy during KV overflow.
+  - Extended `ggml_backend_sched` `hetero_overlap` (`ggml-backend.cpp`) to pre-copy ready `GGML_TENSOR_FLAG_INPUT` tensors (such as `attn_inp_kq_mask` on the first split layer) before asynchronous GPU pre-launch so 100% of split attention layers overlap concurrently with CPU K1.
+  - Added dedicated HEA runtime telemetry & async CUDA event profiler buckets (`s1_parallel_calls`, `s1_serial_calls`, `hea_mode`, `hea_last_gpu_cells`, `hea_last_total_cells`, `hea_equilibrium_cells`, `hea_gpu_pre_hw_ms`, `hea_cpu_paired_ms`, `hea_overlap_upper_bound_ms`, `hea_overlap_launches_per_tok`, `hea_merge_hw_ms`) plus `ARGUS_HEA_PARALLEL=1|0` A/B toggle.
+  - Added `float64`-verified parallel HEA kernel parity tests across F16, Q8_0, Q4_0, multi-token batches, masked host tails, single-chunk host blocks, and attention sinks (`4.89e-8`–`4.66e-7` max relative error).
+- **P2 — Adaptive Bandwidth-Balanced HEA Cost Model & Dense VRAM Opportunity-Cost Planner (`8873141`):**
+  - Added `argus_cache/csrc/argus_hea_planner.h` + `tests/cpp/test_argus_hea_planner.cpp`: hardware-aware cost model with online EMA bandwidth tracking selecting automatically between `gpu_only` (zero spill when KV fits), `parallel_hea`, `serial_s1`, and `cpu_k1`.
+  - Upgraded Partial-GPU Dense placement (`rust/crates/argus-core/src/planner/dense.rs`): evaluates VRAM opportunity cost between full allocated `-c` KV (`>= 256 MiB`) and additional dense GPU layers (`>= +2` layers), unlocking compact S1 hot-mirror + Parallel HEA + extra GPU layers while leaving Full-GPU and UMA plans untouched.
+- **Offline KAT VoC Paired Risk Evaluator (`9d848ce` / `122b45f`):**
+  - Integrated `scripts/eval_kat_paired_risk.py` and `tests/test_eval_kat_paired_risk.py` (Clopper-Pearson paired K=2/4/8 risk gate).
+
+### Fixed
+- **P0 — Qwen4 Hybrid QSA Indexer (`mem_idx`) GPU Offload Under `-nkvo` (`4105e1c`):**
+  - Fixed `llama-memory-hybrid-idx.cpp` dropping `mem_idx` (`80–160 MiB`) to CPU RAM under `-nkvo` (while DeltaNet `mem_recr` was already on `CUDA0`), which caused `164.2 MiB/tok` (`16K`) / `320.3 MiB/tok` (`32K`) PCIe H2D stalls. Budget-gated GPU `mem_idx` offload (UMA-safe, `ARGUS_IDX_GPU_OPT=0` preserves bit-exact CPU fallback) reduces H2D to `337.5 KiB/tok` (`486×–972×` less) and lifts `Qwen4-35B-A3B` (`f16` KV, `-nkvo`) from `9.90 → 23.42 tok/s` (`2.37×` at `16K`) and `5.93 → 22.94 tok/s` (`3.87×` at `32K`).
+  - Suppressed spurious `"ARGUS KV disabled (MLA is unsupported)"` warning in `llama-kv-cache.cpp` when `offload == true`.
+- **WebUI Live Stream Preservation Across Chat Switches (`a094582` / `c0a68a9`):**
+  - Preserved live SSE generation state when switching chats mid-stream in `app.js`, switched token streaming to a single `TextNode` with final Markdown render on completion, and surfaced `/api/chat/stop` errors cleanly.
+- **PyPI README Link Hygiene (`4ad81d6`):**
+  - Converted relative links in `README.md` to canonical GitHub URLs and clarified `pip install argus-cache` SDK vs native runtime scope.
+
+### Verified RTX 3050 Ti 4 GB Evidence & Honest Decisions ([full ledger](docs/measurements/v260-2026-12-06/SUMMARY.md))
+- **P1 Parallel HEA (`s1_split_calls > 0`):** `+10.4%` to `+24.1%` over serial S1/K1 on `qwen2.5-0.5b` (`16K`, `12,074` prompt tok, `24/24` layers overlapped, bit-exact); `+4.4%` median / `+5.9%` peak (`11.17 → 11.66 tok/s`, `-9.63 ms/tok` `d2h_sync`, `5/5` global layers 100% GPU-overlapped, `82 → 72` splits/tok, bit-exact) on real 4 GB natural overflow `gemma-4-26B 131K f16` (`75,160` prompt tok).
+- **P2 Dense VRAM Opportunity Cost & Phase-Sharing:** `tencent_UI-Mate-9B` (`32K f16`) gained `+20.6%` at `512` tok (`8.26 → 9.96 tok/s`) and `+54.5%` (`1.54×`) at `7,904` tok (`6.81 → 10.52 tok/s`, `s1_split=30`, `-14.4%` TTFT). `gemma-4-26B` `131K q4_0` phase-sharing remained bit-exact (`131,072/131,072` mirror, `19.29 tok/s`, `23.8–28.5 s` TTFT = `10.4×` vs Stock `-nkvo`), and `262,144` (`256K`) `q4_0` booted and ran at `21.29 tok/s` on 4 GB VRAM.
+- **P3 Custom Cell-Level Mixed-Precision KV — Explicit `NO-GO`:** 8-policy evaluation (`Qwen2.5-0.5B`, `Gemma 4 E4B`, `Gemma 4 26B`) confirmed native `q8_0` (`53.1%` KV, `7/7 ExactGen`, `KL=0.0005`) and native `-ctk q8_0 -ctv q4_0` strictly Pareto-dominate custom `sink`/`recent`/`layer-sensitive` mixed-cell KV; not added to production runtime.
+- **Repository Consolidation:** Merged verified branches, preserved experimental branches via annotated remote tags (`archive/experiment-qwen4-mtp-upstream` → `7b7a1947`, `archive/plan-local-documents` → `865a114a`), and removed all obsolete local/remote branches.
+
+---
+
 ## 2.5.0 — 2026-12-06
 
 ### Added

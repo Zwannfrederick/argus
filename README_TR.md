@@ -11,7 +11,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[English](README.md) · [Mimari](docs/architecture.md) · [Auto Memory Config](docs/auto-memory-config-experiment.md) · [Yerel Belge Sohbeti](docs/LOCAL_DOCUMENT_CHAT.md) · [KV Kanıt Aracı](docs/kv-tier-evidence.md) · [OpenAI Uyumluluğu](docs/openai-compatibility.md) · [v2.5.0 Doğrulama](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Faz II/III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [Sürüm Geçmişi](CHANGELOG.md)
+[English](README.md) · [Mimari](docs/architecture.md) · [v2.6.0 HEA Defteri](docs/measurements/v260-2026-12-06/SUMMARY.md) · [Auto Memory Config](docs/auto-memory-config-experiment.md) · [Yerel Belge Sohbeti](docs/LOCAL_DOCUMENT_CHAT.md) · [KV Kanıt Aracı](docs/kv-tier-evidence.md) · [OpenAI Uyumluluğu](docs/openai-compatibility.md) · [v2.5.0 Doğrulama](docs/measurements/v250-2026-12-06/SUMMARY.md) · [Sürüm Geçmişi](CHANGELOG.md)
 
 </div>
 
@@ -31,11 +31,11 @@ MoE optimizasyonları (`P3` asenkron DMA prefill, `CPU_REPACK`, katmanlı `K1`/`
 
 ---
 
-## Backend Uyumluluğu ve Doğrulanmış Donanım Kapsamı (`v2.5.0`)
+## Backend Uyumluluğu ve Doğrulanmış Donanım Kapsamı (`v2.6.0`)
 
 | Backend / Donanım | Rejimler | Durum | Kanıt Defteri |
 |---|---|---|---|
-| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **DOĞRULANDI** | [v2.5.0 RTX 3050 Ti Defteri](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Faz II (T4/L4/A100)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Faz III Sertleştirme](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **DOĞRULANDI** | [v2.6.0 HEA RTX 3050 Ti Defteri](docs/measurements/v260-2026-12-06/SUMMARY.md) · [v2.5.0 Defteri](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Faz II (T4/L4/A100)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) |
 | **Yalnızca CPU (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **DOĞRULANDI** | [Faz I CPU A/B](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Faz III P0](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
 | **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **DOĞRULANDI** | [Faz I Vulkan `/dev/dri`](docs/measurements/v240-2026-12-04/SUMMARY.md) |
 | **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Planı](docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(fiziksel MI300X doğrulaması tamamlanmadan üretime hazır değildir)* |
@@ -43,7 +43,24 @@ MoE optimizasyonları (`P3` asenkron DMA prefill, `CPU_REPACK`, katmanlı `K1`/`
 
 ---
 
-## Ölçülen Performans (`v2.5.0` Doğrulama, `v2.4.0` Çoklu GPU ve `v2.3.0` Referansı)
+## Ölçülen Performans (`v2.6.0` HEA Doğrulama, `v2.5.0` ve `v2.4.0` Çoklu GPU)
+
+### `v2.6.0` Yenilikleri ve Doğrulanmış RTX 3050 Ti Bulguları ([tam HEA ölçüm defteri](docs/measurements/v260-2026-12-06/SUMMARY.md))
+
+- **P0 — Qwen4 QSA Indexer (`mem_idx`) GPU Yerleşim Düzeltmesi (`llama-memory-hybrid-idx.cpp`):**
+  - `-nkvo` altında Qwen4 DeltaNet durumu (`mem_recr`, `63.1 MiB`) zaten `CUDA0` üzerindeyken `mem_idx` (`80–160 MiB`) CPU RAM'e düşüp token başına `164.2 MiB` (`16K`) / `320.3 MiB` (`32K`) PCIe H2D kopyasına yol açıyordu. VRAM bütçe-kapılı GPU `mem_idx` yerleşimi (`ARGUS_IDX_GPU_OPT=0` bit-exact CPU fallback'i korur) H2D'yi **`337.5 KiB/tok`** (`486×–972×` daha az) düzeyine indirerek `Qwen4-35B-A3B` (`f16` KV, `-nkvo`, `ncmoe=40`) decode hızını **`16K`'da `23.42 tok/s`** (**`2.37×`** vs `v2.5.0` `9.90 tok/s`, **`+8.9%`** vs Stock GPU KV `21.50 tok/s`) ve **`32K`'da `22.94 tok/s`** (**`3.87×`** vs `v2.5.0` `5.93 tok/s`; Stock GPU KV 4 GB VRAM'de OOM verir) düzeyine çıkardı.
+- **P1 — Paralel Heterojen Tam Attention (HEA) + GPU LSE Birleştirme:**
+  - Seri GPU→CPU `prior` beklemesini kaldırarak `hetero_overlap` üzerinden GPU S1 ve CPU K1 kısmi sonuçlarını eşzamanlı çalıştırır; yeni `merge_two_partials` CUDA çekirdeği kararlı FP32 log-sum-exp birleştirmesini doğrudan VRAM içinde yapar (`4.89e-8`–`4.66e-7` hata vs `float64` referans, `0.13–0.18 ms/tok` merge maliyeti).
+  - **Temiz Dense taşması (`qwen2.5-0.5b`, `16K`, `12,074` prompt tok, `24/24` katman overlap):** seri S1/K1'e göre **`+%10.4` ile `+%24.1`** arası hızlanma (`87.5%` bant genişliği dengesinde `107.37 → 133.26 tok/s`; `%100` GPU-only `164.43 tok/s` ile sıfır gereksiz taşma).
+  - **Doğal 4 GB MoE taşması (`gemma-4-26B`, `131K f16`, `75,160` prompt tok, `mirror=45,312/131,072`, `s1_split=55`, `CPU_REPACK`):** `5/5` global katmanda %100 GPU overlap (`hea_gpu=8.996 ms`, `d2h_sync` `16.32 → 6.68 ms = -9.63 ms/tok`, split `82 → 72/tok`, `11.17 → 11.66 tok/s` medyan / `11.83` pik, bit-exact `3942c596df757931`).
+- **P2 — Adaptif HEA Maliyet Modeli (`argus_hea_planner.h`) ve Dense VRAM Fırsat-Maliyeti Planlayıcısı (`dense.rs`):**
+  - `gpu_only` (sığan KV'yi asla taşırmaz), `parallel_hea`, `serial_s1` ve `cpu_k1` arasında gerçek GPU/CPU bant genişliği ve EMA gözlemleriyle otomatik seçim yapar (sabit `%82/%18` kuralı kullanmaz).
+  - Kısmi GPU Dense modellerde (`tencent_UI-Mate-9B`, `32K f16`, 4 GB VRAM) kullanılmayan KV VRAM'ini **+4 GPU katmanına** + kompakt S1 aynasına + Paralel HEA'ya aktararak **`512` tok'ta `+%20.6`** (`8.26 → 9.96 tok/s`) ve **`7,904` tok taşmada `+%54.5` (`1.54×`)** (`6.81 → 10.52 tok/s`, `s1_split=30`, `-14.4%` TTFT) hızlanma sağlar.
+  - **Phase-Sharing Korundu:** `gemma-4-26B` `131K q4_0` (`15,389` prompt tok) `131,072/131,072` ayna, `19.29 tok/s`, `23.8–28.5 s` TTFT (`10.4×` vs Stock `-nkvo` `295.7 s`) ile `v2.5.0`'a bit-exact kaldı; `262,144` (`256K`) `q4_0` 4 GB VRAM'de açılıp `21.29 tok/s` ile çalıştı.
+- **P3 — Özel Hücre-Bazlı Karma Hassasiyetli KV (`NO-GO`):**
+  - 8 politikalı tam-sözlük KL/logit/iğne/matematik-kod-mantık değerlendirmesi (`Qwen2.5-0.5B`, `Gemma 4 E4B`, `Gemma 4 26B`), yerel `q8_0` (`%53.1` KV, `7/7 ExactGen`, `KL=0.0005`) ve `-ctk q8_0 -ctv q4_0` çözümlerinin özel `sink`/`recent`/`layer-sensitive` yaklaşımları kesin olarak domine ettiğini kanıtladı; üretim koduna eklenmedi.
+- **WebUI Akış Navigasyonu ve Çevrimdışı KAT VoC Aracı:**
+  - Sohbet değiştirirken canlı SSE akışını koruyan WebUI düzeltmesi (`app.js`), eşleşmeli Clopper-Pearson KAT VoC risk değerlendiricisi (`scripts/eval_kat_paired_risk.py`) ve depo konsolidasyonu (`main` dışındaki tüm dallar temizlendi; arşivler `archive/*` etiketleriyle korundu) entegre edildi.
 
 ### `v2.5.0` Yenilikleri ve Doğrulanmış RTX 3050 Ti Bulguları ([tam ölçüm defteri](docs/measurements/v250-2026-12-06/SUMMARY.md))
 
