@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.5.0 — 2026-12-06
+
+### Added
+- **Opt-In Auto Memory Config & Pre-Launch Memory Fit Refusal (`53388f0`, `ae1fe8a`, `c573c50`, `a73c70c`):**
+  - Added independent `--num-ctx auto` / `"num_ctx": "auto"` (`ARGUS_NUM_CTX=auto`) and `--kv-cache-type auto` / `"kv_cache_type": "auto"` (`ARGUS_KV_CACHE_TYPE=auto`) controls plus `memory_fit_preflight` pre-launch budget checks ([`docs/auto-memory-config-experiment.md`](docs/auto-memory-config-experiment.md)).
+  - Auto context searches from `min(ctx_train, 32768)` downward by halving on typed RAM/VRAM budget rejections without modifying explicit numeric contexts; Auto KV uses `llama.cpp`'s unquantized `f16` baseline and never silently downgrades to lossy `q4_0`/`q8_0` or overwrites an incompatible explicit KV codec.
+  - Models that cannot fit usable VRAM + host RAM (or unknown architectures without a validated streaming plan) are rejected with concrete budget rationale **before spawning `llama-server`** (`backend_spawned = false` verified with instrumented stub tests).
+- **Local Bounded Document Chat in Embedded WebUI (`888ed4f`, `d527f31`):**
+  - Added memory-only bounded preview support for local **PDF** (via piped Poppler `pdftotext`, max 24 pages / 128 KiB stdout, 4 s timeout, Linux CPU/AS limits, no OCR), **XLSX** (stored cell values, sheet names & cell ranges, no formula/macro execution), and **DOCX** (main document headings & real paragraph numbers) in the WebUI attachment control ([`docs/LOCAL_DOCUMENT_CHAT.md`](docs/LOCAL_DOCUMENT_CHAT.md)).
+  - Hard 1 MiB file cap, ZIP part/expansion guards, `cache_prompt: false`, loopback-only no-proxy/no-redirect backend calls, zero `localStorage` persistence, zero chat-export inclusion, and automatic disabling of web tools for the document turn and subsequent turns in that chat.
+- **Native OpenAI Function-Calling Web Search & SSRF-Hardened Fetch (`a28fac0`):**
+  - Upgraded WebUI `/api/chat` web search to native OpenAI function calling (`web_search` + `web_fetch` tool loop, up to 4 rounds / 3 calls per round) so the model decides when to search and formulates context-aware queries across general web (Bing RSS), GitHub repositories (REST API + README), news (Google News RSS), and reference (Wikipedia/DDG), with `<untrusted_web_data>` prompt-injection delimiter neutralization.
+  - Added SSRF-hardened `web_fetch` (`rust/crates/argusd/src/web_fetch.rs`) rejecting private/loopback/link-local/CGNAT IPs and pinning resolved IPs via `curl --resolve` against DNS rebinding. Strictly omitted (`tools` not sent) whenever a local document or private document chat is active.
+- **Offline KV Placement Evidence Comparator (`2ebfa05`, `5426eaa`):**
+  - Added [`scripts/compare_kv_tiers.py`](scripts/compare_kv_tiers.py) and [`docs/kv-tier-evidence.md`](docs/kv-tier-evidence.md) (updated with `-lv 4` so `llama-server` logs CUDA KV buffers) to verify equal-capacity and fixed-budget KV placement trials offline against `/props` telemetry and startup logs.
+
+### Verified RTX 3050 Ti 4 GB Measurements & Honest Decisions ([full ledger](docs/measurements/v250-2026-12-06/SUMMARY.md))
+- **Auto Memory Config (`Qwen4-35B-A3B`, MTP OFF, `lazy_mode="on"`):**
+  - Explicit baseline (`32,768` allocated ctx, `70` / `3,923` measured prompt tok, `q4_0` GPU KV): `22.21` (pre) / `19.48` (post warm) `tok/s`, `3,318 MiB` peak VRAM.
+  - Context-only auto (`num_ctx="auto", kv="q4_0"`): resolved `32,768`, preserved `q4_0`, **`20.50 tok/s`**, `3,318 MiB` VRAM, **bit-exact parity (`a45af7ddc9b10a3b`)**.
+  - KV-only auto (`kv="auto"` → unquantized `f16`) on 4 GB Qwen4 spills via `-nkvo` (`k1_cpu_calls=100`), dropping decode to `5.93 tok/s` (32K, `3,620 MiB`) / `8.29 tok/s` (16K, `3,258 MiB`) — documented clearly so 4 GB Qwen4 users pair `--num-ctx auto` with explicit `--kv-cache-type q4_0`.
+  - Small & varied GGUFs (`stories15M`, `qwen2.5-0.5b`, `gemma-4-E4B`): `auto/auto` launched cleanly across all 3 (where legacy fixed `131072 / q4_0` crashed `stories15M`), with bit-exact parity against stock `llama.cpp --fit on` and zero backend spawns on synthetic `1.2 TB` / `60 GiB` oversized metadata.
+- **New Hot/Cold KV Policy — Explicit `NO-GO` (Not Enabled):**
+  - Across **60 fresh-server RTX 3050 Ti trials** on `gemma-4-26B_q4_0-it` (`K=8`, `q4_0` KV, `seed=2026`), `native` remained faster on equal-capacity `8K` TTFT (`5,876.7 ms` vs `6,046.9 ms` `s1-same` / `6,055.4 ms` `s1-f16`, 9/9 bit-exact `99678da13eb9` on `4,171`-tok needle), while on fixed-budget `64K–131K` frontier (`15,388`-tok prompt), existing `s1-same` kept `p3_bufs=2` at `64K` and `100%` mirror coverage (`131,072/131,072` cells, `720 MiB`, **`23.71 s` TTFT = `3.96×` faster than `native` `93.81 s`**) whereas forced FP16 `s1-f16` degraded `64K` prefill `-15.5%` (`p3_bufs=1`) and shrank `131K` mirror coverage to `36.9%` (`48,384/131,072`, `+224 MiB` VRAM). No new runtime KV tier policy was enabled.
+- **Local Documents & OpenAI Web Tools (Live Chrome CDP + `gemma-4-E4B`):**
+  - Verified exact page/sheet-cell/paragraph references across real PDF, XLSX, and DOCX fixtures; 5/5 corrupt/empty-OCR/oversized/macro rejections; zero leakage into `localStorage`, new chats, exports, or non-local network requests (`15/15` loopback); clean stream cancel + recovery; and live OpenAI `web_search` tool execution on normal chats.
+
+### Fixed
+- **Auto Memory Switch Hygiene (`c573c50`):** Cleared stale `lora_scales`/`lora_paths` when switching models in auto-memory mode and guarded `api_switch_model` against treating the `AUTO_NUM_CTX` (`u32::MAX`) sentinel as an explicit numeric context.
+- **KV Evidence Worksheet (`5426eaa`):** Added `-lv 4` to `COMMON` in `docs/kv-tier-evidence.md` so `llama-server` (`1579b02`) emits the `CUDA0 KV buffer size =` line required by `scripts/compare_kv_tiers.py`.
+
+---
+
 ## 2.4.1 — 2026-12-05
 
 ### Fixed

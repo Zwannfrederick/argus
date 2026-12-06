@@ -11,7 +11,7 @@ Built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [v2.4.0 Phase II/III Validation](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [v2.3.0 Multi-Arch Benchmarks](docs/measurements/v230-2026-12-03/SUMMARY.md) · [v2.2.1 MoE Ledger](docs/measurements/v221-2026-12-03/README.md) · [Migration Guide](docs/MIGRATION_v2.2.md) · [Changelog](CHANGELOG.md)
+[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [Auto Memory Config](docs/auto-memory-config-experiment.md) · [Local Document Chat](docs/LOCAL_DOCUMENT_CHAT.md) · [KV Evidence](docs/kv-tier-evidence.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [v2.5.0 Validation](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II/III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -26,15 +26,16 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 - **Supported Architecture Classes:** Dense Transformers, Sparse MoE Transformers, Hybrid Attention + MoE, Hybrid Attention + SSM/DeltaNet, Pure SSM/Recurrent (e.g. RWKV-7, Mamba), Multimodal Vision (`mmproj`), Dedicated Embedding (`nomic-bert`, `bert`), and **safe `--fit` fallback** for unknown future GGUF architectures.
 - **Zero Python Required at Runtime:** The daemon (`argusd`, ~12 MiB RSS, OS `flock` singleton), CLI (`argus` with 17 native commands including `tune`, `bench`, `doctor`, `profile`, `replay`, `status --waybar`), hardware discovery, universal planner, capability-gated OpenAI `/v1/*` gateway (scoped to [`docs/openai-compatibility.md`](docs/openai-compatibility.md)), and embedded bare WebUI all ship as native Rust binaries (verified in a sanitized zero-Python `PATH` smoke test; not yet validated on a fresh OS image lacking a system Python install).
 - **Universal Hardware Discovery & Auto-Tuning (`argus tune`):** Probes physical vs logical cores, hybrid P/E topology, L1/L2/L3 caches, NUMA nodes, SIMD ISA, multi-vendor PCIe link ceilings (clamped against parent PCIe root port wiring), NVML VRAM/temperature, RAM/swap, Linux PSI, and single-stream DDR bandwidth — strictly protecting D3cold GPUs from idle wakeups. Calibration entries are stored atomically in `calibration_store.json` with a 10-field invalidation key, `.corrupt.<ts>` quarantine recovery, and swap/thermal/noise/prefill-regression safety gates.
-- **Production Guardrails:** VRAM-aware `mmproj` CPU fallback (`--no-mmproj-offload`) preventing vision projectors from degrading `-ngl`, `p3buf=2`, or `CPU_REPACK`; explicit HTTP `400` (`unsupported_for_model_architecture`) rejecting MoE knobs on non-MoE models; ephemeral `0600` `backend.key` blocking direct `llama-server` bypass (`401`); GGUF-verified Multi-LoRA hot-swap with KV invalidation; and clean `<2s` shutdown with zero coredumps.
+- **Production Guardrails & Auto Memory Config (`v2.5.0`):** Opt-in `--num-ctx auto` and `--kv-cache-type auto` (never silently downgrades KV to lossy quant or alters explicit settings) paired with pre-launch `memory_fit_preflight` refusal rejecting over-budget models before spawning `llama-server`; VRAM-aware `mmproj` CPU fallback (`--no-mmproj-offload`); explicit HTTP `400` (`unsupported_for_model_architecture`) rejecting MoE knobs on non-MoE models; ephemeral `0600` `backend.key` blocking direct `llama-server` bypass (`401`); GGUF-verified Multi-LoRA hot-swap with KV invalidation; and clean `<2s` shutdown with zero coredumps.
+- **Embedded WebUI — Local Bounded Documents & Native OpenAI Web Tools (`v2.5.0`):** Memory-only local **PDF / XLSX / DOCX** attachment preview (1 MiB cap, piped Poppler `pdftotext` with no OCR, stored XLSX values only, real DOCX paragraph indices, zero `localStorage`/export persistence, automatic web-tool isolation) alongside native OpenAI function-calling **`web_search` + SSRF-hardened `web_fetch`** tool turns on ordinary chats.
 
 ---
 
-## Backend Compatibility & Verified Hardware Scope (`v2.4.0`)
+## Backend Compatibility & Verified Hardware Scope (`v2.5.0`)
 
 | Backend / Hardware | Regimes | Status | Evidence Ledger |
 |---|---|---|---|
-| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [Phase I (4 GB R1)](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase II (T4/L4/A100 Qwen4-35B-A3B)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III Hardening](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [v2.5.0 RTX 3050 Ti Ledger](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II (T4/L4/A100)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III Hardening](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
 | **CPU-Only (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **VERIFIED** | [Phase I CPU A/B](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase III P0](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
 | **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **VERIFIED** | [Phase I Vulkan `/dev/dri`](docs/measurements/v240-2026-12-04/SUMMARY.md) |
 | **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Plan](docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(NOT production-ready until physical MI300X validation)* |
@@ -42,7 +43,17 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 
 ---
 
-## Measured Performance (`v2.4.0` Live Validation & `v2.3.0` Reference)
+## Measured Performance (`v2.5.0` Validation, `v2.4.0` Multi-GPU, & `v2.3.0` Reference)
+
+### What's New & Verified in `v2.5.0` ([full RTX 3050 Ti ledger](docs/measurements/v250-2026-12-06/SUMMARY.md))
+
+- **Auto Memory Config & Pre-Launch Refusal (`--num-ctx auto`, `--kv-cache-type auto`):**
+  - On `Qwen4-35B-A3B` (4 GB RTX 3050 Ti, MTP OFF, `lazy_mode="on"`), `--num-ctx auto` with explicit `--kv-cache-type q4_0` resolved `32,768` allocated context (`70` / `3,923` measured prompt tok) at **`20.50 tok/s`** and `3,318 MiB` VRAM with **bit-exact parity** against the explicit baseline (`22.21` pre / `19.48` post warm `tok/s`, `a45af7ddc9b10a3b`). Note: `--kv-cache-type auto` selects unquantized `f16` (no silent lossy downgrade), which spills via `-nkvo` on 4 GB Qwen4 (`5.93–8.29 tok/s`); 4 GB Qwen4 users should pair `--num-ctx auto` with explicit `--kv-cache-type q4_0`.
+  - Launched cleanly across varied GGUF geometries (`stories15M` `head_dim=48` at `128`, `qwen2.5-0.5b` at `32,768`, `gemma-4-E4B` at `32,768`), matching stock `llama.cpp --fit on` outputs bit-for-bit on `stories15M` and `qwen2.5-0.5b`, while rejecting synthetic `1.2 TB` / `60 GiB` over-budget metadata and incompatible explicit codecs with **zero backend process spawn**.
+- **KV Placement Evidence (`scripts/compare_kv_tiers.py`) — New Hot/Cold Policy `NO-GO`:**
+  - Across **60 fresh-server RTX 3050 Ti trials** on `gemma-4-26B_q4_0-it` (`K=8`, `q4_0` KV), `native` remained faster at equal `8K` capacity (`5,876.7 ms` vs `6,046.9 ms` `s1-same` / `6,055.4 ms` `s1-f16`, 9/9 bit-exact `99678da13eb9` on `4,171`-tok needle), while on fixed-budget `64K–131K` frontier (`15,388`-tok prompt), existing `s1-same` kept `100%` mirror coverage (`131,072/131,072`, `720 MiB`, **`23.71 s` TTFT = `3.96×` faster than `native` `93.81 s`**) whereas forced FP16 `s1-f16` starved P3 at `64K` (`-15.5%` prefill) and shrank `131K` mirror coverage to `36.9%` (`+224 MiB` VRAM). **No new hot/cold KV policy is enabled**; only the offline verifier tool ships.
+- **Local Bounded PDF/XLSX/DOCX Chat & Native OpenAI Web Tools:**
+  - Verified live in Chrome (CDP) on `gemma-4-E4B`: accurate page/sheet-cell/paragraph references on real PDF, XLSX, and DOCX files; 5/5 corrupt/empty-OCR/oversized/macro rejections; zero leakage to `localStorage`, new chats, exports, or non-local network requests (`15/15` loopback); clean stream cancellation + recovery; and live OpenAI `web_search` tool execution on normal chats.
 
 ### Highlight: Real 3-Shard `Qwen4-35B-A3B` (`32.90 GB`) Live on 4 GB VRAM
 
@@ -148,9 +159,9 @@ bash scripts/build_backend.sh auto --profile native
 ```bash
 argus doctor                                  # CPU topology, root-port PCIe ceiling, GPUs, PSI, model & calibration
 argus inspect model.gguf                      # Composable ModelCapabilities (Dense/MoE/Hybrid/SSM/Embedding/Vision)
-argus plan --model model.gguf                 # Analytical Safe placement (FullGpu/PartialGpu/CpuOnly/HeteroMoe/--fit)
+argus plan --model model.gguf --num-ctx auto --kv-cache-type auto  # Safe auto context/KV + pre-launch memory refusal
 argus tune --model model.gguf --mode fast     # Quality-preserving DDR/PCIe + candidate calibration -> calibration_store.json
-argus start --model model.gguf --wait         # Start argusd + supervised llama-server with rollback on failure
+argus start --model model.gguf --num-ctx auto --wait               # Start argusd + supervised llama-server with rollback on failure
 argus bench --check-parity                    # Architecture-aware chat/embeddings/MoE benchmark + greedy parity
 argus status --waybar                         # Pure-Rust Waybar JSON status (D3cold-safe, zero Python/jq)
 argus chat                                    # Interactive terminal chat
@@ -185,10 +196,10 @@ for event in client.chat_stream(
 | Area | Capabilities |
 |---|---|
 | **Model Capability Detection** | Composable GGUF inspection (`AttentionTopology`, O(1) `RecurrentTopology`, `ExpertTopology`, `EmbeddingCapability`, `VisionCapability`, `QuantInventory`, `DetectionConfidence`) with zero hardcoded family lists and automatic `--fit` fallback on unknown architectures. |
-| **Universal Placement Planner** | Unified `FullGpu`, `PartialGpu` (`-ngl k`), `CpuOnly`, `HeteroMoe`, and `UnknownUpstreamFit` policies; 4 VRAM profiles (`balanced`, `decode`, `prefill`, `coexist`); `mmproj` CPU fallback (`--no-mmproj-offload`); `--no-vision`; `--device auto|gpu|cpu`; auto `--embeddings --pooling` for embedding models. |
+| **Universal Placement & Auto Memory** | Unified `FullGpu`, `PartialGpu` (`-ngl k`), `CpuOnly`, `HeteroMoe`, and `UnknownUpstreamFit` policies; opt-in `--num-ctx auto` / `--kv-cache-type auto` (no silent lossy downgrade) + pre-launch `memory_fit_preflight` refusal; 4 VRAM profiles (`balanced`, `decode`, `prefill`, `coexist`); `mmproj` CPU fallback (`--no-mmproj-offload`); `--no-vision`; `--device auto|gpu|cpu`; auto `--embeddings --pooling`. |
 | **Hardware Auto-Tuner & Cache** | `argus tune` (`safe`, `fast`, `comprehensive`; quality-preserving `exact` default) with 64 MiB DDR bandwidth probe, parent PCIe root-port link clamping, RAII ephemeral server teardown, swap/thermal/noise/prefill-regression gates, and 10-field composite-key `calibration_store.json` (`.corrupt.<ts>` recovery). |
-| **MoE Acceleration Modules** | Double-buffered async `P3` DMA prefill (`ARGUS_P3_COALESCE=1`, 2-thread `Q4_0_8x8` / `Q4_K_8x8` un-repack), `K1`/`S1` tiered KV mirror, per-request `moe_top_k` / `moe_top_k_layers`, and Native C++ VoC (`ARGUS_VOC_DIR`) — strictly gated off on non-MoE models (`HTTP 400`). |
-| **OpenAI Gateway, LoRA & Ops** | Scoped `/v1/*` API (`docs/openai-compatibility.md`), ephemeral `0600` `backend.key` isolation (`401` on bypass), GGUF-verified Multi-LoRA hot-swap with KV invalidation, OS `flock` singleton, clean `<2s` shutdown (`KillMode=mixed`), native Waybar JSON, and capability-gated bare WebUI. |
+| **MoE Acceleration Modules** | Double-buffered async `P3` DMA prefill (`ARGUS_P3_COALESCE=1`, 2-thread `Q4_0_8x8` / `Q4_K_8x8` un-repack), `K1`/`S1` tiered KV mirror, offline KV evidence verifier (`scripts/compare_kv_tiers.py`), per-request `moe_top_k` / `moe_top_k_layers`, and Native C++ VoC (`ARGUS_VOC_DIR`) — strictly gated off on non-MoE models (`HTTP 400`). |
+| **WebUI, OpenAI Gateway & Ops** | Scoped `/v1/*` API (`docs/openai-compatibility.md`), ephemeral `0600` `backend.key` isolation (`401` on bypass), memory-only local PDF/XLSX/DOCX bounded chat (`docs/LOCAL_DOCUMENT_CHAT.md`), native OpenAI function-calling `web_search` + SSRF-hardened `web_fetch` (isolated from document turns), GGUF-verified Multi-LoRA hot-swap with KV invalidation, OS `flock` singleton, clean `<2s` shutdown (`KillMode=mixed`), and native Waybar JSON. |
 
 ---
 
@@ -218,8 +229,9 @@ cargo fmt --manifest-path rust/Cargo.toml --check
 cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml
 
-# WebUI Markdown XSS suite & Python SDK / packaging hygiene tests
+# WebUI Markdown XSS suite, KV evidence comparator self-test & Python SDK / packaging hygiene tests
 node tests/webui_markdown_xss.test.mjs
+python3 scripts/compare_kv_tiers.py --self-test
 pytest -q --ignore=tests/test_native_libargus.py
 
 # Native CUDA kernels, K1/S1/C1, Q4_0/Q4_K un-repack & Native VoC tests
