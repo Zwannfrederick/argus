@@ -16,6 +16,10 @@ struct ArgusTelemetrySnapshot {
     uint64_t s1_serial_calls = 0;
     uint64_t hea_last_gpu_cells = 0;
     uint64_t hea_last_total_cells = 0;
+    uint64_t hea_last_equilibrium_cells = 0;
+    uint8_t  hea_last_mode = 0;
+    uint64_t hea_last_cell_bytes = 0;
+    int32_t  hea_last_kv_type = 0;
     uint64_t k1_cpu_calls = 0;
     uint64_t p3_calls = 0;
     uint64_t p3_tokens_total = 0;
@@ -54,6 +58,10 @@ struct ArgusTelemetryState {
     std::atomic<uint64_t> s1_serial_calls{0};
     std::atomic<uint64_t> hea_last_gpu_cells{0};
     std::atomic<uint64_t> hea_last_total_cells{0};
+    std::atomic<uint64_t> hea_last_equilibrium_cells{0};
+    std::atomic<uint8_t>  hea_last_mode{0};
+    std::atomic<uint64_t> hea_last_cell_bytes{0};
+    std::atomic<int32_t>  hea_last_kv_type{0};
     std::atomic<uint64_t> k1_cpu_calls{0};
     std::atomic<uint64_t> p3_calls{0};
     std::atomic<uint64_t> p3_tokens_total{0};
@@ -99,6 +107,10 @@ inline ArgusTelemetrySnapshot argus_get_telemetry_snapshot() {
     out.s1_serial_calls      = s.s1_serial_calls.load(std::memory_order_relaxed);
     out.hea_last_gpu_cells   = s.hea_last_gpu_cells.load(std::memory_order_relaxed);
     out.hea_last_total_cells = s.hea_last_total_cells.load(std::memory_order_relaxed);
+    out.hea_last_equilibrium_cells = s.hea_last_equilibrium_cells.load(std::memory_order_relaxed);
+    out.hea_last_mode        = s.hea_last_mode.load(std::memory_order_relaxed);
+    out.hea_last_cell_bytes  = s.hea_last_cell_bytes.load(std::memory_order_relaxed);
+    out.hea_last_kv_type     = s.hea_last_kv_type.load(std::memory_order_relaxed);
     out.k1_cpu_calls         = s.k1_cpu_calls.load(std::memory_order_relaxed);
     out.p3_calls             = s.p3_calls.load(std::memory_order_relaxed);
     out.p3_tokens_total      = s.p3_tokens_total.load(std::memory_order_relaxed);

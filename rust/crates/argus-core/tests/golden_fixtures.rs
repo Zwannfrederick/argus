@@ -560,6 +560,73 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     assert!(uplan.use_upstream_fit);
     assert!(!uplan.use_libargus_auto);
     assert!(!uplan.p3_enabled);
+
+    // 5. Partial-GPU Dense VRAM opportunity cost: large f16 KV (>=256 MiB) trades KV VRAM
+    //    for +GPU dense layers via TieredHostMirror + S1/HEA, while FullGpu NEVER spills KV.
+    let dense_large_kv = plan_universal_placement(
+        Some(&dense_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 3754.0,
+            gpu_usable: true,
+            free_ram_mib: Some(24_000.0),
+            num_ctx: 65_536,
+            kv_cache_type: "f16",
+            has_libargus: true,
+            vision_enabled: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let dense_forced_gpukv = plan_universal_placement(
+        Some(&dense_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 3754.0,
+            gpu_usable: true,
+            free_ram_mib: Some(24_000.0),
+            num_ctx: 65_536,
+            kv_cache_type: "f16",
+            kv_offload: Some(true),
+            has_libargus: true,
+            vision_enabled: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(dense_large_kv.mode, PlacementMode::PartialGpu);
+    assert_eq!(
+        dense_large_kv.kv_placement,
+        argus_core::planner::KvPlacement::TieredHostMirror
+    );
+    assert!(!dense_large_kv.kv_offload);
+    assert!(dense_large_kv.use_libargus_auto);
+    assert!(
+        dense_large_kv.n_gpu_layers >= dense_forced_gpukv.n_gpu_layers + 2,
+        "expected tiered KV to unlock >=2 extra GPU dense layers ({} vs {})",
+        dense_large_kv.n_gpu_layers,
+        dense_forced_gpukv.n_gpu_layers
+    );
+
+    // Full-GPU fit MUST NEVER spill KV to host just to force heterogeneity.
+    let dense_full = plan_universal_placement(
+        Some(&dense_lay),
+        &UniversalPlanRequest {
+            free_vram_mib: 16_384.0,
+            gpu_usable: true,
+            free_ram_mib: Some(24_000.0),
+            num_ctx: 65_536,
+            kv_cache_type: "f16",
+            has_libargus: true,
+            vision_enabled: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(dense_full.mode, PlacementMode::FullGpu);
+    assert_eq!(
+        dense_full.kv_placement,
+        argus_core::planner::KvPlacement::Gpu
+    );
+    assert!(dense_full.kv_offload);
 }
 
 #[test]

@@ -4,6 +4,7 @@
 #include "ggml_decode_attention.h"
 #include "argus_backend.h"
 #include "argus_config.h"
+#include "argus_hea_planner.h"
 #include "argus_telemetry.h"
 #if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
 #include "ggml_split_attention.h"
@@ -446,14 +447,38 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
         k->ne[3] != 1 || v->ne[3] != 1 || !cuda_backend(sched) || !find(k->view_src, keys) || !find(v->view_src, values)) {
         return nullptr;
     }
-    const int64_t n_kv = k->ne[2], cells = std::min({keys.cells, values.cells, n_kv});
+    const int64_t n_kv = k->ne[2], mirror_cells = std::min({keys.cells, values.cells, n_kv});
     // A mirror row is one cell (all heads) in the mirror's type: the host's blocks, or F16.
     const size_t k_nb1 = ggml_row_size(keys.device->type, k->ne[0]), k_nb2 = keys.device->nb[1];
     const size_t v_nb1 = ggml_row_size(values.device->type, v->ne[0]), v_nb2 = values.device->nb[1];
+    const size_t cell_bytes = static_cast<size_t>(k->ne[1]) * k_nb1 + static_cast<size_t>(v->ne[1]) * v_nb1;
+    const ArgusConfig cfg = argus_get_config();
+    const ArgusHeaPlan plan = argus_plan_hea_step(
+        n_kv, mirror_cells, cell_bytes, static_cast<int>(keys.device->type),
+        cfg.hea_parallel, cfg.hea_parallel_explicit && cfg.hea_parallel,
+        cfg.hea_parallel_explicit && !cfg.hea_parallel, argus_hea_default_bw_model());
+
+    auto & telem = argus_telemetry_state();
+    telem.hea_last_mode.store(static_cast<uint8_t>(plan.mode), std::memory_order_relaxed);
+    telem.hea_last_cell_bytes.store(static_cast<uint64_t>(cell_bytes), std::memory_order_relaxed);
+    telem.hea_last_kv_type.store(static_cast<int32_t>(keys.device->type), std::memory_order_relaxed);
+
+    if (plan.mode == ARGUS_HEA_CPU_ONLY) {
+        ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k, v, mask, 0, nullptr, scale, sinks);
+        if (out) {
+            telem.k1_cpu_calls.fetch_add(1, std::memory_order_relaxed);
+            ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
+            ggml_backend_sched_set_tensor_backend(sched, out, cpu);
+        }
+        return out;
+    }
+
+    const int64_t cells = plan.gpu_cells;
     ggml_tensor * k_gpu = ggml_view_3d(ctx, keys.device, k->ne[0], k->ne[1], cells, k_nb1, k_nb2, 0);
     ggml_tensor * v_gpu = ggml_view_3d(ctx, values.device, v->ne[0], v->ne[1], cells, v_nb1, v_nb2, 0);
-    ggml_tensor * gpu_part = cells == n_kv ? argus_ggml_cuda_decode_attention(ctx, q, k_gpu, v_gpu, mask, scale, sinks)
-                                           : argus_ggml_cuda_decode_partials(ctx, q, k_gpu, v_gpu, mask, 0, scale);
+    ggml_tensor * gpu_part = plan.mode == ARGUS_HEA_GPU_ONLY
+        ? argus_ggml_cuda_decode_attention(ctx, q, k_gpu, v_gpu, mask, scale, sinks)
+        : argus_ggml_cuda_decode_partials(ctx, q, k_gpu, v_gpu, mask, 0, scale);
     if (!gpu_part) {
         // Shapes the GPU kernels do not cover: K1 over the whole host view, which (unlike a
         // GPU read of the host view) runs after the decode batch's GPU appends.
@@ -464,10 +489,10 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
         }
         return out;
     }
-    if (cells == n_kv) {
+    if (plan.mode == ARGUS_HEA_GPU_ONLY) {
         static std::once_flag announced;
         std::call_once(announced, [] { std::fprintf(stderr, "ARGUS S1: decode attention on the GPU mirror\n"); });
-        argus_telemetry_state().s1_gpu_calls.fetch_add(1, std::memory_order_relaxed);
+        telem.s1_gpu_calls.fetch_add(1, std::memory_order_relaxed);
         assign_gpu(sched, gpu_part);
         return gpu_part;
     }
@@ -475,11 +500,11 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
                                         k->view_offs + cells * k->nb[2]);
     ggml_tensor * v_host = ggml_view_3d(ctx, v->view_src, v->ne[0], v->ne[1], n_kv - cells, v->nb[1], v->nb[2],
                                         v->view_offs + cells * v->nb[2]);
-    auto & telem = argus_telemetry_state();
     telem.hea_last_gpu_cells.store(static_cast<uint64_t>(cells), std::memory_order_relaxed);
     telem.hea_last_total_cells.store(static_cast<uint64_t>(n_kv), std::memory_order_relaxed);
+    telem.hea_last_equilibrium_cells.store(static_cast<uint64_t>(plan.equilibrium_gpu), std::memory_order_relaxed);
 
-    if (argus_get_config().hea_parallel) {
+    if (plan.mode == ARGUS_HEA_PARALLEL_SPLIT) {
         if (ggml_tensor * cpu_part = argus_ggml_decode_partials_cpu(ctx, q, k_host, v_host, mask, cells, scale)) {
             if (ggml_tensor * merged = argus_ggml_cuda_merge_partials(ctx, cpu_part, gpu_part, q, k_gpu, sinks)) {
                 static std::once_flag announced_par;

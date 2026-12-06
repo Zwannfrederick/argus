@@ -422,22 +422,69 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
     let rs_on_gpu = has_rec && (runtime_mib + rec_mib + lm_head_gpu_mib <= budget_for_model);
     let rs_vram = if rs_on_gpu { rec_mib } else { 0.0 };
 
+    let count_layers_for_budget = |avail: f64| -> (usize, f64) {
+        if n_layers == 0 || avail <= 0.0 {
+            return (0, 0.0);
+        }
+        let mut cnt = 0usize;
+        let mut used = 0.0;
+        for il in (0..n_layers).rev() {
+            let l_mib = caps
+                .layers
+                .get(il)
+                .map(|l| l.total_mib())
+                .unwrap_or(all_layers_mib / (n_layers as f64));
+            if used + l_mib <= avail {
+                used += l_mib;
+                cnt += 1;
+            } else {
+                break;
+            }
+        }
+        (cnt, used)
+    };
+
     // On UMA (R4), host-mirror KV is a redundant RAM->RAM copy, so keep kv_offload=true.
+    // On discrete GPUs with libargus S1/HEA, evaluate VRAM opportunity cost between holding full
+    // allocated `-c` KV in VRAM vs spending that VRAM on dense GPU layers (which are read on 100%
+    // of decode tokens) while S1 mirrors hot KV prefix and parallel HEA hides host overflow.
+    let mut tiered_kv_for_layers_delta: usize = 0;
     let use_kv_offload = match req.kv_offload {
         Some(ex) => ex,
         None if !has_attn || req.is_unified_memory => true,
         None => {
-            let fixed_with_gpu_kv = runtime_mib + lm_head_gpu_mib + rs_vram + kv_mib;
+            let fixed_no_kv = runtime_mib + lm_head_gpu_mib + rs_vram + mtp_vram;
+            let fixed_with_gpu_kv = fixed_no_kv + kv_mib;
             let avg_layer_mib = if n_layers > 0 {
                 all_layers_mib / (n_layers as f64)
             } else {
                 128.0
             };
-            kv_mib < 256.0 || (fixed_with_gpu_kv + 2.0 * avg_layer_mib <= budget_for_model)
+            if exec_caps.supports_s1_kv_tier && kv_mib >= 256.0 && explicit_ngl.is_none() {
+                let s1_hot_cushion_mib = kv_mib.min(128.0);
+                let (k_gpu_kv, w_gpu_kv) =
+                    count_layers_for_budget((budget_for_model - fixed_with_gpu_kv).max(0.0));
+                let (k_tiered, w_tiered) = count_layers_for_budget(
+                    (budget_for_model - fixed_no_kv - s1_hot_cushion_mib).max(0.0),
+                );
+                let delta_l = k_tiered.saturating_sub(k_gpu_kv);
+                let delta_w = (w_tiered - w_gpu_kv).max(0.0);
+                if delta_l >= 2 && delta_w >= 0.5 * kv_mib {
+                    tiered_kv_for_layers_delta = delta_l;
+                    false
+                } else {
+                    fixed_with_gpu_kv + 2.0 * avg_layer_mib <= budget_for_model
+                }
+            } else {
+                kv_mib < 256.0 || (fixed_with_gpu_kv + 2.0 * avg_layer_mib <= budget_for_model)
+            }
         }
     };
     let kv_vram = if has_attn && use_kv_offload {
         kv_mib
+    } else if has_attn && tiered_kv_for_layers_delta > 0 {
+        // Reserve a compact S1 hot-prefix mirror cushion so short prompts still hit 100% GPU KV.
+        kv_mib.min(128.0)
     } else {
         0.0
     };
@@ -566,10 +613,18 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
         remaining_idle_vram_mib: round1(req.free_vram_mib - idle),
         remaining_prefill_vram_mib: round1(req.free_vram_mib - idle),
         host_weights_mib: round1(host_layers_mib),
-        reason: format!(
-            "partial_gpu,{},ngl={k_layers}/{n_layers},{lm_reason},mmproj={:?}",
-            regime.as_str(),
-            mmproj_placement
-        ),
+        reason: if tiered_kv_for_layers_delta > 0 {
+            format!(
+                "partial_gpu,{},ngl={k_layers}/{n_layers},tiered_kv_for_gpu_layers(+{tiered_kv_for_layers_delta}L),{lm_reason},mmproj={:?}",
+                regime.as_str(),
+                mmproj_placement
+            )
+        } else {
+            format!(
+                "partial_gpu,{},ngl={k_layers}/{n_layers},{lm_reason},mmproj={:?}",
+                regime.as_str(),
+                mmproj_placement
+            )
+        },
     }
 }

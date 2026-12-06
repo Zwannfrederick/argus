@@ -455,3 +455,12 @@ def test_argus_adaptive_mtp_unit(tmp_path):
     result = subprocess.run([binary], capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert "test_argus_adaptive_mtp: ok" in result.stdout
+
+
+def test_argus_hea_planner_unit(tmp_path):
+    """C++ unit check: P2 adaptive HEA cost model — never spills GPU-fitting KV, adapts G*
+    dynamically to GPU/CPU bandwidth & KV quant type, trims near-fit tail, and updates via EMA."""
+    binary = _compile(tmp_path, "tests/cpp/test_argus_hea_planner.cpp", [], [])
+    result = subprocess.run([binary], capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "hea_planner_ok" in result.stdout
