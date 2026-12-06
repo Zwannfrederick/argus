@@ -267,16 +267,18 @@ async fn memory_fit_refusal_does_not_spawn_backend_process() {
         llama_server_model: Some(model.to_string_lossy().into_owned()),
         llama_server_bin: Some(fake_backend.to_string_lossy().into_owned()),
         memory_fit_preflight: true,
+        lora_auto_discover: false,
         device_mode: "cuda".into(),
         ..Default::default()
     };
     let gpu = GpuTelemetry::simulated(4096.0, GpuBackendKind::Cuda, false);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let err = sup
         .launch_from_config(
             &cfg,
             &gpu,
             Some(32_768.0),
-            &reqwest::Client::new(),
+            &client,
             "http://127.0.0.1:9",
             Duration::from_secs(1),
         )
@@ -299,15 +301,18 @@ async fn memory_fit_refusal_does_not_spawn_backend_process() {
         memory_fit_preflight: false,
         ..cfg
     };
-    let _ = sup
+    let legacy_res = sup
         .launch_from_config(
             &legacy,
             &gpu,
             Some(32_768.0),
-            &reqwest::Client::new(),
+            &client,
             "http://127.0.0.1:9",
-            Duration::from_secs(2),
+            Duration::from_secs(5),
         )
         .await;
-    assert!(marker.exists(), "instrumented legacy backend did not start");
+    assert!(
+        marker.exists(),
+        "instrumented legacy backend did not start: {legacy_res:?}"
+    );
 }

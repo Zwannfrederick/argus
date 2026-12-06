@@ -639,4 +639,39 @@ fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_r
     let legacy = plan_llama_server_launch(&legacy, &gpu, Some(2048.0), None).unwrap();
     assert!(legacy.effective_memory_config.is_none());
     assert!(legacy.argv.windows(2).any(|pair| pair == ["-ctk", "q4_0"]));
+
+    // Oversized known-architecture GGUF (valid attention topology, ~60 GiB sparse tensor)
+    // must be rejected with typed MemoryBudget before backend launch.
+    let huge = dir.path().join("huge-known-llama.gguf");
+    write_gguf(
+        &huge,
+        &[
+            ("general.architecture", KvVal::Str("llama")),
+            ("llama.block_count", KvVal::U32(80)),
+            ("llama.embedding_length", KvVal::U32(8192)),
+            ("llama.context_length", KvVal::U32(32768)),
+            ("llama.attention.head_count", KvVal::U32(64)),
+            ("llama.attention.head_count_kv", KvVal::U32(8)),
+            ("llama.attention.key_length", KvVal::U32(128)),
+            ("llama.attention.value_length", KvVal::U32(128)),
+        ],
+        &[
+            ("token_embd.weight", &[8192, 128_000], 1, 0),
+            ("blk.0.attn_q.weight", &[8192, 3_800_000], 1, 2_097_152_000),
+        ],
+        65_000_000_000,
+    );
+    let huge_cfg = ArgusConfig {
+        llama_server_model: Some(huge.to_string_lossy().into_owned()),
+        num_ctx: AUTO_NUM_CTX,
+        kv_cache_type: "auto".into(),
+        device_mode: "cpu".into(),
+        lora_auto_discover: false,
+        ..Default::default()
+    };
+    let huge_err = plan_llama_server_launch(&huge_cfg, &gpu, Some(24_576.0), None).unwrap_err();
+    assert!(
+        matches!(huge_err, ArgusError::MemoryBudget(_)),
+        "expected MemoryBudget refusal, got {huge_err:?}"
+    );
 }
