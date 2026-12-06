@@ -8,8 +8,8 @@ use std::{
 
 use base64::Engine;
 use quick_xml::{
-    events::{BytesStart, Event},
-    Reader,
+    events::{BytesRef, BytesStart, Event},
+    Reader, XmlVersion,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -213,11 +213,13 @@ fn checked_archive(bytes: &[u8]) -> DResult<Archive<'_>> {
         let entry = archive
             .by_index(i)
             .map_err(|_| "Office arşiv parçası okunamadı.")?;
-        let name = entry.name();
+        let name = entry
+            .name()
+            .map_err(|_| "Office arşivi güvenli olmayan parça içeriyor.")?;
         if entry.enclosed_name().is_none()
             || name.contains('\\')
             || name.split('/').any(|part| part == "." || part == "..")
-            || !seen.insert(name.to_owned())
+            || !seen.insert(name.as_ref().to_owned())
             || name.to_ascii_lowercase().contains("vbaproject")
         {
             return Err("Office arşivi güvenli olmayan parça içeriyor.");
@@ -250,12 +252,23 @@ fn attr(e: &BytesStart<'_>, key: &[u8]) -> DResult<Option<String>> {
         let a = a.map_err(|_| "Geçersiz Office XML niteliği.")?;
         if a.key.as_ref() == key {
             return a
-                .unescape_value()
+                .normalized_value(XmlVersion::Implicit1_0)
                 .map(|value| Some(value.into_owned()))
                 .map_err(|_| "Geçersiz XML niteliği.");
         }
     }
     Ok(None)
+}
+
+fn push_xml_ref(out: &mut String, reference: &BytesRef<'_>, err: &'static str) -> DResult<()> {
+    if let Some(ch) = reference.resolve_char_ref().map_err(|_| err)? {
+        out.push(ch);
+    } else {
+        let name = reference.decode().map_err(|_| err)?;
+        let resolved = quick_xml::escape::resolve_xml_entity(&name).ok_or(err)?;
+        out.push_str(resolved);
+    }
+    Ok(())
 }
 
 fn extract_docx(archive: &mut Archive<'_>) -> DResult<String> {
@@ -275,8 +288,12 @@ fn extract_docx(archive: &mut Archive<'_>) -> DResult<String> {
                 new_heading |=
                     style.starts_with("heading") || style == "title" || style.starts_with("başlık");
             }
-            Event::Text(t) if in_text => {
-                paragraph.push_str(&t.unescape().map_err(|_| "Geçersiz DOCX metni.")?)
+            Event::Text(t) if in_text => paragraph.push_str(
+                &t.xml_content(XmlVersion::Implicit1_0)
+                    .map_err(|_| "Geçersiz DOCX metni.")?,
+            ),
+            Event::GeneralRef(g) if in_text => {
+                push_xml_ref(&mut paragraph, &g, "Geçersiz DOCX metni.")?
             }
             Event::End(e) if e.local_name().as_ref() == b"t" => in_text = false,
             Event::End(e) if e.local_name().as_ref() == b"p" => {
@@ -312,8 +329,12 @@ fn shared_strings(xml: &str) -> DResult<Vec<String>> {
         match r.read_event().map_err(|_| "Geçersiz XLSX metin tablosu.")? {
             Event::Start(e) if e.local_name().as_ref() == b"t" => in_text = true,
             Event::End(e) if e.local_name().as_ref() == b"t" => in_text = false,
-            Event::Text(t) if in_text => {
-                value.push_str(&t.unescape().map_err(|_| "Geçersiz XLSX metni.")?)
+            Event::Text(t) if in_text => value.push_str(
+                &t.xml_content(XmlVersion::Implicit1_0)
+                    .map_err(|_| "Geçersiz XLSX metni.")?,
+            ),
+            Event::GeneralRef(g) if in_text => {
+                push_xml_ref(&mut value, &g, "Geçersiz XLSX metni.")?
             }
             Event::End(e) if e.local_name().as_ref() == b"si" => {
                 entries.push(std::mem::take(&mut value))
@@ -415,8 +436,12 @@ fn extract_sheet(xml: &str, strings: &[String], name: &str, context: &mut Contex
                 reading = true
             }
             Event::End(e) if matches!(e.local_name().as_ref(), b"v" | b"t") => reading = false,
-            Event::Text(t) if reading => {
-                value.push_str(&t.unescape().map_err(|_| "Geçersiz XLSX hücre metni.")?)
+            Event::Text(t) if reading => value.push_str(
+                &t.xml_content(XmlVersion::Implicit1_0)
+                    .map_err(|_| "Geçersiz XLSX hücre metni.")?,
+            ),
+            Event::GeneralRef(g) if reading => {
+                push_xml_ref(&mut value, &g, "Geçersiz XLSX hücre metni.")?
             }
             Event::End(e) if e.local_name().as_ref() == b"c" => {
                 if !cell.is_empty() && !value.is_empty() {
