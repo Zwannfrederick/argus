@@ -11,6 +11,10 @@
 - **P2 — Adaptive Bandwidth-Balanced HEA Cost Model & Dense VRAM Opportunity-Cost Planner (`8873141`):**
   - Added `argus_cache/csrc/argus_hea_planner.h` + `tests/cpp/test_argus_hea_planner.cpp`: hardware-aware cost model with online EMA bandwidth tracking selecting automatically between `gpu_only` (zero spill when KV fits), `parallel_hea`, `serial_s1`, and `cpu_k1`.
   - Upgraded Partial-GPU Dense placement (`rust/crates/argus-core/src/planner/dense.rs`): evaluates VRAM opportunity cost between full allocated `-c` KV (`>= 256 MiB`) and additional dense GPU layers (`>= +2` layers), unlocking compact S1 hot-mirror + Parallel HEA + extra GPU layers while leaving Full-GPU and UMA plans untouched.
+- **One-Command Anonymized Shareable Hardware Benchmark (`argus bench --share`):**
+  - Added `rust/crates/argus-cli/src/bench_report/{mod,sanitize}.rs` generating strictly allow-listed anonymous JSON reports (`argus.hardware_report.v1`) and copy-paste-ready GitHub Discussions Markdown cards (`--markdown`, `--json`, `--hardware-only`, `--out`).
+  - Works in one command against either a running `argusd` daemon, a standalone `--model <path.gguf>` (auto-spawning and tearing down an isolated ephemeral `llama-server` with `ARGUS_DECODE_PROFILE=1` and preflight memory refusal), or `--hardware-only` (CPU/GPU/PCIe topology + DDR bandwidth probe).
+  - Strictly offline (never auto-uploads) and strips local directory paths, usernames, hostnames, IPs, PCI bus IDs (including embedded iGPU BDF strings), host fingerprints, API tokens, and prompt/output text (unit-tested with zero-PII assertions).
 - **Offline KAT VoC Paired Risk Evaluator (`9d848ce` / `122b45f`):**
   - Integrated `scripts/eval_kat_paired_risk.py` and `tests/test_eval_kat_paired_risk.py` (Clopper-Pearson paired K=2/4/8 risk gate).
 

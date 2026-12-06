@@ -59,8 +59,8 @@ MoE optimizasyonları (`P3` asenkron DMA prefill, `CPU_REPACK`, katmanlı `K1`/`
   - **Phase-Sharing Korundu:** `gemma-4-26B` `131K q4_0` (`15,389` prompt tok) `131,072/131,072` ayna, `19.29 tok/s`, `23.8–28.5 s` TTFT (`10.4×` vs Stock `-nkvo` `295.7 s`) ile `v2.5.0`'a bit-exact kaldı; `262,144` (`256K`) `q4_0` 4 GB VRAM'de açılıp `21.29 tok/s` ile çalıştı.
 - **P3 — Özel Hücre-Bazlı Karma Hassasiyetli KV (`NO-GO`):**
   - 8 politikalı tam-sözlük KL/logit/iğne/matematik-kod-mantık değerlendirmesi (`Qwen2.5-0.5B`, `Gemma 4 E4B`, `Gemma 4 26B`), yerel `q8_0` (`%53.1` KV, `7/7 ExactGen`, `KL=0.0005`) ve `-ctk q8_0 -ctv q4_0` çözümlerinin özel `sink`/`recent`/`layer-sensitive` yaklaşımları kesin olarak domine ettiğini kanıtladı; üretim koduna eklenmedi.
-- **WebUI Akış Navigasyonu ve Çevrimdışı KAT VoC Aracı:**
-  - Sohbet değiştirirken canlı SSE akışını koruyan WebUI düzeltmesi (`app.js`), eşleşmeli Clopper-Pearson KAT VoC risk değerlendiricisi (`scripts/eval_kat_paired_risk.py`) ve depo konsolidasyonu (`main` dışındaki tüm dallar temizlendi; arşivler `archive/*` etiketleriyle korundu) entegre edildi.
+- **WebUI Akış Navigasyonu, Çevrimdışı KAT VoC ve Topluluk Donanım Raporu:**
+  - Sohbet değiştirirken canlı SSE akışını koruyan WebUI düzeltmesi (`app.js`), eşleşmeli Clopper-Pearson KAT VoC risk değerlendiricisi (`scripts/eval_kat_paired_risk.py`), tek komutla anonim paylaşılabilir donanım benchmark raporu (`argus bench --share` → `argus.hardware_report.v1` JSON + GitHub Discussions Markdown kartı) ve depo konsolidasyonu (`main` dışındaki tüm dallar temizlendi; arşivler `archive/*` etiketleriyle korundu) entegre edildi.
 
 ### `v2.5.0` Yenilikleri ve Doğrulanmış RTX 3050 Ti Bulguları ([tam ölçüm defteri](docs/measurements/v250-2026-12-06/SUMMARY.md))
 
@@ -180,10 +180,29 @@ argus plan --model model.gguf --num-ctx auto --kv-cache-type auto  # Otomatik co
 argus tune --model model.gguf --mode fast     # Kalite-koruyucu DDR/PCIe + aday kalibrasyonu -> calibration_store.json
 argus start --model model.gguf --num-ctx auto --wait               # argusd + gözetimli llama-server (hata durumunda rollback)
 argus bench --check-parity                    # Mimariye duyarlı chat/embedding/MoE benchmark + greedy parity
+argus bench --share --model model.gguf        # Tek komutla donanım benchmark'ı + anonim JSON/Markdown raporu
 argus status --waybar                         # Saf Rust Waybar JSON çıktısı (D3cold korumalı, sıfır Python/jq)
 argus chat                                    # İnteraktif terminal sohbeti
 argus web                                     # Gömülü sade WebUI'ı aç (http://127.0.0.1:8090)
 ```
+
+### Topluluk Donanım Benchmark Paylaşımı (Tek Komutla Anonim Rapor)
+
+Kendi donanımınızda tek komutla CPU/DDR/GPU/PCIe topolojisi ve gerçek inference ölçümü alıp anonim raporu [GitHub Discussions](https://github.com/Zwannfrederick/argus/discussions) bölümüne bırakabilirsiniz:
+
+```bash
+# Bağımsız tek komut (geçici llama-server'ı otomatik planlar, ölçer ve temizler):
+argus bench --share --model /yol/model.gguf
+
+# Halihazırda çalışan argusd servisine karşı:
+argus bench --share
+
+# Yalnızca ham anonim JSON veya modelsiz donanım + DDR bant genişliği testi:
+argus bench --share --model /yol/model.gguf --json > report.json
+argus bench --share --hardware-only --markdown
+```
+
+> **Gizlilik (tamamen yerel, otomatik gönderim yok):** Hiçbir veri ağa gönderilmez. `argus.hardware_report.v1` izinli alan listesi yerel dosya yollarını (yalnızca dosya adı kalır), kullanıcı/makine adlarını, IP'leri, PCI bus ID'lerini, parmak izlerini, API token'larını ve prompt/çıktı metinlerini tamamen temizler.
 
 ### İnce Python SDK (Opsiyonel, Sıfır Bağımlılık)
 
@@ -207,6 +226,10 @@ for event in client.chat_stream(
 ```
 
 ---
+
+## Destek ve Topluluk
+
+ARGUS, boş zamanlarımda geliştirdiğim bağımsız ve deneysel bir açık kaynak projesidir. Hata bildirimleri, tekrarlanabilir donanım benchmark'ları ve katkılar her zaman memnuniyetle karşılanır. Destek en iyi çaba (best-effort) esasına göre sağlanır ve garanti edilen bir yanıt süresi yoktur. Özel mesaj yerine lütfen [GitHub Issues](https://github.com/Zwannfrederick/argus/issues) veya [Discussions](https://github.com/Zwannfrederick/argus/discussions) kanallarını kullanın.
 
 ## Lisans
 

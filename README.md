@@ -67,8 +67,8 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
   - **Phase-Sharing Preserved:** `gemma-4-26B` `131K q4_0` (`15,389` prompt tok) retains `131,072/131,072` mirror, `19.29 tok/s`, `23.8–28.5 s` TTFT (`10.4×` vs Stock `-nkvo` `295.7 s`), bit-exact vs `v2.5.0`; `262,144` (`256K`) `q4_0` boots and decodes at `21.29 tok/s` on 4 GB VRAM.
 - **P3 — Custom Cell-Level Mixed-Precision KV (`NO-GO`):**
   - 8-policy full-vocabulary KL/logit/needle/math-code-reasoning evaluation on `Qwen2.5-0.5B`, `Gemma 4 E4B`, and `Gemma 4 26B` proved native `q8_0` (`53.1%` KV, `7/7 ExactGen`, `KL=0.0005` on `Gemma 4 E4B`) and native `-ctk q8_0 -ctv q4_0` strictly Pareto-dominate custom `sink`/`recent`/`layer-sensitive` mixed-precision schemes. Not integrated into production runtime.
-- **WebUI Stream Navigation & Offline KAT VoC Evaluator:**
-  - Integrated live SSE background stream preservation across chat switches (`app.js`), offline paired Clopper-Pearson KAT VoC risk evaluator (`scripts/eval_kat_paired_risk.py`), and repository consolidation (all obsolete branches removed; experimental history preserved via `archive/*` annotated tags).
+- **WebUI Stream Navigation, Offline KAT VoC Evaluator & Community Hardware Benchmark:**
+  - Integrated live SSE background stream preservation across chat switches (`app.js`), offline paired Clopper-Pearson KAT VoC risk evaluator (`scripts/eval_kat_paired_risk.py`), one-command anonymized shareable hardware benchmark (`argus bench --share` → `argus.hardware_report.v1` JSON + GitHub Discussions Markdown card), and repository consolidation (all obsolete branches removed; experimental history preserved via `archive/*` annotated tags).
 
 ### What's New & Verified in `v2.5.0` ([full RTX 3050 Ti ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md))
 
@@ -188,10 +188,29 @@ argus plan --model model.gguf --num-ctx auto --kv-cache-type auto  # Safe auto c
 argus tune --model model.gguf --mode fast     # Quality-preserving DDR/PCIe + candidate calibration -> calibration_store.json
 argus start --model model.gguf --num-ctx auto --wait               # Start argusd + supervised llama-server with rollback on failure
 argus bench --check-parity                    # Architecture-aware chat/embeddings/MoE benchmark + greedy parity
+argus bench --share --model model.gguf        # One-command hardware benchmark + anonymous JSON/Markdown report
 argus status --waybar                         # Pure-Rust Waybar JSON status (D3cold-safe, zero Python/jq)
 argus chat                                    # Interactive terminal chat
 argus web                                     # Open embedded bare WebUI (http://127.0.0.1:8090)
 ```
+
+### Share Real-World Hardware Benchmarks (Community Data)
+
+Run a single command on your machine to measure CPU/DDR/GPU/PCIe topology and inference throughput, then paste the anonymized report into [GitHub Discussions](https://github.com/Zwannfrederick/argus/discussions):
+
+```bash
+# Standalone one-command run (auto-plans & launches an isolated temporary llama-server, then cleans up):
+argus bench --share --model /path/to/model.gguf
+
+# Against an already-running argusd daemon:
+argus bench --share
+
+# Raw JSON only (stdout, ideal for piping) or hardware + DDR probe without a model:
+argus bench --share --model /path/to/model.gguf --json > report.json
+argus bench --share --hardware-only --markdown
+```
+
+> **Privacy (local-only, zero telemetry upload):** Nothing is sent over the network. The `argus.hardware_report.v1` allow-list strips file paths (basename only), usernames, hostnames, IPs, PCI bus IDs, host fingerprints, API tokens, and prompt/output text.
 
 ### Thin Python SDK (Optional, Zero Dependencies)
 
@@ -237,6 +256,8 @@ for event in client.chat_stream(
 | `ARGUS_P3_BUFFERS` | `auto` | `1` (sync) or `2` (double-buffered async DMA with on-demand `slot[1]`). |
 | `ARGUS_P3_UNREPACK_THREADS` | `2` (4+ cores) | Parallel CPU strip un-repack threads (`1` or `2`) inside the P3 DMA worker. |
 | `ARGUS_RS_GPU_OPT` | unset | Opt-in GPU recurrent-state placement toggle for hybrid SSM/DeltaNet models (`1` / `0`). |
+| `ARGUS_IDX_GPU_OPT` | `1` (ON) | Budget-gated GPU offload for Qwen4 QSA Indexer (`mem_idx`) under `-nkvo` (`0` preserves bit-exact CPU fallback). |
+| `ARGUS_HEA_PARALLEL` | `1` (ON) | Enables Parallel Heterogeneous Exact Attention (concurrent GPU S1 + CPU K1 + GPU FP32 LSE merge) during KV overflow (`0` forces serial S1/K1). |
 | `ARGUS_VOC_DIR` / `--argus-voc-dir` | unset | Trusted startup directory containing VoC calibration files for Native C++ MoE routing. |
 | `ARGUS_ADAPTIVE_MTP` | `0` (OFF) | Opt-in calibrated Adaptive MTP (`n=1..2` for single-layer heads, verification-time + effective `tok/s` net-benefit controller); R2/R3 (`>=10 GiB` VRAM) only. |
 | `ARGUS_MTP_ALLOW_LOW_K` | `0` (OFF) | Experimental override allowing MTP when `moe_top_k < K_default` (blocked by default due to logit distribution shift). |
@@ -264,6 +285,10 @@ ARGUS_TEST_CUDA=1 ARGUS_LLAMA_CPP_DIR=/path/to/llama.cpp ARGUS_LLAMA_BUILD=build
   ARGUS_TEST_GGUF=/path/to/stories15M.gguf ARGUS_TEST_QUANT_GGUF=/path/to/qwen2.5-0.5b.gguf \
   pytest -v tests/test_native_libargus.py
 ```
+
+## Support & Community
+
+ARGUS is an independent, experimental open-source project maintained in my spare time. Bug reports, reproducible benchmarks, and contributions are welcome. Support is provided on a best-effort basis, with no guaranteed response times. Please use [GitHub Issues](https://github.com/Zwannfrederick/argus/issues) or [Discussions](https://github.com/Zwannfrederick/argus/discussions) rather than private messages.
 
 ## License
 
