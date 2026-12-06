@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use argus_core::config::{ArgusConfig, LoraScaleEntry, VRAM_PROFILES};
+use argus_core::config::{ArgusConfig, LoraScaleEntry, AUTO_NUM_CTX, VRAM_PROFILES};
 use argus_core::gguf::GgufLayout;
 use argus_core::hw_discovery::{discover_hardware_profile, HardwareProfile};
 use argus_core::lora::{plan_multi_lora_scales, MultiLoraPlanRequest};
@@ -663,7 +663,7 @@ async fn api_switch_model(
     };
     next_cfg.mmproj = mmproj.clone();
     next_cfg.vision_enabled = req.enable_vision;
-    if let Some(ctx) = req.num_ctx.filter(|&c| c >= 4096) {
+    if let Some(ctx) = req.num_ctx.filter(|&c| c >= 4096 && c != AUTO_NUM_CTX) {
         next_cfg.num_ctx = ctx;
     }
     if let Some(prof) = req.vram_profile {
@@ -711,6 +711,10 @@ async fn api_switch_model(
             next_cfg.lora_scales = None;
             next_cfg.lora_paths = None;
         }
+    } else if prev_cfg.llama_server_model.as_deref() != next_cfg.llama_server_model.as_deref() {
+        // Clear previous model's explicit LoRAs so the auto launcher re-discovers for the new GGUF.
+        next_cfg.lora_scales = None;
+        next_cfg.lora_paths = None;
     }
 
     if let Err(e) = next_cfg.save_atomic(&state.config_path) {
