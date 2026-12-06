@@ -58,7 +58,7 @@
   let loadedLoras = [];
   let activeModelPath = "";
   let storageWarned = false;
-  let webSearchOn = false;
+  let webSearchOn = true;
 
   function loadPrefs() {
     try {
@@ -92,12 +92,12 @@
     el.webBtn.classList.toggle("active", webSearchOn && !local);
     el.webBtn.setAttribute("aria-pressed", webSearchOn && !local ? "true" : "false");
     if (local) {
-      el.webBtn.title = "Belge sohbeti yereldir; web araması kapalı.";
+      el.webBtn.title = "Belge sohbeti yereldir; web araçları kapalı.";
       return;
     }
     el.webBtn.title = webSearchOn
-      ? "Web araması AÇIK (Wikipedia / DDG / Google Haberler)"
-      : "Web araması KAPALI (tıklayarak aç)";
+      ? "Web araçları AÇIK (model gerekirse web/GitHub arar ve sayfa okur)"
+      : "Web araçları KAPALI (yalnızca yerel model)";
   }
 
   function showError(msg) {
@@ -216,8 +216,11 @@
   function formatMeta(m) {
     if (!m) return "";
     const parts = [];
-    if (m.web_searching) parts.push('<span class="k-tag">Web\'de aranıyor…</span>');
-    else if (Array.isArray(m.web_sources) && m.web_sources.length) {
+    if (m.tool_status) {
+      parts.push(`<span class="k-tag">${MD.escapeHtml(m.tool_status)}</span>`);
+    } else if (m.web_searching) {
+      parts.push('<span class="k-tag">Web\'de aranıyor…</span>');
+    } else if (Array.isArray(m.web_sources) && m.web_sources.length) {
       parts.push(`<span class="k-tag">Web (${m.web_sources.length} kaynak)</span>`);
     } else if (m.web_error) {
       parts.push("Web kapalı/hata");
@@ -582,6 +585,7 @@
             } else if (evName === "done") {
               Object.assign(assistantMsg.meta, data);
               delete assistantMsg.meta.web_searching;
+              delete assistantMsg.meta.tool_status;
               dirtyMeta = true;
               if (thinkEl) thinkEl.parentElement.open = false;
               hadUpdate = true;
@@ -603,6 +607,7 @@
       showError(msg);
     } finally {
       delete assistantMsg.meta.web_searching;
+      delete assistantMsg.meta.tool_status;
       dirtyMeta = true;
       flushRender(true);
       setStreaming(false);

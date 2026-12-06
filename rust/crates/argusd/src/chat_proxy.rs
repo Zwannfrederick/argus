@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,9 +18,19 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::api::AppState;
 use crate::web_search::{
-    extract_latest_user_query, format_web_context_prompt, inject_web_context_into_messages,
-    search_web,
+    execute_web_tool, inject_system_note_into_messages, web_tool_definitions,
+    web_tools_system_prompt, WebSource,
 };
+
+const MAX_TOOL_ROUNDS: usize = 4;
+const MAX_TOOL_CALLS_PER_ROUND: usize = 3;
+
+#[derive(Default)]
+struct PendingToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
 
 #[derive(Deserialize)]
 pub struct ChatReq {
@@ -445,67 +456,10 @@ async fn run_chat_stream(
         return;
     }
 
+    let allow_web_tools = req.web_search && !private_doc;
     let mut upstream_messages = req.messages;
-    if req.web_search && !private_doc {
-        if let Some(query) = extract_latest_user_query(&upstream_messages) {
-            if tx
-                .send(sse_event(
-                    "meta",
-                    json!({ "web_searching": true, "web_query": query }),
-                ))
-                .await
-                .is_err()
-            {
-                return;
-            }
-            let search_res = tokio::select! {
-                _ = cancel_rx.changed() => {
-                    if *cancel_rx.borrow() != cancel_epoch {
-                        let _ = tx.send(sse_event("done", json!({ "cancelled": true }))).await;
-                        return;
-                    }
-                    Err("iptal edildi".into())
-                }
-                _ = tx.closed() => return,
-                res = search_web(&query, 5) => res,
-            };
-            match search_res {
-                Ok(sources) if !sources.is_empty() => {
-                    let ctx_text = format_web_context_prompt(&query, &sources);
-                    inject_web_context_into_messages(&mut upstream_messages, &ctx_text);
-                    let ui_sources: Vec<Value> = sources
-                        .iter()
-                        .map(|s| json!({ "title": s.title, "url": s.url }))
-                        .collect();
-                    if tx
-                        .send(sse_event(
-                            "meta",
-                            json!({ "web_searching": false, "web_sources": ui_sources }),
-                        ))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                Ok(_) => {
-                    let _ = tx
-                        .send(sse_event(
-                            "meta",
-                            json!({ "web_searching": false, "web_sources": [] }),
-                        ))
-                        .await;
-                }
-                Err(err) => {
-                    let _ = tx
-                        .send(sse_event(
-                            "meta",
-                            json!({ "web_searching": false, "web_error": err }),
-                        ))
-                        .await;
-                }
-            }
-        }
+    if allow_web_tools {
+        inject_system_note_into_messages(&mut upstream_messages, &web_tools_system_prompt());
     }
 
     let mut chat_template_kwargs = serde_json::Map::new();
@@ -518,174 +472,343 @@ async fn run_chat_stream(
         }
     }
 
-    let mut payload = serde_json::Map::new();
-    payload.insert("messages".into(), json!(upstream_messages));
-    payload.insert("stream".into(), json!(true));
-    payload.insert("temperature".into(), json!(req.temperature));
-    payload.insert("max_tokens".into(), json!(req.max_tokens));
-    payload.insert(
-        "chat_template_kwargs".into(),
-        Value::Object(chat_template_kwargs),
-    );
-    payload.insert("timings_per_token".into(), json!(false));
-    if lora_changed || private_doc {
-        payload.insert("cache_prompt".into(), json!(false));
-    }
-    if chosen_k > 0 {
-        payload.insert("moe_top_k".into(), json!(chosen_k));
-    }
-    if let Some(lp) = layer_profile {
-        payload.insert("moe_top_k_layers".into(), json!(lp));
-    }
-    if forward_native_voc {
-        payload.insert("voc".into(), json!(true));
-        payload.insert(
-            "think_k".into(),
-            json!(if req.think_k == 4 { 4 } else { 8 }),
-        );
-    }
-    if let Some(lora_vec) = per_req_lora {
-        payload.insert("lora".into(), Value::Array(lora_vec));
-    }
-
-    let request = doc_client
-        .as_ref()
-        .unwrap_or(&state.client)
-        .post(format!("{}/chat/completions", state.upstream_v1))
-        .json(&Value::Object(payload));
-    let request = if private_doc {
-        if let Some(key) = state.supervisor.backend_api_key() {
-            request.bearer_auth(key)
-        } else {
-            request
-        }
-    } else {
-        request
-    };
-    let resp = match request.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = tx
-                .send(sse_event(
-                    "error",
-                    json!({ "message": format!("Backend bağlantı hatası: {e}") }),
-                ))
-                .await;
-            return;
-        }
-    };
-
-    if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
-        let snippet: String = body.chars().take(400).collect();
-        let _ = tx
-            .send(sse_event(
-                "error",
-                json!({ "message": format!("Backend HTTP {code}: {snippet}") }),
-            ))
-            .await;
-        return;
-    }
-
-    let mut stream = resp.bytes_stream();
-    let mut line_buf = String::new();
+    let max_rounds = if allow_web_tools { MAX_TOOL_ROUNDS } else { 1 };
+    let tool_defs = allow_web_tools.then(web_tool_definitions);
     let mut timings = Value::Null;
     let mut cancelled = false;
+    let mut all_sources: Vec<WebSource> = Vec::new();
+    let mut seen_source_urls: HashSet<String> = HashSet::new();
 
-    loop {
-        if *cancel_rx.borrow() != cancel_epoch || tx.is_closed() {
-            cancelled = true;
-            break;
+    for round in 0..max_rounds {
+        let mut payload = serde_json::Map::new();
+        payload.insert("messages".into(), json!(upstream_messages));
+        payload.insert("stream".into(), json!(true));
+        payload.insert("temperature".into(), json!(req.temperature));
+        payload.insert("max_tokens".into(), json!(req.max_tokens));
+        payload.insert(
+            "chat_template_kwargs".into(),
+            Value::Object(chat_template_kwargs.clone()),
+        );
+        payload.insert("timings_per_token".into(), json!(false));
+        if (lora_changed && round == 0) || private_doc {
+            payload.insert("cache_prompt".into(), json!(false));
         }
-        let next_chunk = tokio::select! {
-            _ = cancel_rx.changed() => {
-                if *cancel_rx.borrow() != cancel_epoch {
-                    cancelled = true;
-                    break;
-                }
-                continue;
+        if chosen_k > 0 {
+            payload.insert("moe_top_k".into(), json!(chosen_k));
+        }
+        if let Some(ref lp) = layer_profile {
+            payload.insert("moe_top_k_layers".into(), json!(lp));
+        }
+        if forward_native_voc && round == 0 {
+            payload.insert("voc".into(), json!(true));
+            payload.insert(
+                "think_k".into(),
+                json!(if req.think_k == 4 { 4 } else { 8 }),
+            );
+        }
+        if let Some(ref lora_vec) = per_req_lora {
+            payload.insert("lora".into(), Value::Array(lora_vec.clone()));
+        }
+        if let Some(ref tools) = tool_defs {
+            if round + 1 < max_rounds {
+                payload.insert("tools".into(), tools.clone());
+                payload.insert("tool_choice".into(), json!("auto"));
             }
-            _ = tx.closed() => {
-                cancelled = true;
-                break;
-            }
-            item = stream.next() => item,
-        };
+        }
 
-        let Some(chunk_res) = next_chunk else {
-            break;
+        let request = doc_client
+            .as_ref()
+            .unwrap_or(&state.client)
+            .post(format!("{}/chat/completions", state.upstream_v1))
+            .json(&Value::Object(payload));
+        let request = if private_doc {
+            if let Some(key) = state.supervisor.backend_api_key() {
+                request.bearer_auth(key)
+            } else {
+                request
+            }
+        } else {
+            request
         };
-        let bytes = match chunk_res {
-            Ok(b) => b,
+        let resp = match request.send().await {
+            Ok(r) => r,
             Err(e) => {
                 let _ = tx
                     .send(sse_event(
                         "error",
-                        json!({ "message": format!("Akış okuma hatası: {e}") }),
+                        json!({ "message": format!("Backend bağlantı hatası: {e}") }),
                     ))
                     .await;
                 return;
             }
         };
-        line_buf.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(nl) = line_buf.find('\n') {
-            let line = line_buf[..nl].trim().to_string();
-            line_buf.drain(..=nl);
-            let Some(raw) = line.strip_prefix("data: ").map(str::trim) else {
-                continue;
-            };
-            if raw == "[DONE]" {
+
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            let snippet: String = body.chars().take(400).collect();
+            let _ = tx
+                .send(sse_event(
+                    "error",
+                    json!({ "message": format!("Backend HTTP {code}: {snippet}") }),
+                ))
+                .await;
+            return;
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut line_buf = String::new();
+        let mut pending_calls: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
+        let mut round_content = String::new();
+        let mut cleared_tool_status = false;
+
+        loop {
+            if *cancel_rx.borrow() != cancel_epoch || tx.is_closed() {
+                cancelled = true;
                 break;
             }
-            let Ok(chunk) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
-            if let Some(t) = chunk.get("timings").filter(|v| v.is_object()) {
-                timings = t.clone();
-            }
-            if let Some(voc_obj) = chunk.get("argus_voc").filter(|v| v.is_object()) {
-                let mut vmeta = voc_obj.as_object().cloned().unwrap_or_default();
-                vmeta.insert("routing".into(), json!(req.routing));
-                if !active_lora_label.is_empty() {
-                    vmeta.insert("lora".into(), json!(active_lora_label));
+            let next_chunk = tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() != cancel_epoch {
+                        cancelled = true;
+                        break;
+                    }
+                    continue;
                 }
-                if tx
-                    .send(sse_event("meta", Value::Object(vmeta)))
-                    .await
-                    .is_err()
-                {
+                _ = tx.closed() => {
+                    cancelled = true;
+                    break;
+                }
+                item = stream.next() => item,
+            };
+
+            let Some(chunk_res) = next_chunk else {
+                break;
+            };
+            let bytes = match chunk_res {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tx
+                        .send(sse_event(
+                            "error",
+                            json!({ "message": format!("Akış okuma hatası: {e}") }),
+                        ))
+                        .await;
                     return;
                 }
-            }
-            let Some(delta) = chunk
-                .get("choices")
-                .and_then(|c| c.as_array())
-                .and_then(|a| a.first())
-                .and_then(|c0| c0.get("delta"))
-            else {
-                continue;
             };
-            if let Some(r_tok) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
-                if !r_tok.is_empty()
-                    && tx
-                        .send(sse_event("thinking", json!({ "text": r_tok })))
+            line_buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(nl) = line_buf.find('\n') {
+                let line = line_buf[..nl].trim().to_string();
+                line_buf.drain(..=nl);
+                let Some(raw) = line.strip_prefix("data:").map(str::trim) else {
+                    continue;
+                };
+                if raw == "[DONE]" {
+                    break;
+                }
+                let Ok(chunk) = serde_json::from_str::<Value>(raw) else {
+                    continue;
+                };
+                if let Some(t) = chunk.get("timings").filter(|v| v.is_object()) {
+                    timings = t.clone();
+                }
+                if let Some(voc_obj) = chunk.get("argus_voc").filter(|v| v.is_object()) {
+                    let mut vmeta = voc_obj.as_object().cloned().unwrap_or_default();
+                    vmeta.insert("routing".into(), json!(req.routing));
+                    if !active_lora_label.is_empty() {
+                        vmeta.insert("lora".into(), json!(active_lora_label));
+                    }
+                    if tx
+                        .send(sse_event("meta", Value::Object(vmeta)))
                         .await
                         .is_err()
-                {
-                    return;
+                    {
+                        return;
+                    }
+                }
+                let Some(delta) = chunk
+                    .get("choices")
+                    .and_then(|c| c.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|c0| c0.get("delta"))
+                else {
+                    continue;
+                };
+                if let Some(tc_arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                    for tc in tc_arr {
+                        let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let entry = pending_calls.entry(idx).or_default();
+                        if let Some(id) = tc
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            entry.id = id.to_string();
+                        }
+                        if let Some(func) = tc.get("function") {
+                            if let Some(n) = func
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
+                                entry.name.push_str(n);
+                            }
+                            if let Some(a) = func.get("arguments").and_then(|v| v.as_str()) {
+                                entry.arguments.push_str(a);
+                            }
+                        }
+                    }
+                }
+                if let Some(r_tok) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
+                    if !r_tok.is_empty()
+                        && tx
+                            .send(sse_event("thinking", json!({ "text": r_tok })))
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                }
+                if let Some(c_tok) = delta.get("content").and_then(|v| v.as_str()) {
+                    if !c_tok.is_empty() {
+                        if round > 0 && !cleared_tool_status {
+                            cleared_tool_status = true;
+                            let _ = tx
+                                .send(sse_event("meta", json!({ "tool_status": null })))
+                                .await;
+                        }
+                        round_content.push_str(c_tok);
+                        if tx
+                            .send(sse_event("token", json!({ "text": c_tok })))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
                 }
             }
-            if let Some(c_tok) = delta.get("content").and_then(|v| v.as_str()) {
-                if !c_tok.is_empty()
-                    && tx
-                        .send(sse_event("token", json!({ "text": c_tok })))
-                        .await
-                        .is_err()
-                {
-                    return;
+        }
+
+        if cancelled || !allow_web_tools || pending_calls.is_empty() || round + 1 >= max_rounds {
+            break;
+        }
+
+        let calls: Vec<PendingToolCall> = pending_calls
+            .into_values()
+            .filter(|c| !c.name.trim().is_empty())
+            .take(MAX_TOOL_CALLS_PER_ROUND)
+            .enumerate()
+            .map(|(i, mut c)| {
+                if c.id.is_empty() {
+                    c.id = format!("call_{round}_{i}");
+                }
+                let parsed_ok = serde_json::from_str::<Value>(&c.arguments)
+                    .map(|v| v.is_object())
+                    .unwrap_or(false);
+                if !parsed_ok {
+                    c.arguments = "{}".into();
+                }
+                c
+            })
+            .collect();
+        if calls.is_empty() {
+            break;
+        }
+
+        let tool_calls_json: Vec<Value> = calls
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "type": "function",
+                    "function": {
+                        "name": c.name,
+                        "arguments": c.arguments,
+                    }
+                })
+            })
+            .collect();
+        upstream_messages.push(json!({
+            "role": "assistant",
+            "content": round_content,
+            "tool_calls": tool_calls_json,
+        }));
+
+        for tc in calls {
+            let preview_label = match tc.name.as_str() {
+                "web_search" => serde_json::from_str::<Value>(&tc.arguments)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("query")
+                            .and_then(|q| q.as_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .map(|q| format!("Aranıyor: {q}"))
+                    .unwrap_or_else(|| "Web'de aranıyor…".into()),
+                "web_fetch" => serde_json::from_str::<Value>(&tc.arguments)
+                    .ok()
+                    .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(ToOwned::to_owned))
+                    .map(|u| format!("Sayfa okunuyor: {u}"))
+                    .unwrap_or_else(|| "Sayfa okunuyor…".into()),
+                other => format!("Araç: {other}"),
+            };
+            if tx
+                .send(sse_event("meta", json!({ "tool_status": preview_label })))
+                .await
+                .is_err()
+            {
+                return;
+            }
+
+            let exec_res = tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() != cancel_epoch {
+                        cancelled = true;
+                        break;
+                    }
+                    None
+                }
+                _ = tx.closed() => {
+                    cancelled = true;
+                    break;
+                }
+                out = execute_web_tool(&tc.name, &tc.arguments) => Some(out),
+            };
+            let Some(outcome) = exec_res else {
+                break;
+            };
+            for src in outcome.sources {
+                if all_sources.len() < 12 && seen_source_urls.insert(src.url.clone()) {
+                    all_sources.push(src);
                 }
             }
+            let ui_sources: Vec<Value> = all_sources
+                .iter()
+                .map(|s| json!({ "title": s.title, "url": s.url }))
+                .collect();
+            if tx
+                .send(sse_event(
+                    "meta",
+                    json!({
+                        "tool_status": outcome.status_label,
+                        "web_sources": ui_sources,
+                    }),
+                ))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            upstream_messages.push(json!({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": outcome.content,
+            }));
+        }
+        if cancelled {
+            break;
         }
     }
 

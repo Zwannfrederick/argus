@@ -528,9 +528,50 @@ async fn attached_document_chat_is_text_only_local_and_uncached() {
                 .unwrap()
                 .contains("[Word paragraf 1]\nLOCAL_DOC_MARKER"));
             assert!(posted[0].get("document").is_none());
+            assert!(
+                posted[0].get("tools").is_none(),
+                "document chat must never expose web tools"
+            );
         } else {
             assert!(result.contains("yalnızca yerel"), "{result}");
             assert_eq!(captured.posted_chats.lock().await.len(), 1);
         }
     }
+
+    // Positive control: an ordinary (non-document) web_search=true turn exposes OpenAI tools.
+    let (daemon_ord, _) = spawn_argusd(DaemonOptions {
+        config: ArgusConfig {
+            llama_server_port: upstream.port(),
+            ..Default::default()
+        },
+        config_path: tmp.path().join("cfg_ord"),
+        runtime_dir: tmp.path().to_path_buf(),
+        repo_root: None,
+        upstream_v1: format!("http://{upstream}/v1"),
+        manage_backend: true,
+        static_dir: None,
+        disable_live_telemetry: true,
+        switch_ready_timeout: Duration::from_secs(2),
+    })
+    .await;
+    let ord_res = reqwest::Client::new()
+        .post(format!("http://{daemon_ord}/api/chat"))
+        .json(&json!({
+            "messages": [{"role": "user", "content": "Rust 1.90 yenilikleri nedir?"}],
+            "web_search": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(ord_res.contains("event: token"), "{ord_res}");
+    let posted = captured.posted_chats.lock().await;
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[1]["tool_choice"], "auto");
+    let tools = posted[1]["tools"].as_array().expect("OpenAI tools array");
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["function"]["name"], "web_search");
+    assert_eq!(tools[1]["function"]["name"], "web_fetch");
 }

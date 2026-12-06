@@ -37,7 +37,9 @@ test("Attach keeps the file, conversation and excerpts local to the owning chat"
       }
     });
     await page.goto(origin);
-    await page.locator("#web-btn").click();
+    if (await page.locator("#web-btn").getAttribute("aria-pressed") !== "true") {
+      await page.locator("#web-btn").click();
+    }
     await page.locator("#img-input").setInputFiles({
       name: "fixture.docx", mimeType: "application/octet-stream", buffer: Buffer.from("in-memory mock"),
     });

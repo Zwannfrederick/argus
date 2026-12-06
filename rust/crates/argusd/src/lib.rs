@@ -6,6 +6,7 @@ pub mod lock;
 pub mod openai;
 pub mod openai_validate;
 pub mod supervisor;
+pub mod web_fetch;
 pub mod web_search;
 pub mod webui;
 
