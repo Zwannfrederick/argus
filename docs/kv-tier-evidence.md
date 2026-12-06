@@ -14,7 +14,7 @@ MODEL="$(realpath /path/to/model.gguf)"  # single-shard example
 CTX=8192; K=8; SEED=2026; PORT=17081
 COMMON=("$SERVER" -m "$MODEL" --host 127.0.0.1 --port "$PORT" \
         -c "$CTX" -np 1 -ngl 99 -ncmoe 30 -t 4 -tb 6 \
-        -fa on -ctk q4_0 -ctv q4_0 --no-context-shift)
+        -fa on -ctk q4_0 -ctv q4_0 --no-context-shift -lv 4)
 export ARGUS_AUTO=1 ARGUS_ADAPTIVE_MTP=0
 unset ARGUS_VOC_DIR
 ASSET_ID=$(sha256sum "$MODEL" | awk '{print $1}')
