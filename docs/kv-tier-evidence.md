@@ -74,7 +74,7 @@ jq -n --arg arm "$ARM" --arg model "$ASSET_ID" --arg server "$SERVER_ID" \
   '{arm:$arm,ctx:$ctx,k:$k,seed:$seed,repeat:$repeat,ctk:"q4_0",ctv:"q4_0",
     model_sha256:$model,server_sha256:$server,workload_sha256:$work,request_sha256:$req,
     output_sha256:$answer,retrieval_ok:$correct,prompt_tokens:$result[0].timings.prompt_n,
-    output_tokens:$result[0].timings.predicted_n,wall_ms:($wall|tonumber)*1000,
+    output_tokens:$result[0].timings.predicted_n,wall_ms:(($wall|tonumber)*1000),
     peak_vram_mib:$vram,peak_rss_mib:$rss,
     evidence:{argv:$argv[0],ARGUS_KV_MIRROR_F16:$force,startup:($startup|split("\n")),
     before:$before[0],after:$after[0]}}' > "$OUT/row.json"
