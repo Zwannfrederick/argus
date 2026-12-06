@@ -49,6 +49,10 @@
   let chats = loadChats();
   let activeId = chats[0]?.id || null;
   let pendingImgs = [];
+  let activeDocument = null;
+  let visionEnabled = false;
+  const DOCUMENT_EXTENSIONS = ".pdf,.xlsx,.docx";
+  const MAX_DOCUMENT_BYTES = 1024 * 1024;
   let streaming = false;
   let statusInFlight = false;
   let loadedLoras = [];
@@ -82,8 +86,15 @@
 
   function syncWebBtn() {
     if (!el.webBtn) return;
-    el.webBtn.classList.toggle("active", webSearchOn);
-    el.webBtn.setAttribute("aria-pressed", webSearchOn ? "true" : "false");
+    const chat = chats.find((c) => c.id === activeId);
+    const local = chat ? isDocumentChat(chat) : false;
+    el.webBtn.disabled = local;
+    el.webBtn.classList.toggle("active", webSearchOn && !local);
+    el.webBtn.setAttribute("aria-pressed", webSearchOn && !local ? "true" : "false");
+    if (local) {
+      el.webBtn.title = "Belge sohbeti yereldir; web araması kapalı.";
+      return;
+    }
     el.webBtn.title = webSearchOn
       ? "Web araması AÇIK (Wikipedia / DDG / Google Haberler)"
       : "Web araması KAPALI (tıklayarak aç)";
@@ -122,7 +133,7 @@
     return list.map((chat) => ({
       id: chat.id,
       title: chat.title,
-      messages: (chat.messages || []).map((m) => {
+      messages: (chat.messages || []).filter((m) => !m.documentLocal).map((m) => {
         const imgCount = Array.isArray(m.images) ? m.images.length : Number(m.omittedImages || 0);
         const copy = { role: m.role, text: m.text || "" };
         if (m.thinking) copy.thinking = m.thinking;
@@ -156,6 +167,8 @@
     saveChats();
     renderChatList();
     renderMessages();
+    renderPendingImages();
+    syncWebBtn();
     return c;
   }
 
@@ -178,17 +191,22 @@
       row.innerHTML = `<span class="chat-item-title">${MD.escapeHtml(c.title)}</span><button class="chat-del" type="button" title="Sil" aria-label="Sohbeti sil">×</button>`;
       row.addEventListener("click", (e) => {
         if (e.target.classList.contains("chat-del")) {
+          if (activeDocument?.chatId === c.id) activeDocument = null;
           chats = chats.filter((x) => x.id !== c.id);
           if (!chats.length) createChat();
           else if (activeId === c.id) activeId = chats[0].id;
           saveChats();
           renderChatList();
           renderMessages();
+          renderPendingImages();
+          syncWebBtn();
           return;
         }
         activeId = c.id;
         renderChatList();
         renderMessages();
+        renderPendingImages();
+        syncWebBtn();
         closeMobileSidebar();
       });
       el.chatList.appendChild(row);
@@ -315,9 +333,17 @@
     el.messages.scrollTop = el.messages.scrollHeight;
   }
 
+  function documentFor(chatId) {
+    return activeDocument?.chatId === chatId ? activeDocument.file : null;
+  }
+  function isDocumentChat(chat) {
+    return Boolean(documentFor(chat.id)) || chat.messages.some((m) => m.documentLocal);
+  }
+
   function buildApiMessages(chat) {
+    const textOnly = isDocumentChat(chat);
     return chat.messages.map((m) => {
-      if (m.role === "user" && m.images?.length) {
+      if (!textOnly && m.role === "user" && m.images?.length) {
         const parts = m.images.map((url) => ({ type: "image_url", image_url: { url } }));
         if (m.text) parts.push({ type: "text", text: m.text });
         return { role: "user", content: parts };
@@ -328,9 +354,32 @@
 
   function renderPendingImages() {
     el.pendingImages.innerHTML = "";
-    const hasImgs = pendingImgs.length > 0;
-    el.pendingImages.classList.toggle("hidden", !hasImgs);
-    el.imageStorageNote.classList.toggle("hidden", !hasImgs);
+    const doc = documentFor(activeId);
+    const hasImgs = !doc && pendingImgs.length > 0;
+    el.pendingImages.classList.toggle("hidden", !hasImgs && !doc);
+    el.imageStorageNote.classList.toggle("hidden", !hasImgs && !doc);
+    el.imageStorageNote.textContent = doc
+      ? "Belge ve bu belgeyle yapılan konuşma geçmişe kaydedilmez."
+      : "Görseller yalnızca bu oturumda tutulur; tarayıcı sohbet geçmişine kaydedilmez.";
+    if (doc) {
+      const chip = document.createElement("div");
+      chip.className = "pending-chip";
+      const name = document.createElement("span");
+      name.textContent = doc.name;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "×";
+      del.setAttribute("aria-label", "Belgeyi kaldır");
+      del.onclick = () => {
+        activeDocument = null;
+        renderPendingImages();
+        syncWebBtn();
+      };
+      chip.appendChild(name);
+      chip.appendChild(del);
+      el.pendingImages.appendChild(chip);
+      return;
+    }
     pendingImgs.forEach((src, idx) => {
       const chip = document.createElement("div");
       chip.className = "pending-chip";
@@ -371,7 +420,9 @@
     // Remove previous regen button without re-rendering prior turns.
     el.messages.querySelectorAll(".regen-btn").forEach((b) => b.remove());
 
-    const assistantMsg = { role: "assistant", text: "", thinking: "", meta: {} };
+    const file = documentFor(chat.id);
+    const local = isDocumentChat(chat);
+    const assistantMsg = { role: "assistant", text: "", thinking: "", meta: {}, documentLocal: local };
     chat.messages.push(assistantMsg);
     const turnEl = buildTurnNode(assistantMsg, false);
     el.messages.appendChild(turnEl);
@@ -389,7 +440,8 @@
       routing: el.routingSelect.value,
       reasoning_effort: thinkVal,
       enable_thinking: thinkVal !== "off",
-      web_search: webSearchOn,
+      web_search: webSearchOn && !local,
+      document_local: local,
       think_k: 4,
       temperature: 0.6,
       max_tokens: 4096,
@@ -466,6 +518,15 @@
 
     setStreaming(true);
     try {
+      if (file) {
+        // At most 1 MiB; neither the File nor this temporary payload is in persisted chat state.
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        reqBody.document = { name: file.name, base64: btoa(binary) };
+      }
       const resp = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -560,14 +621,14 @@
   async function sendMessage() {
     if (streaming) return;
     const text = el.prompt.value.trim();
-    if (!text && !pendingImgs.length) return;
-
     const chat = currentChat();
-    if (!chat.messages.length && text) {
+    const local = isDocumentChat(chat);
+    if (!text && (local || !pendingImgs.length)) return;
+    if (!chat.messages.length && text && !local) {
       chat.title = text.slice(0, 42);
       renderChatList();
     }
-    const userMsg = { role: "user", text, images: pendingImgs.slice() };
+    const userMsg = { role: "user", text, images: local ? [] : pendingImgs.slice(), documentLocal: local };
     chat.messages.push(userMsg);
     if (el.emptyState.parentElement === el.messages) {
       el.emptyState.remove();
@@ -601,7 +662,7 @@
   function exportActiveChatMarkdown() {
     const chat = currentChat();
     const lines = [`# ${chat.title || "ARGUS Sohbet"}`, ""];
-    for (const m of chat.messages) {
+    for (const m of chat.messages.filter((m) => !m.documentLocal)) {
       lines.push(m.role === "user" ? "## Kullanıcı" : "## ARGUS");
       lines.push("");
       if (m.thinking) {
@@ -719,7 +780,8 @@
       const r = await fetch("/api/status");
       const st = await r.json();
       el.statusDot.className = "dot " + (st.backend_ok ? "online" : "offline");
-      el.imgBtn.classList.toggle("hidden", !st.vision_enabled);
+      visionEnabled = Boolean(st.vision_enabled);
+      el.imgInput.accept = DOCUMENT_EXTENSIONS + (visionEnabled ? ",image/*" : "");
       const isNonMoe = !!(st.model_capabilities && !st.model_capabilities.has_routed_moe);
       el.routingSelect.classList.toggle("hidden", isNonMoe);
       if (st.model_path) activeModelPath = st.model_path;
@@ -889,8 +951,26 @@
   el.imgInput.onchange = () => {
     const f = el.imgInput.files?.[0];
     if (!f) return;
+    el.imgInput.value = "";
+    if (/\.(pdf|xlsx|docx)$/i.test(f.name)) {
+      if (!f.size || f.size > MAX_DOCUMENT_BYTES) {
+        showError("Belge boş veya 1 MiB sınırını aşıyor.");
+        return;
+      }
+      activeDocument = { chatId: currentChat().id, file: f };
+      pendingImgs = [];
+      renderPendingImages();
+      syncWebBtn();
+      return;
+    }
+    if (!visionEnabled || !f.type.startsWith("image/") || isDocumentChat(currentChat())) {
+      showError("Yalnızca PDF, XLSX, DOCX ve destekleyen modellerde görsel eklenebilir.");
+      return;
+    }
+    const owner = activeId;
     const reader = new FileReader();
     reader.onload = () => {
+      if (owner !== activeId || isDocumentChat(currentChat())) return;
       pendingImgs.push(String(reader.result));
       renderPendingImages();
     };
