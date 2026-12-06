@@ -1,6 +1,7 @@
 pub mod api;
 pub mod cache;
 pub mod chat_proxy;
+mod document;
 pub mod lock;
 pub mod openai;
 pub mod openai_validate;

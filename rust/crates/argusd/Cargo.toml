@@ -9,6 +9,9 @@ description = "ARGUS Rust control-plane daemon: process supervisor, hardware tel
 
 [dependencies]
 argus-core.workspace = true
+base64 = "0.22"
+quick-xml = "0.37"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true
