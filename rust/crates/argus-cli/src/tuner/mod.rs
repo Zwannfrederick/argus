@@ -54,14 +54,14 @@ pub struct TuneOptions {
     pub as_json: bool,
 }
 
-/// RAII guard for ephemeral calibration `llama-server` processes.
-struct TempServerGuard {
+/// RAII guard for ephemeral calibration/benchmark `llama-server` processes.
+pub(crate) struct TempServerGuard {
     child: Option<Child>,
     log_path: PathBuf,
 }
 
 impl TempServerGuard {
-    fn spawn(plan: &LaunchPlan, log_path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn spawn(plan: &LaunchPlan, log_path: PathBuf) -> Result<Self, String> {
         let log_f = File::create(&log_path)
             .map_err(|e| format!("failed creating tune log {}: {e}", log_path.display()))?;
         let stderr_f = log_f
@@ -95,7 +95,7 @@ impl TempServerGuard {
         })
     }
 
-    fn try_exited(&mut self) -> Option<String> {
+    pub(crate) fn try_exited(&mut self) -> Option<String> {
         if let Some(ref mut c) = self.child {
             if let Ok(Some(st)) = c.try_wait() {
                 return Some(format!("exited early ({st})"));
@@ -104,7 +104,7 @@ impl TempServerGuard {
         None
     }
 
-    fn stop_now(&mut self) {
+    pub(crate) fn stop_now(&mut self) {
         if let Some(mut c) = self.child.take() {
             let pid = c.id() as i32;
             if pid > 1 {
@@ -141,7 +141,7 @@ impl Drop for TempServerGuard {
     }
 }
 
-fn pick_ephemeral_port() -> Result<u16, String> {
+pub(crate) fn pick_ephemeral_port() -> Result<u16, String> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|e| format!("ephemeral port bind failed: {e}"))?;
     Ok(listener

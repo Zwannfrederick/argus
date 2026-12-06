@@ -120,7 +120,7 @@ fn fnv1a_hex(text: &str) -> String {
     format!("{h:016x}")
 }
 
-fn build_synthetic_prompt(target_tokens: usize, tag: &str) -> String {
+pub(crate) fn build_synthetic_prompt(target_tokens: usize, tag: &str) -> String {
     let base = "Adaptive inference balances GPU attention, recurrent state, and host DDR bandwidth across PCIe latency boundaries. ";
     let reps = (target_tokens / 19).max(1);
     let mut s = String::with_capacity(reps * base.len() + 128);
@@ -450,13 +450,13 @@ async fn detect_target_arch_flags(
     ("Unknown".into(), true, false, mp)
 }
 
-fn gpu_temp_now() -> Option<u32> {
+pub(crate) fn gpu_temp_now() -> Option<u32> {
     discover_hardware_profile(true)
-        .primary_cuda_gpu()
+        .primary_gpu()
         .and_then(|g| g.temperature_c)
 }
 
-fn extract_pcie_kib_per_tok(argus_val: &Value) -> Option<f64> {
+pub(crate) fn extract_pcie_kib_per_tok(argus_val: &Value) -> Option<f64> {
     let dp = argus_val
         .get("profile")
         .or_else(|| argus_val.get("decode_profile"))?

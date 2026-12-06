@@ -1,4 +1,5 @@
 mod bench;
+mod bench_report;
 mod chat;
 mod cli;
 mod doctor;
@@ -257,6 +258,11 @@ async fn main() {
             api_token,
             model,
             mode,
+            share,
+            hardware_only,
+            markdown,
+            num_ctx,
+            kv_cache_type,
             check_parity,
             ks,
             repeats,
@@ -272,41 +278,76 @@ async fn main() {
             json: as_json,
         } => {
             let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let url_explicit = url.is_some();
             let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
-            let parsed_ks: Vec<u32> = ks
-                .split(',')
-                .filter_map(|s| s.trim().parse::<u32>().ok())
-                .filter(|&k| k > 0)
-                .collect();
-            let parsed_sweep: Vec<usize> = p3_sweep
-                .as_deref()
-                .map(|raw| {
+            if share || hardware_only || markdown {
+                let ks_explicit: Option<Vec<u32>> = ks.as_deref().map(|raw| {
                     raw.split(',')
-                        .filter_map(|s| s.trim().parse::<usize>().ok())
-                        .filter(|&n| n > 0)
+                        .filter_map(|s| s.trim().parse::<u32>().ok())
+                        .filter(|&k| k > 0)
                         .collect()
+                });
+                bench_report::run_share_bench(bench_report::ShareBenchOptions {
+                    cfg_path,
+                    repo_root,
+                    url: target_url,
+                    url_explicit,
+                    api_token: api_token.or(cfg.api_token),
+                    model_override: model,
+                    num_ctx,
+                    kv_cache_type,
+                    mode,
+                    hardware_only,
+                    ks_explicit,
+                    repeats,
+                    warmups,
+                    prompt_tokens,
+                    gen_tokens,
+                    thinking,
+                    cache_prompt,
+                    check_parity: true,
+                    out_path: out,
+                    as_json,
+                    as_markdown: markdown,
                 })
-                .unwrap_or_default();
-            bench::run_bench(bench::BenchOptions {
-                url: target_url,
-                api_token: api_token.or(cfg.api_token),
-                model_path: model.or_else(|| cfg.llama_server_model.map(PathBuf::from)),
-                mode,
-                check_parity,
-                ks: parsed_ks,
-                repeats,
-                warmups,
-                prompt_tokens,
-                gen_tokens,
-                thinking,
-                cache_prompt,
-                p3_sweep: parsed_sweep,
-                save_p3_profile,
-                load_mode,
-                out_path: out,
-                as_json,
-            })
-            .await
+                .await
+            } else {
+                let ks_raw = ks.as_deref().unwrap_or("8,4,2");
+                let parsed_ks: Vec<u32> = ks_raw
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<u32>().ok())
+                    .filter(|&k| k > 0)
+                    .collect();
+                let parsed_sweep: Vec<usize> = p3_sweep
+                    .as_deref()
+                    .map(|raw| {
+                        raw.split(',')
+                            .filter_map(|s| s.trim().parse::<usize>().ok())
+                            .filter(|&n| n > 0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                bench::run_bench(bench::BenchOptions {
+                    url: target_url,
+                    api_token: api_token.or(cfg.api_token),
+                    model_path: model.or_else(|| cfg.llama_server_model.map(PathBuf::from)),
+                    mode,
+                    check_parity,
+                    ks: parsed_ks,
+                    repeats,
+                    warmups,
+                    prompt_tokens,
+                    gen_tokens,
+                    thinking,
+                    cache_prompt,
+                    p3_sweep: parsed_sweep,
+                    save_p3_profile,
+                    load_mode,
+                    out_path: out,
+                    as_json,
+                })
+                .await
+            }
         }
 
         Commands::Replay {

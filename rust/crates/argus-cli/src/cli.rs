@@ -211,12 +211,27 @@ pub enum Commands {
         /// Benchmark workload mode (`auto`, `chat`, or `embeddings`).
         #[arg(long, default_value = "auto")]
         mode: String,
+        /// Run one-command hardware benchmark and generate an anonymized shareable JSON/Markdown report for GitHub Discussions (local-only, never uploads).
+        #[arg(long, default_value_t = false)]
+        share: bool,
+        /// With `--share`, collect hardware topology and DDR bandwidth only without starting or querying an inference server.
+        #[arg(long, default_value_t = false)]
+        hardware_only: bool,
+        /// With `--share`, print a ready-to-paste GitHub Discussions Markdown summary with collapsible JSON.
+        #[arg(long, default_value_t = false)]
+        markdown: bool,
+        /// Optional context tokens (number or `auto`) when `--share` launches a standalone server for `--model`.
+        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
+        num_ctx: Option<u32>,
+        /// Optional KV cache type (`f16`, `q8_0`, `q4_0`, or `auto`) when `--share` launches a standalone server for `--model`.
+        #[arg(long)]
+        kv_cache_type: Option<String>,
         /// Run deterministic greedy parity check (`temp=0, seed=42` repeatability).
         #[arg(long, default_value_t = false)]
         check_parity: bool,
-        /// Comma-separated `moe_top_k` values to benchmark on MoE models (e.g. `8,4,2`).
-        #[arg(long, default_value = "8,4,2")]
-        ks: String,
+        /// Comma-separated `moe_top_k` values to benchmark on MoE models (default: `8,4,2`; in `--share` mode defaults to the model's native `expert_used`).
+        #[arg(long)]
+        ks: Option<String>,
         #[arg(long, default_value_t = 5)]
         repeats: usize,
         #[arg(long, default_value_t = 1)]
