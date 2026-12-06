@@ -477,9 +477,15 @@ async fn attached_document_chat_is_text_only_local_and_uncached() {
     let tmp = TempDir::new().unwrap();
     let (upstream, captured) = spawn_mock_upstream(0).await;
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    writer.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    writer
+        .start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
     writer.write_all(br#"<w:document xmlns:w="urn:test"><w:body><w:p><w:r><w:t>LOCAL_DOC_MARKER</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
-    let base64 = base64::engine::general_purpose::STANDARD.encode(writer.finish().unwrap().into_inner());
+    let base64 =
+        base64::engine::general_purpose::STANDARD.encode(writer.finish().unwrap().into_inner());
     let request = json!({
         "messages": [{"role":"user","content":"Belgede ne var?"}],
         "document": {"name":"rapor.docx","base64":base64},
@@ -487,7 +493,10 @@ async fn attached_document_chat_is_text_only_local_and_uncached() {
     });
     for managed in [true, false] {
         let (daemon, _) = spawn_argusd(DaemonOptions {
-            config: ArgusConfig { llama_server_port: upstream.port(), ..Default::default() },
+            config: ArgusConfig {
+                llama_server_port: upstream.port(),
+                ..Default::default()
+            },
             config_path: tmp.path().join("cfg"),
             runtime_dir: tmp.path().to_path_buf(),
             repo_root: None,
@@ -496,17 +505,28 @@ async fn attached_document_chat_is_text_only_local_and_uncached() {
             static_dir: None,
             disable_live_telemetry: true,
             switch_ready_timeout: Duration::from_secs(2),
-        }).await;
+        })
+        .await;
         let client = reqwest::Client::new();
-        let result = client.post(format!("http://{daemon}/api/chat"))
-            .json(&request).send().await.unwrap().text().await.unwrap();
+        let result = client
+            .post(format!("http://{daemon}/api/chat"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         if managed {
             assert!(result.contains("event: token"), "{result}");
             assert!(!result.contains("web_searching"), "{result}");
             let posted = captured.posted_chats.lock().await;
             assert_eq!(posted.len(), 1);
             assert_eq!(posted[0]["cache_prompt"], false);
-            assert!(posted[0]["messages"][0]["content"].as_str().unwrap().contains("[Word paragraf 1]\nLOCAL_DOC_MARKER"));
+            assert!(posted[0]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("[Word paragraf 1]\nLOCAL_DOC_MARKER"));
             assert!(posted[0].get("document").is_none());
         } else {
             assert!(result.contains("yalnızca yerel"), "{result}");

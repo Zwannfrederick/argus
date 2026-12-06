@@ -289,7 +289,10 @@ async fn memory_fit_refusal_does_not_spawn_backend_process() {
     let status = sup.status().await;
     assert_eq!(status.state, BackendState::Error);
     assert!(status.pid.is_none());
-    assert!(!marker.exists(), "backend was started despite failed preflight");
+    assert!(
+        !marker.exists(),
+        "backend was started despite failed preflight"
+    );
 
     // Positive control: legacy configuration reaches the stub on the same fixture.
     let legacy = ArgusConfig {

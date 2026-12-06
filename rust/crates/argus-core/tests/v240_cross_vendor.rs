@@ -946,11 +946,13 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
         kv_cache_type: "q8_0".into(),
         ..Default::default()
     };
-    assert!(plan_llama_server_launch(&cfg, &gpu, Some(32_768.0), None)
-        .unwrap()
-        .placement
-        .unwrap()
-        .use_upstream_fit);
+    assert!(
+        plan_llama_server_launch(&cfg, &gpu, Some(32_768.0), None)
+            .unwrap()
+            .placement
+            .unwrap()
+            .use_upstream_fit
+    );
     let safe_cfg = ArgusConfig {
         memory_fit_preflight: true,
         ..cfg
@@ -982,17 +984,26 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
         device_mode: "vulkan".into(),
         ..small_cfg.clone()
     };
-    assert!(plan_llama_server_launch(&uma_cfg, &uma_gpu, Some(12_288.0), None)
-        .unwrap_err()
-        .to_string()
-        .contains("0 MiB usable discrete VRAM"));
+    assert!(
+        plan_llama_server_launch(&uma_cfg, &uma_gpu, Some(12_288.0), None)
+            .unwrap_err()
+            .to_string()
+            .contains("0 MiB usable discrete VRAM")
+    );
 
     let broken_cfg = ArgusConfig {
-        llama_server_model: Some(tmp.path().join("missing.gguf").to_string_lossy().into_owned()),
+        llama_server_model: Some(
+            tmp.path()
+                .join("missing.gguf")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         ..small_cfg
     };
-    assert!(plan_llama_server_launch(&broken_cfg, &gpu, Some(32_768.0), None)
-        .unwrap_err()
-        .to_string()
-        .contains("layout could not be read"));
+    assert!(
+        plan_llama_server_launch(&broken_cfg, &gpu, Some(32_768.0), None)
+            .unwrap_err()
+            .to_string()
+            .contains("layout could not be read")
+    );
 }

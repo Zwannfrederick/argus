@@ -246,10 +246,12 @@ async fn run_chat_stream(
     let doc_client = if private_doc {
         let uri = reqwest::Url::parse(&state.upstream_v1).ok();
         let safe_upstream = uri.as_ref().is_some_and(|u| {
-            u.scheme() == "http" && u.username().is_empty() && u.password().is_none()
-                && u.query().is_none() && u.fragment().is_none() && matches!(
-                    u.host_str(), Some("127.0.0.1" | "[::1]")
-                )
+            u.scheme() == "http"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+                && matches!(u.host_str(), Some("127.0.0.1" | "[::1]"))
         });
         // Resolve only literal loopback IPs; never accept a DNS hostname or an external backend.
         let config = state.config.read().await;
@@ -257,20 +259,32 @@ async fn run_chat_stream(
             == Some(config.llama_server_port);
         let local_daemon = argus_core::config::is_loopback_host(&config.host);
         drop(config);
-        if !safe_upstream || !managed_port || !state.supervisor.is_managed()
+        if !safe_upstream
+            || !managed_port
+            || !state.supervisor.is_managed()
             || !local_daemon
-            || req.messages.iter().any(|m| !m.get("content").is_some_and(Value::is_string)) {
+            || req
+                .messages
+                .iter()
+                .any(|m| !m.get("content").is_some_and(Value::is_string))
+        {
             let _ = tx.send(sse_event("error", json!({
                 "message": "Belge sohbeti yalnızca yerel, yönetilen ARGUS ve metin girdileriyle çalışır."
             }))).await;
             return;
         }
-        let Ok(client) = reqwest::Client::builder().no_proxy()
+        let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5)).build()
-        else { return; };
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+        else {
+            return;
+        };
         Some(client)
-    } else { None };
+    } else {
+        None
+    };
     if let Some(attachment) = req.document.take() {
         let parsed = tokio::select! {
             _ = cancel_rx.changed() => {
@@ -283,7 +297,9 @@ async fn run_chat_stream(
         let context = match parsed {
             Ok(context) => context,
             Err(message) => {
-                let _ = tx.send(sse_event("error", json!({ "message": message }))).await;
+                let _ = tx
+                    .send(sse_event("error", json!({ "message": message })))
+                    .await;
                 return;
             }
         };
@@ -295,7 +311,12 @@ async fn run_chat_stream(
                  Alıntı yeterli değilse bunu söyle.\n<argus_document>\n{context}\n</argus_document>\n\nSoru: {question}"
             ));
         } else {
-            let _ = tx.send(sse_event("error", json!({ "message": "Belge için bir kullanıcı sorusu gerekli." }))).await;
+            let _ = tx
+                .send(sse_event(
+                    "error",
+                    json!({ "message": "Belge için bir kullanıcı sorusu gerekli." }),
+                ))
+                .await;
             return;
         }
     }
@@ -527,15 +548,21 @@ async fn run_chat_stream(
         payload.insert("lora".into(), Value::Array(lora_vec));
     }
 
-    let request = doc_client.as_ref().unwrap_or(&state.client)
+    let request = doc_client
+        .as_ref()
+        .unwrap_or(&state.client)
         .post(format!("{}/chat/completions", state.upstream_v1))
         .json(&Value::Object(payload));
     let request = if private_doc {
-        if let Some(key) = state.supervisor.backend_api_key() { request.bearer_auth(key) } else { request }
-    } else { request };
-    let resp = match request.send()
-        .await
-    {
+        if let Some(key) = state.supervisor.backend_api_key() {
+            request.bearer_auth(key)
+        } else {
+            request
+        }
+    } else {
+        request
+    };
+    let resp = match request.send().await {
         Ok(r) => r,
         Err(e) => {
             let _ = tx
