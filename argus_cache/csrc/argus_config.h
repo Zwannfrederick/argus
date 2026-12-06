@@ -34,6 +34,8 @@ struct ArgusConfig {
     bool madv_random = false;        // ARGUS_MADV_RANDOM=1: apply POSIX_MADV_RANDOM to host MoE expert tensors
     bool hetero_sched = false;       // ARGUS_HETERO_SCHED=1: adaptive VRAM/ubatch reservation + async split DMA (or auto_mode)
     bool hetero_overlap = false;     // ARGUS_HETERO_OVERLAP=1: parallel GPU shared-expert & CPU routed-expert execution (or auto_mode)
+    bool hea_parallel = false;       // ARGUS_HEA_PARALLEL=1: parallel heterogeneous exact attention (GPU || CPU + GPU LSE merge)
+    bool hea_parallel_explicit = false;
     int64_t p3_min_tokens = 256;     // ARGUS_P3_MIN_TOKENS: min batch tokens for P3 GPU prefill (integer or "auto")
     bool p3_adaptive = true;         // True when ARGUS_P3_MIN_TOKENS is unset or "auto"
     std::vector<std::pair<int32_t, uint32_t>> p3_min_tokens_by_k; // ARGUS_P3_MIN_TOKENS_BY_K: sorted (k, min_tokens) calibration curve
@@ -238,6 +240,21 @@ inline ArgusConfig argus_get_config() {
         else { throw std::runtime_error("ARGUS_HETERO_OVERLAP must be 0, 1, off, or on"); }
     } else {
         cfg.hetero_overlap = cfg.auto_mode || cfg.hetero_sched;
+    }
+
+    if (const char * hp = std::getenv("ARGUS_HEA_PARALLEL"); hp && *hp) {
+        if (str_eq(hp, "1") || str_eq(hp, "on") || str_eq(hp, "true")) {
+            cfg.hea_parallel = true;
+            cfg.hea_parallel_explicit = true;
+        } else if (str_eq(hp, "0") || str_eq(hp, "off") || str_eq(hp, "false")) {
+            cfg.hea_parallel = false;
+            cfg.hea_parallel_explicit = true;
+        } else {
+            throw std::runtime_error("ARGUS_HEA_PARALLEL must be 0, 1, off, on, false, or true");
+        }
+    } else {
+        cfg.hea_parallel = cfg.hetero_overlap;
+        cfg.hea_parallel_explicit = false;
     }
 
     if (const char * pm = std::getenv("ARGUS_P3_MIN_TOKENS"); pm && *pm) {

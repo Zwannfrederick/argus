@@ -31,7 +31,7 @@ float mask_value(const Case & c, int64_t token, int64_t cell) {
     return cell < c.used - c.n_tokens + 1 + token ? 0.0f : -std::numeric_limits<float>::infinity();
 }
 
-double run(const Case & c, bool with_sinks = false) {
+double run(const Case & c, bool with_sinks = false, bool parallel = false) {
     ggml_backend_t gpu = ggml_backend_cuda_init(0), cpu = ggml_backend_cpu_init();
     require(gpu && cpu, "backends");
     ggml_backend_cpu_set_n_threads(cpu, 4);
@@ -71,9 +71,20 @@ double run(const Case & c, bool with_sinks = false) {
 
     const float scale = 1.0f / std::sqrt(float(c.d));
     ggml_context * ctx = ggml_init({ggml_tensor_overhead() * 64 + ggml_graph_overhead(), nullptr, true});
-    ggml_tensor * out;
+    ggml_tensor * out = nullptr;
+    ggml_tensor * cpu_part = nullptr;
+    ggml_tensor * gpu_part = nullptr;
     if (c.gpu_cells == c.n_kv) {
         out = argus_ggml_cuda_decode_attention(ctx, q, k_dev, v_dev, mask, scale, sinks);
+    } else if (parallel) {
+        gpu_part = argus_ggml_cuda_decode_partials(ctx, q, k_dev, v_dev, mask, 0, scale);
+        require(gpu_part != nullptr, "GPU partials declined (parallel)");
+        const int64_t rest = c.n_kv - c.gpu_cells;
+        ggml_tensor * k_host = ggml_view_3d(ctx, k, c.d, c.n_head_kv, rest, k->nb[1], k->nb[2], c.gpu_cells * k->nb[2]);
+        ggml_tensor * v_host = ggml_view_3d(ctx, v, c.d, c.n_head_kv, rest, v->nb[1], v->nb[2], c.gpu_cells * v->nb[2]);
+        cpu_part = argus_ggml_decode_partials_cpu(ctx, q, k_host, v_host, mask, c.gpu_cells, scale);
+        require(cpu_part != nullptr, "CPU partials declined (parallel)");
+        out = argus_ggml_cuda_merge_partials(ctx, cpu_part, gpu_part, q, k_dev, sinks);
     } else {
         ggml_tensor * prior = argus_ggml_cuda_decode_partials(ctx, q, k_dev, v_dev, mask, 0, scale);
         require(prior != nullptr, "GPU partials declined");
@@ -87,7 +98,15 @@ double run(const Case & c, bool with_sinks = false) {
     ggml_build_forward_expand(graph, out);
     ggml_backend_t backends[] = {gpu, cpu};
     ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 1024, false, true);
-    if (argus_ggml_is_k1(out)) {
+    if (parallel && cpu_part && gpu_part) {
+        if (cpu_part->src[4] && argus_ggml_is_k1(cpu_part->src[4])) {
+            ggml_backend_sched_set_tensor_backend(sched, cpu_part->src[4], cpu);
+        }
+        ggml_backend_sched_set_tensor_backend(sched, cpu_part, cpu);
+        ggml_backend_sched_set_tensor_backend(sched, gpu_part->src[0], gpu);
+        ggml_backend_sched_set_tensor_backend(sched, gpu_part, gpu);
+        ggml_backend_sched_set_tensor_backend(sched, out, gpu);
+    } else if (argus_ggml_is_k1(out)) {
         ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
         ggml_backend_sched_set_tensor_backend(sched, out, cpu);
     }
@@ -137,7 +156,8 @@ double run(const Case & c, bool with_sinks = false) {
 
 // mirror_type F16: the mirror holds host values rounded to F16 (C1). mirror_type == host_type: the mirror
 // holds the host's quantized blocks and the kernel dequantizes while loading its tile.
-double run_mixed_precision(ggml_type host_type, ggml_type mirror_type, std::vector<float> * result_out) {
+double run_mixed_precision(ggml_type host_type, ggml_type mirror_type, std::vector<float> * result_out,
+                           bool parallel = false) {
     const Case c{256, 16, 2, 1024, 1, 1000, 512};
     ggml_backend_t gpu = ggml_backend_cuda_init(0), cpu = ggml_backend_cpu_init();
     require(gpu && cpu, "backends");
@@ -196,14 +216,32 @@ double run_mixed_precision(ggml_type host_type, ggml_type mirror_type, std::vect
     const int64_t rest = c.n_kv - c.gpu_cells;
     ggml_tensor * k_host = ggml_view_3d(ctx, k, c.d, c.n_head_kv, rest, k->nb[1], k->nb[2], c.gpu_cells * k->nb[2]);
     ggml_tensor * v_host = ggml_view_3d(ctx, v, c.d, c.n_head_kv, rest, v->nb[1], v->nb[2], c.gpu_cells * v->nb[2]);
-    ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, c.gpu_cells, prior, scale);
+    ggml_tensor * cpu_part = nullptr;
+    ggml_tensor * out = nullptr;
+    if (parallel) {
+        cpu_part = argus_ggml_decode_partials_cpu(ctx, q, k_host, v_host, mask, c.gpu_cells, scale);
+        require(cpu_part != nullptr, "CPU partials declined in mixed-precision parallel check");
+        out = argus_ggml_cuda_merge_partials(ctx, cpu_part, prior, q, k_dev);
+    } else {
+        out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, c.gpu_cells, prior, scale);
+    }
     require(out != nullptr, "mixed-precision split attention declined");
     ggml_cgraph * graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, out);
     ggml_backend_t backends[] = {gpu, cpu};
     ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 1024, false, true);
-    ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
-    ggml_backend_sched_set_tensor_backend(sched, out, cpu);
+    if (parallel) {
+        if (cpu_part->src[4] && argus_ggml_is_k1(cpu_part->src[4])) {
+            ggml_backend_sched_set_tensor_backend(sched, cpu_part->src[4], cpu);
+        }
+        ggml_backend_sched_set_tensor_backend(sched, cpu_part, cpu);
+        ggml_backend_sched_set_tensor_backend(sched, prior->src[0], gpu);
+        ggml_backend_sched_set_tensor_backend(sched, prior, gpu);
+        ggml_backend_sched_set_tensor_backend(sched, out, gpu);
+    } else {
+        ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
+        ggml_backend_sched_set_tensor_backend(sched, out, cpu);
+    }
     require(ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS, "mixed-precision graph compute");
     std::vector<float> result(ggml_nelements(out));
     ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
@@ -320,13 +358,26 @@ int main() try {
                     (long long) c.n_head, (long long) c.n_head_kv, (long long) c.n_kv, (long long) c.n_tokens,
                     (long long) c.gpu_cells, error);
         require(error < 2e-6, "split attention is not within fp32 rounding of the float64 reference");
+        if (c.gpu_cells < c.n_kv) {
+            const double par_err = run(c, false, true);
+            std::printf("parallel_hea d=%lld heads=%lld/%lld n_kv=%lld tokens=%lld gpu_cells=%lld error=%.3g\n",
+                        (long long) c.d, (long long) c.n_head, (long long) c.n_head_kv, (long long) c.n_kv,
+                        (long long) c.n_tokens, (long long) c.gpu_cells, par_err);
+            require(par_err < 2e-6, "parallel HEA split attention is not within fp32 rounding of float64 reference");
+        }
     }
-    // Inkling 2 Mini geometry (d=128, 24 Q / 8 KV) with attention sinks: full GPU mirror and GPU+CPU split.
+    // Inkling 2 Mini geometry (d=128, 24 Q / 8 KV) with attention sinks: full GPU mirror, serial split, and parallel HEA.
     for (const Case & sc : {Case{128, 24, 8, 1024, 2, 900, 1024}, Case{128, 24, 8, 2048, 2, 1800, 1024}}) {
-        const double serr = run(sc, true);
+        const double serr = run(sc, true, false);
         std::printf("sinks_split gpu_cells=%lld n_kv=%lld err=%.3g\n",
                     (long long) sc.gpu_cells, (long long) sc.n_kv, serr);
         require(serr < 2e-6, "split attention with sinks is not within fp32 rounding of float64 reference");
+        if (sc.gpu_cells < sc.n_kv) {
+            const double perr = run(sc, true, true);
+            std::printf("sinks_parallel_hea gpu_cells=%lld n_kv=%lld err=%.3g\n",
+                        (long long) sc.gpu_cells, (long long) sc.n_kv, perr);
+            require(perr < 2e-6, "parallel HEA with sinks is not within fp32 rounding of float64 reference");
+        }
     }
     for (ggml_type ht : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
         std::vector<float> f16_mirror, quant_mirror;
@@ -339,6 +390,16 @@ int main() try {
         std::printf("quantized_mirror type=%s err=%.3g identical_to_f16_mirror=%d\n", ggml_type_name(ht), q_err, identical);
         require(q_err < 2e-6, "quantized mirror split attention is not within fp32 rounding of reference");
         require(identical, "quantized mirror must give bit-identical output to the F16 mirror of the same values");
+        std::vector<float> par_quant;
+        const double pq_err = run_mixed_precision(ht, ht, &par_quant, true);
+        double max_vs_serial = 0.0;
+        for (size_t i = 0; i < par_quant.size(); ++i) {
+            max_vs_serial = std::max(max_vs_serial, std::fabs(double(par_quant[i]) - double(quant_mirror[i])));
+        }
+        std::printf("parallel_quantized_mirror type=%s err=%.3g max_vs_serial=%.3g\n",
+                    ggml_type_name(ht), pq_err, max_vs_serial);
+        require(pq_err < 2e-6, "parallel quantized mirror split attention is not within fp32 rounding of reference");
+        require(max_vs_serial < 2e-6, "parallel HEA diverged from serial split attention");
     }
     for (ggml_type ht : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
         for (ggml_type mt : {GGML_TYPE_F16, ht}) {

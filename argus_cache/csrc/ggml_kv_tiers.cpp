@@ -471,16 +471,41 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
         assign_gpu(sched, gpu_part);
         return gpu_part;
     }
-    ggml_tensor * prior = gpu_part;
     ggml_tensor * k_host = ggml_view_3d(ctx, k->view_src, k->ne[0], k->ne[1], n_kv - cells, k->nb[1], k->nb[2],
                                         k->view_offs + cells * k->nb[2]);
     ggml_tensor * v_host = ggml_view_3d(ctx, v->view_src, v->ne[0], v->ne[1], n_kv - cells, v->nb[1], v->nb[2],
                                         v->view_offs + cells * v->nb[2]);
+    auto & telem = argus_telemetry_state();
+    telem.hea_last_gpu_cells.store(static_cast<uint64_t>(cells), std::memory_order_relaxed);
+    telem.hea_last_total_cells.store(static_cast<uint64_t>(n_kv), std::memory_order_relaxed);
+
+    if (argus_get_config().hea_parallel) {
+        if (ggml_tensor * cpu_part = argus_ggml_decode_partials_cpu(ctx, q, k_host, v_host, mask, cells, scale)) {
+            if (ggml_tensor * merged = argus_ggml_cuda_merge_partials(ctx, cpu_part, gpu_part, q, k_gpu, sinks)) {
+                static std::once_flag announced_par;
+                std::call_once(announced_par, [] {
+                    std::fprintf(stderr, "ARGUS S1: split decode attention (parallel HEA: GPU mirror || K1 on host + GPU LSE merge)\n");
+                });
+                telem.s1_split_calls.fetch_add(1, std::memory_order_relaxed);
+                telem.s1_parallel_calls.fetch_add(1, std::memory_order_relaxed);
+                if (cpu_part->src[4] && argus_ggml_is_k1(cpu_part->src[4])) {
+                    ggml_backend_sched_set_tensor_backend(sched, cpu_part->src[4], cpu);
+                }
+                ggml_backend_sched_set_tensor_backend(sched, cpu_part, cpu);
+                assign_gpu(sched, gpu_part);
+                ggml_backend_sched_set_tensor_backend(sched, merged, cuda_backend(sched));
+                return merged;
+            }
+        }
+    }
+
+    ggml_tensor * prior = gpu_part;
     ggml_tensor * out = argus_ggml_decode_attention_after(ctx, q, k_host, v_host, mask, cells, prior, scale, sinks);
     if (!out) { return nullptr; }
     static std::once_flag announced;
     std::call_once(announced, [] { std::fprintf(stderr, "ARGUS S1: split decode attention (GPU mirror + K1 on host)\n"); });
-    argus_telemetry_state().s1_split_calls.fetch_add(1, std::memory_order_relaxed);
+    telem.s1_split_calls.fetch_add(1, std::memory_order_relaxed);
+    telem.s1_serial_calls.fetch_add(1, std::memory_order_relaxed);
     assign_gpu(sched, prior);
     ggml_backend_sched_set_tensor_backend(sched, out->src[4], cpu);
     ggml_backend_sched_set_tensor_backend(sched, out, cpu);

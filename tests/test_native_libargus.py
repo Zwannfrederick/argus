@@ -60,7 +60,10 @@ def test_split_attention_gpu_and_k1_parts_match_reference(tmp_path):
     result = subprocess.run([binary], capture_output=True, text=True, timeout=600, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.count("identical_to_f16_mirror=1") == 2
+    assert result.stdout.count("\nparallel_hea ") == 5
+    assert result.stdout.count("parallel_quantized_mirror ") == 2
     assert result.stdout.count("sinks_split ") == 2
+    assert result.stdout.count("sinks_parallel_hea ") == 1
     assert result.stdout.count("tier_append") == 4 and result.stdout.endswith("ok\n")
 
 

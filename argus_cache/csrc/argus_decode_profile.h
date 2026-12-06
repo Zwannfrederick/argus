@@ -22,6 +22,8 @@ enum ArgusCudaProfTag : uint8_t {
     ARGUS_CUDA_PROF_LAST_GPU_SPLIT = 2, // Last non-host GPU split (subset of gpu_post_hw_us)
     ARGUS_CUDA_PROF_LM_HEAD        = 3, // lm_head MUL_MAT inside GPU split (subset of last_gpu_split_hw_us)
     ARGUS_CUDA_PROF_LOGITS_D2H     = 4, // Post-split async logits D2H copy (disjoint from gpu_post_hw_us)
+    ARGUS_CUDA_PROF_HEA_OVERLAP    = 5, // Parallel HEA GPU attention pre-launch overlapped with CPU K1 (subset of gpu_pre_hw_us)
+    ARGUS_CUDA_PROF_HEA_MERGE      = 6, // Parallel HEA GPU LSE merge kernel (subset of gpu_post_hw_us)
 };
 
 struct ArgusCudaProfResolved {
@@ -35,6 +37,12 @@ struct ArgusCudaProfResolved {
     uint64_t logits_d2h_hw_samples         = 0;
     uint64_t logits_d2h_hw_skipped_cuda_graph = 0;
     uint64_t overlap_upper_bound_us        = 0;
+    uint64_t hea_gpu_pre_hw_us             = 0;
+    uint64_t hea_cpu_paired_us             = 0;
+    uint64_t hea_overlap_upper_bound_us    = 0;
+    uint64_t hea_overlap_samples           = 0;
+    uint64_t hea_merge_hw_us               = 0;
+    uint64_t hea_merge_samples             = 0;
     uint64_t overflows                     = 0;
 };
 
@@ -67,6 +75,12 @@ struct ArgusDecodeProfileSnapshot {
     uint64_t logits_d2h_hw_skipped_cuda_graph = 0;
     uint64_t logits_d2h_bytes              = 0;
     uint64_t overlap_upper_bound_us        = 0; // sum(min(cpu_split_us, gpu_pre_hw_us)) — theoretical upper bound
+    uint64_t hea_gpu_pre_hw_us             = 0; // Parallel HEA GPU partials+reduce CUDA event time
+    uint64_t hea_cpu_paired_us             = 0; // Parallel HEA paired CPU K1 split wall time
+    uint64_t hea_overlap_upper_bound_us    = 0; // sum(min(hea_cpu_paired_us, hea_gpu_pre_hw_us))
+    uint64_t hea_overlap_launches          = 0; // Count of actual scheduler-overlapped HEA attention splits
+    uint64_t hea_merge_hw_us               = 0; // Parallel HEA GPU LSE merge CUDA event time
+    uint64_t hea_merge_samples             = 0;
     uint64_t event_ring_overflows          = 0;
     // Non-perturbative host sampling cost (measured after llama_synchronize, never adds extra sync)
     uint64_t sample_us                     = 0;
@@ -113,6 +127,12 @@ struct ArgusDecodeProfileState {
     std::atomic<uint64_t> logits_d2h_hw_skipped_cuda_graph{0};
     std::atomic<uint64_t> logits_d2h_bytes{0};
     std::atomic<uint64_t> overlap_upper_bound_us{0};
+    std::atomic<uint64_t> hea_gpu_pre_hw_us{0};
+    std::atomic<uint64_t> hea_cpu_paired_us{0};
+    std::atomic<uint64_t> hea_overlap_upper_bound_us{0};
+    std::atomic<uint64_t> hea_overlap_launches{0};
+    std::atomic<uint64_t> hea_merge_hw_us{0};
+    std::atomic<uint64_t> hea_merge_samples{0};
     std::atomic<uint64_t> event_ring_overflows{0};
     std::atomic<uint64_t> sample_us{0};
     std::atomic<uint64_t> sample_tokens{0};
@@ -175,6 +195,12 @@ inline void argus_decode_profile_reset() {
     s.logits_d2h_hw_skipped_cuda_graph.store(0, std::memory_order_relaxed);
     s.logits_d2h_bytes.store(0, std::memory_order_relaxed);
     s.overlap_upper_bound_us.store(0, std::memory_order_relaxed);
+    s.hea_gpu_pre_hw_us.store(0, std::memory_order_relaxed);
+    s.hea_cpu_paired_us.store(0, std::memory_order_relaxed);
+    s.hea_overlap_upper_bound_us.store(0, std::memory_order_relaxed);
+    s.hea_overlap_launches.store(0, std::memory_order_relaxed);
+    s.hea_merge_hw_us.store(0, std::memory_order_relaxed);
+    s.hea_merge_samples.store(0, std::memory_order_relaxed);
     s.event_ring_overflows.store(0, std::memory_order_relaxed);
     s.sample_us.store(0, std::memory_order_relaxed);
     s.sample_tokens.store(0, std::memory_order_relaxed);
@@ -221,6 +247,12 @@ inline ArgusDecodeProfileSnapshot argus_decode_profile_snapshot() {
     out.logits_d2h_hw_skipped_cuda_graph = s.logits_d2h_hw_skipped_cuda_graph.load(std::memory_order_relaxed);
     out.logits_d2h_bytes                 = s.logits_d2h_bytes.load(std::memory_order_relaxed);
     out.overlap_upper_bound_us           = s.overlap_upper_bound_us.load(std::memory_order_relaxed);
+    out.hea_gpu_pre_hw_us                = s.hea_gpu_pre_hw_us.load(std::memory_order_relaxed);
+    out.hea_cpu_paired_us                = s.hea_cpu_paired_us.load(std::memory_order_relaxed);
+    out.hea_overlap_upper_bound_us       = s.hea_overlap_upper_bound_us.load(std::memory_order_relaxed);
+    out.hea_overlap_launches             = s.hea_overlap_launches.load(std::memory_order_relaxed);
+    out.hea_merge_hw_us                  = s.hea_merge_hw_us.load(std::memory_order_relaxed);
+    out.hea_merge_samples                = s.hea_merge_samples.load(std::memory_order_relaxed);
     out.event_ring_overflows             = s.event_ring_overflows.load(std::memory_order_relaxed);
     out.sample_us                        = s.sample_us.load(std::memory_order_relaxed);
     out.sample_tokens                    = s.sample_tokens.load(std::memory_order_relaxed);

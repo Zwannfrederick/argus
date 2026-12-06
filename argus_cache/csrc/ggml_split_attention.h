@@ -26,5 +26,13 @@ ggml_tensor * argus_ggml_cuda_tier_append(ggml_context * ctx, ggml_tensor * mirr
 ggml_tensor * argus_ggml_cuda_decode_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
                                                ggml_tensor * mask, float scale, ggml_tensor * sinks = nullptr);
 
+// Parallel HEA, GPU merge: numerically stable log-sum-exp merge of GPU partial [dv + 2, rows, 1]
+// and CPU partial [dv + 2, rows, 1] directly in VRAM, producing [dv, n_head, n_tokens].
+// `cpu_partial` is placed at src[0] and `gpu_partial` at src[1] so graph expansion emits CPU K1
+// before GPU partials, allowing ggml_backend_sched's hetero_overlap to pre-launch GPU partials
+// concurrently with CPU K1.
+ggml_tensor * argus_ggml_cuda_merge_partials(ggml_context * ctx, ggml_tensor * cpu_partial, ggml_tensor * gpu_partial,
+                                             ggml_tensor * q, ggml_tensor * k, ggml_tensor * sinks = nullptr);
+
 // Copy/dequantize `cells` rows from pinned `host` (Q8_0 or Q4_0) directly into `device` (F16) on the GPU.
 bool argus_cuda_sync_mirror_from_host(const ggml_tensor * host, ggml_tensor * device, int64_t cells);

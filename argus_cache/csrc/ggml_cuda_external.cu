@@ -16,7 +16,11 @@
 #include <thread>
 #include <vector>
 
+struct ArgusCudaProfRing;
 namespace {
+int argus_hea_merge_prof_begin(void * raw_stream);
+void argus_hea_merge_prof_end(void * raw_stream, int slot);
+
 void cpu_refused(ggml_tensor *, int, int, void *) { GGML_ABORT("ARGUS CUDA operation assigned to CPU"); }
 
 constexpr size_t scale_offset = sizeof(ggml_custom_op_params);
@@ -29,6 +33,12 @@ void compute(ggml_tensor * dst, int device, void * stream) {
         case argus_kind_decode_partials:
         case argus_kind_partials_reduce:
         case argus_kind_tier_append: argus_cuda_split_compute(dst, device, stream); return;
+        case argus_kind_merge_partials: {
+            const int slot = argus_hea_merge_prof_begin(stream);
+            argus_cuda_split_compute(dst, device, stream);
+            if (slot >= 0) { argus_hea_merge_prof_end(stream, slot); }
+            return;
+        }
         default: GGML_ABORT("ARGUS CUDA node of unknown kind");
     }
 }
@@ -49,6 +59,7 @@ bool can_capture_external_op(const ggml_tensor * dst) {
         case argus_kind_decode_partials:
         case argus_kind_partials_reduce:
         case argus_kind_tier_append:
+        case argus_kind_merge_partials:
             return true;
         default:
             return false;
@@ -117,7 +128,7 @@ struct ArgusCudaProfRing {
     uint8_t     tag[kCapacity]{};
     bool        ended[kCapacity]{};
     uint64_t    paired_cpu_us[kCapacity]{};
-    uint64_t    skipped_cuda_graph[5]{};
+    uint64_t    skipped_cuda_graph[7]{};
     int         count     = 0;
     uint64_t    overflows = 0;
     bool        valid     = false;
@@ -146,7 +157,7 @@ int prof_begin_stream(ArgusCudaProfRing * ring, argus_gpu_stream_t stream, uint8
     if (!ring || !ring->valid || !stream) { return -1; }
     argus_gpu_capture_status_t cap = argus_gpu_capture_none;
     if (argus_gpu_stream_is_capturing(stream, &cap) == argus_gpu_success && cap != argus_gpu_capture_none) {
-        if (tag < 5) {
+        if (tag < 7) {
             ring->skipped_cuda_graph[tag] += 1;
         }
         return -1;
@@ -171,6 +182,18 @@ void prof_end_stream(ArgusCudaProfRing * ring, argus_gpu_stream_t stream, int sl
     if (argus_gpu_event_record(ring->end[slot], stream) == argus_gpu_success) {
         ring->ended[slot] = true;
     }
+}
+
+int argus_hea_merge_prof_begin(void * raw_stream) {
+    ArgusCudaProfRing * ring = tls_active_prof_ring;
+    if (!ring || !raw_stream) { return -1; }
+    return prof_begin_stream(ring, static_cast<argus_gpu_stream_t>(raw_stream), ARGUS_CUDA_PROF_HEA_MERGE);
+}
+
+void argus_hea_merge_prof_end(void * raw_stream, int slot) {
+    ArgusCudaProfRing * ring = tls_active_prof_ring;
+    if (!ring || !raw_stream || slot < 0) { return; }
+    prof_end_stream(ring, static_cast<argus_gpu_stream_t>(raw_stream), slot);
 }
 
 int argus_cuda_op_prof_begin_cb(void * raw_stream, const struct ggml_tensor * dst) {
@@ -286,6 +309,19 @@ ArgusCudaProfResolved argus_cuda_prof_resolve(ArgusCudaProfRing * ring) {
                 case ARGUS_CUDA_PROF_PRE_OVERLAP:
                     out.gpu_pre_hw_us += hw_us;
                     out.overlap_upper_bound_us += std::min(ring->paired_cpu_us[i], hw_us);
+                    break;
+                case ARGUS_CUDA_PROF_HEA_OVERLAP:
+                    out.gpu_pre_hw_us              += hw_us;
+                    out.overlap_upper_bound_us     += std::min(ring->paired_cpu_us[i], hw_us);
+                    out.hea_gpu_pre_hw_us          += hw_us;
+                    out.hea_cpu_paired_us          += ring->paired_cpu_us[i];
+                    out.hea_overlap_upper_bound_us += std::min(ring->paired_cpu_us[i], hw_us);
+                    out.hea_overlap_samples        += 1;
+                    break;
+                case ARGUS_CUDA_PROF_HEA_MERGE:
+                    // Proper subset of gpu_post_hw_us (NOT added to gpu_active_hw_us).
+                    out.hea_merge_hw_us   += hw_us;
+                    out.hea_merge_samples += 1;
                     break;
                 case ARGUS_CUDA_PROF_POST:
                     out.gpu_post_hw_us += hw_us;

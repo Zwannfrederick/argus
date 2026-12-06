@@ -60,6 +60,11 @@ struct ArgusK1Partials { const float * data; int64_t chunks; };
 void argus_k1_reduce(const ArgusK1Problem & p, const ArgusK1Partials * parts, int n_parts, int64_t head_row0,
                      int64_t head_row1, char * out, size_t out_head_stride, size_t out_token_stride);
 
+// Merges every row's chunk partials into a single unnormalized partial [dv + 2] per row
+// ({max, sum, unnormalized output[dv]}) in K1/S1 partial layout, for parallel GPU LSE merge.
+void argus_k1_reduce_partial(const ArgusK1Problem & p, const ArgusK1Partials * parts, int n_parts,
+                             int64_t head_row0, int64_t head_row1, float * out);
+
 bool argus_k1_enabled();      // ARGUS_KV_CPU_ATTENTION=k1
 bool argus_ggml_is_k1(const ggml_tensor * tensor); // a K1 node: must run on the CPU backend
 int64_t argus_k1_max_tokens(); // ARGUS_K1_MAX_TOKENS, default 16: larger batches are prefill
@@ -78,3 +83,9 @@ ggml_tensor * argus_ggml_decode_attention(ggml_context * ctx, ggml_tensor * q, g
 ggml_tensor * argus_ggml_decode_attention_after(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
                                                 ggml_tensor * mask, int64_t mask_cell0, ggml_tensor * prior, float scale,
                                                 ggml_tensor * sinks = nullptr);
+
+// Parallel HEA, CPU side: K1 over the host cells [mask_cell0, mask_cell0 + k->ne[2]) returning a
+// single unnormalized partial tensor [dv + 2, n_head * n_tokens, 1] with zero dependency on GPU
+// attention, so GPU and CPU attention can execute concurrently before GPU-side LSE merge.
+ggml_tensor * argus_ggml_decode_partials_cpu(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
+                                             ggml_tensor * mask, int64_t mask_cell0, float scale);

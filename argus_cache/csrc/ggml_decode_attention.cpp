@@ -467,6 +467,24 @@ void reduce_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
     }
 }
 
+void reduce_partial_op(ggml_tensor * dst, int ith, int nth, void * userdata) {
+    const auto t0 = ith == 0 ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const ArgusK1Problem p = problem_of(dst, userdata);
+    const ggml_tensor * partials = dst->src[4];
+    const ArgusK1Partials part{static_cast<const float *>(partials->data), partials->ne[2]};
+    const int64_t rows = p.n_head_kv * p.rows();
+    argus_k1_reduce_partial(p, &part, 1, rows * ith / nth, rows * (ith + 1) / nth,
+                            static_cast<float *>(dst->data));
+    if (ith == 0) {
+        const uint64_t ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        kernel_ns_global.fetch_add(ns, std::memory_order_relaxed);
+        if (p.layer_il >= 0 && p.layer_il < ARGUS_MAX_TRACKED_LAYERS) {
+            kernel_ns_layers[p.layer_il].fetch_add(ns, std::memory_order_relaxed);
+        }
+    }
+}
+
 bool host_resident(const ggml_tensor * tensor) {
     const ggml_tensor * storage = tensor->view_src ? tensor->view_src : tensor;
     return storage->buffer && ggml_backend_buffer_is_host(storage->buffer);
@@ -539,6 +557,32 @@ void argus_k1_reduce(const ArgusK1Problem & p, const ArgusK1Partials * parts, in
     }
 }
 
+void argus_k1_reduce_partial(const ArgusK1Problem & p, const ArgusK1Partials * parts, int n_parts,
+                             int64_t head_row0, int64_t head_row1, float * out) {
+    const int64_t R = p.rows(), rows = p.n_head_kv * R;
+    const int64_t stride = argus_k1_partial_floats(p);
+    for (int64_t head_row = head_row0; head_row < head_row1; ++head_row) {
+        float * dst_partial = out + head_row * stride;
+        float * acc = dst_partial + 2;
+        std::fill_n(acc, p.dv, 0.0f);
+        float max = minus_inf, sum = 0.0f;
+        for (int part = 0; part < n_parts; ++part) {
+            for (int64_t j = 0; j < parts[part].chunks; ++j) {
+                const float * partial = parts[part].data + (j * rows + head_row) * stride;
+                if (partial[1] == 0.0f) { continue; }
+                const float merged = std::max(max, partial[0]);
+                const float keep = max == minus_inf ? 0.0f : std::exp(max - merged);
+                const float add = std::exp(partial[0] - merged);
+                fma_row(acc, keep, partial + 2, add, p.dv);
+                sum = sum * keep + partial[1] * add;
+                max = merged;
+            }
+        }
+        dst_partial[0] = max;
+        dst_partial[1] = sum;
+    }
+}
+
 namespace {
 bool k1_supports(const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask,
                  int64_t mask_cell0, const ggml_tensor * sinks) {
@@ -577,7 +621,7 @@ bool argus_ggml_is_k1(const ggml_tensor * tensor) {
     if (tensor->op != GGML_OP_CUSTOM) { return false; }
     ggml_custom_op_t fun;  // the first field of GGML's ggml_custom_op_params
     std::memcpy(&fun, tensor->op_params, sizeof fun);
-    return fun == partials_op || fun == reduce_op;
+    return fun == partials_op || fun == reduce_op || fun == reduce_partial_op;
 }
 
 int64_t argus_k1_max_tokens() { return max_tokens(); }
@@ -627,4 +671,26 @@ ggml_tensor * argus_ggml_decode_attention_after(ggml_context * ctx, ggml_tensor 
         return nullptr;
     }
     return k1_graph(ctx, q, k, v, mask, mask_cell0, prior, scale, sinks);
+}
+
+ggml_tensor * argus_ggml_decode_partials_cpu(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
+                                             ggml_tensor * mask, int64_t mask_cell0, float scale) {
+    if (!k1_supports(q, k, v, mask, mask_cell0, nullptr)) {
+        return nullptr;
+    }
+    auto * userdata = const_cast<Call *>(intern({scale, mask_cell0, false, false}));
+    const int64_t rows = q->ne[2] * q->ne[1];
+    const int64_t chunk = argus_k1_chunk_cells(k->ne[2]), tasks = (k->ne[2] + chunk - 1) / chunk;
+    ggml_tensor * inputs[] = {q, k, v, mask};
+    ggml_tensor * partials = ggml_custom_4d(ctx, GGML_TYPE_F32, v->ne[0] + 2, rows, tasks, 1, inputs, 4,
+                                            partials_op, GGML_N_TASKS_MAX, userdata);
+    ggml_set_name(partials, "argus_hea_cpu_partials");
+    if (tasks == 1) {
+        return partials;
+    }
+    ggml_tensor * reduce_inputs[] = {q, k, v, mask, partials};
+    ggml_tensor * reduced = ggml_custom_4d(ctx, GGML_TYPE_F32, v->ne[0] + 2, rows, 1, 1, reduce_inputs, 5,
+                                           reduce_partial_op, GGML_N_TASKS_MAX, userdata);
+    ggml_set_name(reduced, "argus_hea_cpu_reduce");
+    return reduced;
 }

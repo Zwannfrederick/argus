@@ -281,6 +281,61 @@ __global__ void reduce_partials(const float * partials, const float * sinks, flo
     }
 }
 
+// Parallel HEA GPU LSE merge: grid (rows_total), block 256.
+// Combines two unnormalized partials [dv + 2, rows_total, 1] ({max, sum, unnormalized_out[dv]})
+// using numerically stable log-sum-exp, applies optional sinks, and writes normalized [dv, n_head, n_tokens].
+__global__ void merge_two_partials(const float * partial_a, const float * partial_b, const float * sinks,
+                                   float * out, int rows_total, int dv, int group, int n_head, int rows_per_head) {
+    const int row = blockIdx.x, stride = dv + 2;
+    if (row >= rows_total) { return; }
+    const float * pa = partial_a + static_cast<size_t>(row) * stride;
+    const float * pb = partial_b + static_cast<size_t>(row) * stride;
+    const float ma = pa[0], la = pa[1];
+    const float mb = pb[0], lb = pb[1];
+
+    float max_val = -INFINITY, sum = 0.0f;
+    float acc[2] = {0.0f, 0.0f};
+    if (la > 0.0f) {
+        max_val = ma;
+        sum = la;
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int d = threadIdx.x + i * blockDim.x;
+            if (d < dv) { acc[i] = pa[2 + d]; }
+        }
+    }
+    if (lb > 0.0f) {
+        const float merged = fmaxf(max_val, mb);
+        const float keep = (max_val == -INFINITY) ? 0.0f : expf(max_val - merged);
+        const float add = expf(mb - merged);
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int d = threadIdx.x + i * blockDim.x;
+            if (d < dv) { acc[i] = acc[i] * keep + pb[2 + d] * add; }
+        }
+        sum = sum * keep + lb * add;
+        max_val = merged;
+    }
+
+    const int head_kv = row / rows_per_head, r = row % rows_per_head;
+    const int token = r / group, head = head_kv * group + r % group;
+    if (sinks) {
+        const float s = sinks[head];
+        const float merged = fmaxf(max_val, s);
+        const float keep = (max_val == -INFINITY) ? 0.0f : expf(max_val - merged);
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) { acc[i] *= keep; }
+        sum = sum * keep + expf(s - merged);
+    }
+    const float inverse = (sum == 0.0f) ? 0.0f : (1.0f / sum);
+    float * result = out + (static_cast<size_t>(token) * n_head + head) * dv;
+    #pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int d = threadIdx.x + i * blockDim.x;
+        if (d < dv) { result[d] = acc[i] * inverse; }
+    }
+}
+
 // grid (rows, ceil(width / 256)), block 256: row r of `rows` (F32) goes, rounded to F16 like
 // GGML's CPU conversion (to nearest, ties to even), to mirror row min(indices[r], cells)
 // and to host row indices[r] (F16, Q8_0, or Q4_0).
@@ -371,6 +426,42 @@ void argus_cuda_split_compute(ggml_tensor * dst, int device, void * raw_stream) 
             static_cast<int>(host->type), static_cast<char *>(mirror->data), mirror->type != GGML_TYPE_F16,
             static_cast<long long>(mirror->ne[1] - 1));
         check(argus_gpu_get_last_error());
+        return;
+    }
+    if (argus_cuda_external_kind(dst) == argus_kind_merge_partials) {
+        // src[0] = cpu_partial (copied H2D), src[1] = gpu_partial (VRAM), src[2] = optional sinks.
+        const ggml_tensor * cpu_part = dst->src[0];
+        const ggml_tensor * gpu_part = dst->src[1];
+        const float * sinks = dst->src[2] ? static_cast<const float *>(dst->src[2]->data) : nullptr;
+        const int dv = static_cast<int>(dst->ne[0]);
+        const int n_head = static_cast<int>(dst->ne[1]);
+        const int n_tokens = static_cast<int>(dst->ne[2]);
+        const int rows_total = n_head * n_tokens;
+        const int group = static_cast<int>(argus_cuda_external_extra(dst));
+        const int rows_per_head = group > 0 ? rows_total / (n_head / group) : rows_total;
+        const bool do_prof = profile_kernels_enabled();
+        argus_gpu_event_t ev0 = nullptr, ev1 = nullptr;
+        if (do_prof) {
+            argus_gpu_event_create(&ev0);
+            argus_gpu_event_create(&ev1);
+            argus_gpu_event_record(ev0, stream);
+        }
+        merge_two_partials<<<static_cast<unsigned>(rows_total), 256, 0, stream>>>(
+            static_cast<const float *>(gpu_part->data), static_cast<const float *>(cpu_part->data),
+            sinks, static_cast<float *>(dst->data), rows_total, dv, group, n_head, rows_per_head);
+        check(argus_gpu_get_last_error());
+        if (do_prof) {
+            argus_gpu_event_record(ev1, stream);
+            argus_gpu_event_sync(ev1);
+            float ms = 0.0f;
+            argus_gpu_event_elapsed_ms(&ms, ev0, ev1);
+            argus_gpu_event_destroy(ev0);
+            argus_gpu_event_destroy(ev1);
+            const int il = (gpu_part->src[0] && gpu_part->src[0]->src[1]) ? argus_parse_layer_il(gpu_part->src[0]->src[1]) : 0;
+            if (il >= 0 && il < ARGUS_MAX_TRACKED_LAYERS) {
+                gpu_kernel_ns[il].fetch_add(static_cast<uint64_t>(ms * 1e6f), std::memory_order_relaxed);
+            }
+        }
         return;
     }
     if (argus_cuda_external_kind(dst) == argus_kind_partials_reduce) {
@@ -481,6 +572,29 @@ ggml_tensor * argus_ggml_cuda_decode_partials(ggml_context * ctx, ggml_tensor * 
 ggml_tensor * argus_ggml_cuda_decode_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
                                                ggml_tensor * mask, float scale, ggml_tensor * sinks) {
     return decode_graph(ctx, q, k, v, mask, 0, scale, true, sinks);
+}
+
+ggml_tensor * argus_ggml_cuda_merge_partials(ggml_context * ctx, ggml_tensor * cpu_partial, ggml_tensor * gpu_partial,
+                                             ggml_tensor * q, ggml_tensor * k, ggml_tensor * sinks) {
+    if (!ctx || !cpu_partial || !gpu_partial || !q || !k) { return nullptr; }
+    const int64_t dv = gpu_partial->ne[0] - 2;
+    const int64_t rows_total = q->ne[1] * q->ne[2];
+    if ((dv != 64 && dv != 128 && dv != 256 && dv != 512) ||
+        cpu_partial->type != GGML_TYPE_F32 || gpu_partial->type != GGML_TYPE_F32 ||
+        cpu_partial->ne[0] != dv + 2 || cpu_partial->ne[1] != rows_total || cpu_partial->ne[2] != 1 ||
+        gpu_partial->ne[1] != rows_total || gpu_partial->ne[2] != 1 ||
+        k->ne[1] <= 0 || q->ne[1] % k->ne[1] != 0 ||
+        (sinks && (sinks->type != GGML_TYPE_F32 || sinks->ne[0] != q->ne[1] || !ggml_is_contiguous(sinks)))) {
+        return nullptr;
+    }
+    const int64_t group = q->ne[1] / k->ne[1];
+    // Order src[0]=cpu_partial, src[1]=gpu_partial so graph DFS places CPU K1 before GPU partials,
+    // allowing ggml_backend_sched hetero_overlap to launch GPU partials concurrently with CPU K1.
+    ggml_tensor * inputs[] = {cpu_partial, gpu_partial, sinks};
+    ggml_tensor * merged = argus_cuda_external_op(ctx, dv, q->ne[1], q->ne[2], inputs, sinks ? 3 : 2,
+                                                  argus_kind_merge_partials, 0.0f, group);
+    ggml_set_name(merged, "argus_hea_merge");
+    return merged;
 }
 
 ggml_tensor * argus_ggml_cuda_tier_append(ggml_context * ctx, ggml_tensor * mirror, ggml_tensor * rows,

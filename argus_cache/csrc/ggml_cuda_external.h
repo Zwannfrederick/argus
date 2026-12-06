@@ -13,6 +13,7 @@ enum ArgusCudaKind : int32_t {
     argus_kind_decode_partials = 0,  // S1: per-chunk decode partials over GPU-resident cells
     argus_kind_partials_reduce = 1,  // S1: chunk partials merged into one per row
     argus_kind_tier_append = 2,      // tiers: new K/V rows into pinned host storage and its mirror
+    argus_kind_merge_partials = 3,   // HEA: GPU log-sum-exp merge of GPU partial + CPU partial
 };
 
 // A CUDA node of `kind` with an F32 result of shape [ne0, ne1, ne2]. `scale` and `extra`
