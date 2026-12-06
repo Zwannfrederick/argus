@@ -2531,7 +2531,7 @@ index 65aba2a..4ce8500 100644
      std::vector<llama_ubatch> ubatches;
  
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 80742ed..6068b1c 100644
+index 80742ed..2d0885e 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -1,4 +1,8 @@
@@ -2551,7 +2551,7 @@ index 80742ed..6068b1c 100644
 +    // ARGUS owns KV only for attention it implements. Decide per model, here: once the
 +    // cache lives in an ARGUS buffer, graph build can no longer hand it back to llama.cpp.
 +    const char * argus_skip = nullptr;
-+    if (!no_alloc && !is_indexer) {
++    if (!no_alloc && !offload && !is_indexer) {
 +        bool sinks = false, kq_bias = false;
 +        for (const auto & layer : model.layers) {
 +            sinks = sinks || layer.attn_sinks;
@@ -2781,6 +2781,79 @@ index acff46e..52b89c5 100644
  
      slot_info_vec_t sinfos;
  
+diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+index 3866d59..3f0e3e0 100644
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -4,6 +4,13 @@
+ #include "llama-batch.h"
+ #include "llama-io.h"
+ #include "llama-model.h"
++#ifdef LLAMA_ARGUS_HOST
++#include "argus_backend.h"
++#include "argus_config.h"
++#include "ggml_kv_tiers.h"
++#include <cstdlib>
++#include <string>
++#endif
+ 
+ #include <algorithm>
+ #include <cassert>
+@@ -65,8 +72,53 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+ 
+         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
+ 
++#ifdef LLAMA_ARGUS_HOST
++        bool offload_idx = offload;
++        if (!offload_idx && argus_kv_managed()) {
++            const char * idx_env = std::getenv("ARGUS_IDX_GPU_OPT");
++            const bool idx_opt_enabled = !idx_env || std::string(idx_env) != "0";
++            if (idx_opt_enabled) {
++                const uint32_t n_stream_est = unified ? 1u : n_seq_max;
++                const size_t row_bytes = ggml_row_size(type_k, hparams_idx.n_embd_head_k_full);
++                size_t idx_bytes = 0;
++                ggml_backend_dev_t idx_dev = nullptr;
++                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) {
++                    if (!filter_idx(il)) {
++                        continue;
++                    }
++                    idx_bytes += row_bytes * static_cast<size_t>(kv_size) * n_stream_est;
++                    if (!idx_dev) {
++                        idx_dev = model.dev_layer(il);
++                    }
++                }
++                if (idx_dev && argus_backend_is_gpu_dev(idx_dev) && !argus_backend_is_uma(idx_dev)) {
++                    size_t free_vram = 0;
++                    size_t total_vram = 0;
++                    ggml_backend_dev_memory(idx_dev, &free_vram, &total_vram);
++                    const ArgusConfig cfg = argus_get_config();
++                    // Keep margin + compute cushion so indexer GPU placement never starves graph/mirrors.
++                    const size_t reserve = cfg.vram_margin + (size_t(384) << 20);
++                    const size_t avail_vram = no_alloc ? total_vram : free_vram;
++                    if (avail_vram > reserve && idx_bytes <= (avail_vram - reserve)) {
++                        offload_idx = true;
++                        if (!no_alloc) {
++                            LLAMA_LOG_INFO("%s: ARGUS keeping indexer KV on GPU (%.1f MiB <= %.1f MiB usable VRAM)\n",
++                                           __func__, idx_bytes / 1048576.0, (avail_vram - reserve) / 1048576.0);
++                        }
++                    } else if (!no_alloc) {
++                        LLAMA_LOG_INFO("%s: ARGUS indexer KV CPU fallback (%.1f MiB > %.1f MiB usable VRAM)\n",
++                                       __func__, idx_bytes / 1048576.0,
++                                       avail_vram > reserve ? (avail_vram - reserve) / 1048576.0 : 0.0);
++                    }
++                }
++            }
++        }
++#else
++        const bool offload_idx = offload;
++#endif
++
+         return new llama_kv_cache(
+-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
++            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload_idx, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+             nullptr, filter_idx, nullptr, nullptr, "idx_");
+     }()) {}
 diff --git a/src/llama-memory-hybrid-iswa.cpp b/src/llama-memory-hybrid-iswa.cpp
 index 569a09e..5fac86a 100644
 --- a/src/llama-memory-hybrid-iswa.cpp
