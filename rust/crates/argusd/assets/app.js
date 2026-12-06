@@ -50,6 +50,7 @@
   let activeId = chats[0]?.id || null;
   let pendingImgs = [];
   let streaming = false;
+  let liveTurn = null;
   let statusInFlight = false;
   let loadedLoras = [];
   let activeModelPath = "";
@@ -286,12 +287,13 @@
       meta.innerHTML = formatMeta(msg.meta);
       footer.appendChild(meta);
 
-      if (isLastAssistant && !streaming) {
+      if (isLastAssistant) {
         const regen = document.createElement("button");
         regen.type = "button";
         regen.className = "regen-btn";
         regen.textContent = "↻ Yeniden Üret";
         regen.onclick = () => regenerateLast();
+        regen.disabled = streaming;
         footer.appendChild(regen);
       }
       wrap.appendChild(footer);
@@ -310,7 +312,12 @@
     const lastIdx = chat.messages.length - 1;
     chat.messages.forEach((m, idx) => {
       const isLastAssistant = idx === lastIdx && m.role === "assistant";
-      el.messages.appendChild(buildTurnNode(m, isLastAssistant));
+      if (liveTurn?.message === m) {
+        el.messages.appendChild(liveTurn.node);
+        liveTurn.paint();
+      } else {
+        el.messages.appendChild(buildTurnNode(m, isLastAssistant));
+      }
     });
     el.messages.scrollTop = el.messages.scrollHeight;
   }
@@ -357,10 +364,16 @@
     el.sendBtn.classList.toggle("stop", on);
     el.sendBtn.title = on ? "Durdur" : "Gönder";
     el.sendBtn.setAttribute("aria-label", on ? "Durdur" : "Gönder");
+    el.messages.querySelectorAll(".regen-btn").forEach((button) => { button.disabled = on; });
   }
 
   async function stopStreaming() {
-    try { await fetch("/api/chat/stop", { method: "POST" }); } catch {}
+    try {
+      const resp = await fetch("/api/chat/stop", { method: "POST" });
+      if (!resp.ok && streaming) showError(`Durdurma isteği başarısız (HTTP ${resp.status}).`);
+    } catch (err) {
+      if (streaming) showError(`Durdurma isteği başarısız: ${err.message}`);
+    }
   }
 
   async function streamAssistantTurn(chat, apiMessages) {
@@ -382,6 +395,12 @@
     const footerEl = turnEl.querySelector(".turn-footer");
     const metaEl = turnEl.querySelector(".turn-meta");
     let thinkEl = null;
+    const plainText = document.createTextNode("");
+    bodyEl.textContent = "";
+    bodyEl.style.whiteSpace = "pre-wrap";
+    bodyEl.style.overflowWrap = "anywhere";
+    bodyEl.appendChild(plainText);
+    let paintedLength = 0;
 
     const thinkVal = el.thinkSelect ? el.thinkSelect.value : "low";
     const reqBody = {
@@ -398,26 +417,21 @@
       reqBody.lora_id = Number(el.loraSelect.value);
     }
 
-    // Coalesce high-frequency SSE token chunks onto animation frames (~65ms Markdown throttle)
-    // so rapid 20+ tok/s streaming never blocks the browser main thread or thrashes layout.
+    // Coalesce SSE chunks into one text append per frame; format Markdown once at EOF.
     let dirtyText = false;
     let dirtyThink = false;
     let dirtyMeta = false;
     let rafId = 0;
-    let lastMdPaint = 0;
-    let flushTimer = 0;
 
-    function flushRender(force) {
+    function flushRender(final = false) {
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
-      if (flushTimer) {
-        clearTimeout(flushTimer);
-        flushTimer = 0;
-      }
-      if (!dirtyText && !dirtyThink && !dirtyMeta && !force) return;
-      const nearBottom =
+      const visible = turnEl.parentElement === el.messages;
+      if (!visible && !final) return;
+      if (!dirtyText && !dirtyThink && !dirtyMeta && !final) return;
+      const nearBottom = visible &&
         el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 120;
 
       if (dirtyMeta) {
@@ -437,26 +451,22 @@
         thinkEl.textContent = assistantMsg.thinking;
         dirtyThink = false;
       }
-      if (dirtyText || force) {
-        const now = performance.now();
-        if (force || now - lastMdPaint >= 65) {
-          bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
-          lastMdPaint = now;
-          dirtyText = false;
-        } else if (!flushTimer) {
-          flushTimer = setTimeout(() => {
-            flushTimer = 0;
-            scheduleRender();
-          }, Math.max(16, 65 - (now - lastMdPaint)));
-        }
+      if (final && visible) {
+        bodyEl.style.whiteSpace = "";
+        bodyEl.style.overflowWrap = "";
+        bodyEl.innerHTML = MD.renderMarkdown(assistantMsg.text);
+      } else if (dirtyText && visible) {
+        plainText.appendData(assistantMsg.text.slice(paintedLength));
+        paintedLength = assistantMsg.text.length;
       }
+      dirtyText = false;
       if (nearBottom) {
         el.messages.scrollTop = el.messages.scrollHeight;
       }
     }
 
     function scheduleRender() {
-      if (!rafId) {
+      if (!rafId && turnEl.parentElement === el.messages) {
         rafId = requestAnimationFrame(() => {
           rafId = 0;
           flushRender(false);
@@ -464,6 +474,7 @@
       }
     }
 
+    liveTurn = { message: assistantMsg, node: turnEl, paint: () => flushRender() };
     setStreaming(true);
     try {
       const resp = await fetch("/api/chat", {
@@ -478,8 +489,7 @@
           : `İstek başarısız (HTTP ${resp.status}): ${errText.slice(0, 260) || "Bilinmeyen hata"}`;
         assistantMsg.text = `[${friendly}]`;
         dirtyText = true;
-        flushRender(true);
-        showError(friendly);
+        if (activeId === chat.id) showError(friendly);
         return;
       }
 
@@ -528,7 +538,7 @@
               const em = data.message || "bilinmiyor";
               assistantMsg.text += `\n\n[Hata: ${em}]`;
               dirtyText = true;
-              showError(em);
+              if (activeId === chat.id) showError(em);
               hadUpdate = true;
             }
           }
@@ -539,12 +549,13 @@
       const msg = `Bağlantı hatası: ${err.message}`;
       assistantMsg.text += `\n\n[${msg}]`;
       dirtyText = true;
-      showError(msg);
+      if (activeId === chat.id) showError(msg);
     } finally {
       delete assistantMsg.meta.web_searching;
       dirtyMeta = true;
       flushRender(true);
       setStreaming(false);
+      liveTurn = null;
       if (thinkEl) thinkEl.parentElement.open = false;
       const regen = document.createElement("button");
       regen.type = "button";
