@@ -919,3 +919,80 @@ fn p0_hard_memory_admission_and_binary_cache_fingerprint_guards() {
     assert!(binary_build_fingerprint_matches_host(&loaded, &t4_avx2_host).is_ok());
     assert!(binary_build_fingerprint_matches_host(&loaded, &a100_avx512_host).is_ok());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
+    let tmp = TempDir::new().unwrap();
+    let make_fixture = |name: &str, weight_bytes: u64| {
+        let path = tmp.path().join(name);
+        // Sparse F16 test tensor represents the weight bytes of a hypothetical model.
+        // The 1.2 TB case models an illustrative packed 2.4T × 4-bit payload.
+        write_gguf(
+            &path,
+            &[("general.architecture", KvVal::Str("future_unknown"))],
+            &[("token_embd.weight", &[weight_bytes / 2], 1, 0)],
+            weight_bytes + 4096,
+        );
+        path
+    };
+    let big = make_fixture("2_4t_class.gguf", 1_200_000_000_000);
+    let small = make_fixture("small.gguf", 128 * 1024 * 1024);
+    let gpu = GpuTelemetry::simulated(4096.0, GpuBackendKind::Cuda, false);
+    let cfg = ArgusConfig {
+        llama_server_model: Some(big.to_string_lossy().into_owned()),
+        device_mode: "cuda".into(),
+        num_ctx: 4096,
+        kv_cache_type: "q8_0".into(),
+        ..Default::default()
+    };
+    assert!(plan_llama_server_launch(&cfg, &gpu, Some(32_768.0), None)
+        .unwrap()
+        .placement
+        .unwrap()
+        .use_upstream_fit);
+    let safe_cfg = ArgusConfig {
+        memory_fit_preflight: true,
+        ..cfg
+    };
+    let rejected = plan_llama_server_launch(&safe_cfg, &gpu, Some(32_768.0), None)
+        .unwrap_err()
+        .to_string();
+    assert!(rejected.contains("rejected before launch"), "{rejected}");
+    assert!(rejected.contains("32768 MiB available"), "{rejected}");
+    assert!(rejected.contains("smaller GGUF"), "{rejected}");
+
+    let small_cfg = ArgusConfig {
+        llama_server_model: Some(small.to_string_lossy().into_owned()),
+        ..safe_cfg
+    };
+    let fit = plan_llama_server_launch(&small_cfg, &gpu, Some(32_768.0), None).unwrap();
+    assert!(fit.argv.windows(2).any(|w| w == ["--fit", "on"]));
+    assert!(fit.argv.windows(2).any(|w| w == ["-c", "4096"]));
+    assert!(fit.argv.windows(2).any(|w| w == ["-ctk", "q8_0"]));
+    assert!(plan_llama_server_launch(&small_cfg, &gpu, None, None)
+        .unwrap_err()
+        .to_string()
+        .contains("RAM is unknown"));
+
+    let medium = make_fixture("uma_shared_budget.gguf", 14 * 1024 * 1024 * 1024);
+    let uma_gpu = GpuTelemetry::simulated(8192.0, GpuBackendKind::Vulkan, true);
+    let uma_cfg = ArgusConfig {
+        llama_server_model: Some(medium.to_string_lossy().into_owned()),
+        device_mode: "vulkan".into(),
+        ..small_cfg.clone()
+    };
+    assert!(plan_llama_server_launch(&uma_cfg, &uma_gpu, Some(12_288.0), None)
+        .unwrap_err()
+        .to_string()
+        .contains("0 MiB usable discrete VRAM"));
+
+    let broken_cfg = ArgusConfig {
+        llama_server_model: Some(tmp.path().join("missing.gguf").to_string_lossy().into_owned()),
+        ..small_cfg
+    };
+    assert!(plan_llama_server_launch(&broken_cfg, &gpu, Some(32_768.0), None)
+        .unwrap_err()
+        .to_string()
+        .contains("layout could not be read"));
+}

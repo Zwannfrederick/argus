@@ -121,6 +121,8 @@ pub struct ArgusConfig {
     pub llama_server_model: Option<String>,
     pub llama_server_port: u16,
     pub num_ctx: u32,
+    /// Opt-in conservative weight-budget check before handing unknown layouts to upstream fit.
+    pub memory_fit_preflight: bool,
     pub kv_cache_type: String,
     pub kv_offload: AutoOrBool,
     pub spec_type: Option<String>,
@@ -212,6 +214,7 @@ impl Default for ArgusConfig {
             llama_server_model: None,
             llama_server_port: DEFAULT_BACKEND_PORT,
             num_ctx: DEFAULT_NUM_CTX,
+            memory_fit_preflight: false,
             kv_cache_type: DEFAULT_KV_CACHE_TYPE.into(),
             kv_offload: AutoOrBool::Text("auto".into()),
             spec_type: None,

@@ -31,7 +31,8 @@ use crate::p3_profiles::{
     build_p3_fingerprint, default_p3_profiles_path, format_min_tokens_by_k_env, P3ProfileStore,
 };
 use crate::planner::{
-    plan_universal_placement, validate_host_ram_admission, MemoryRegime, MtpPlacement,
+    estimate_required_host_ram_mib, plan_universal_placement, validate_host_ram_admission,
+    MemoryRegime, MtpPlacement,
     PlacementMode, PlacementPlan, UniversalPlanRequest, MID_VRAM_REGIME_THRESHOLD_MIB,
 };
 use crate::telemetry::{detect_cpu_features, read_ram_metrics, GpuTelemetry, HostTelemetry};
@@ -77,6 +78,46 @@ pub fn default_cpu_threads() -> (usize, usize) {
         topo.recommended_decode_threads.max(1),
         topo.recommended_batch_threads.max(1),
     )
+}
+
+// Reject only an impossible resident-weight budget for an unverified upstream fallback.
+// An allowed budget is not a prediction of success: unknown backends own their KV/compute fit.
+fn preflight_upstream_weight_budget(
+    weight_mib: f64,
+    free_ram_mib: Option<f64>,
+    free_vram_mib: f64,
+    vram_reserve_mib: f64,
+    is_uma: bool,
+) -> Result<()> {
+    let Some(ram) = free_ram_mib.filter(|v| v.is_finite() && *v > 0.0) else {
+        return Err(ArgusError::InvalidConfig(
+            "Memory Fit preflight: available RAM is unknown; cannot verify a safe upstream fit. \
+             Refresh host telemetry or use a supported model with a measured fit.".into(),
+        ));
+    };
+    if !weight_mib.is_finite() || weight_mib <= 0.0 {
+        return Err(ArgusError::InvalidConfig(
+            "Memory Fit preflight: model tensor size is unknown; cannot verify a safe upstream fit. \
+             Check that all GGUF shards are present.".into(),
+        ));
+    }
+    // On UMA the GPU uses system RAM, so adding its reported free memory double-counts it.
+    let gpu_for_weights = if is_uma {
+        0.0
+    } else {
+        (free_vram_mib - vram_reserve_mib).max(0.0)
+    };
+    let host_weight_floor = (weight_mib - gpu_for_weights).max(0.0);
+    let host_required = estimate_required_host_ram_mib(host_weight_floor, 0.0, 0.0);
+    if host_required > ram {
+        return Err(ArgusError::InvalidConfig(format!(
+            "Memory Fit preflight rejected before launch: {weight_mib:.0} MiB of model weights, \
+             {gpu_for_weights:.0} MiB usable discrete VRAM, and at least {host_required:.0} MiB \
+             required RAM (including runtime/OS reserve) versus {ram:.0} MiB available. \
+             No validated streaming plan for this fallback. Try a smaller GGUF quantization."
+        )));
+    }
+    Ok(())
 }
 
 /// Produce the full architecture- and backend-aware launch plan (argv + env + PlacementPlan).
@@ -132,6 +173,12 @@ pub fn plan_llama_server_launch(
         .is_file()
         .then(|| inspect_gguf_layout(model_p, false).ok())
         .flatten();
+    if cfg.memory_fit_preflight && layout.is_none() {
+        return Err(ArgusError::InvalidConfig(
+            "Memory Fit preflight: GGUF layout could not be read; backend was not started. \
+             Check the selected GGUF and its shards.".into(),
+        ));
+    }
     let is_looped_conservative = layout
         .as_ref()
         .map(|l| l.capabilities.requires_conservative_ubatch())
@@ -329,6 +376,19 @@ pub fn plan_llama_server_launch(
             allow_dense_repack_in_safe: false,
         },
     )?;
+    if cfg.memory_fit_preflight && placement.use_upstream_fit {
+        let weight_mib = layout
+            .as_ref()
+            .map(|l| l.capabilities.total_weight_mib)
+            .unwrap_or_default();
+        preflight_upstream_weight_budget(
+            weight_mib,
+            free_ram_mib,
+            effective_free_vram_mib,
+            placement.vram_reserve_mib,
+            effective_uma,
+        )?;
+    }
     if mtp_requested
         && effective_draft_model.is_some()
         && placement.mtp_placement == MtpPlacement::Disabled
