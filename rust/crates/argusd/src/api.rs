@@ -675,38 +675,42 @@ async fn api_switch_model(
     next_cfg.spec_type = None;
 
     let tel = state.telemetry.read().await.clone();
-    let extra_lora_dirs: Vec<PathBuf> = next_cfg
-        .lora_dirs
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-    let planned = plan_multi_lora_scales(
-        &canon,
-        &MultiLoraPlanRequest {
-            free_vram_mib: tel.gpu.available.then_some(tel.gpu.free_mib),
-            num_ctx: next_cfg.num_ctx,
-            kv_cache_type: &next_cfg.kv_cache_type,
-            configured_lora_scales: next_cfg.lora_scales.as_deref(),
-            configured_lora_paths: next_cfg.lora_paths.as_deref(),
-            extra_dirs: &extra_lora_dirs,
-            repo_root: state.repo_root.as_deref(),
-            max_adapters: next_cfg.lora_max_adapters,
-            vram_reserve_mib: next_cfg.vram_reserve_mib.unwrap_or(512.0),
-        },
-    );
-    if !planned.is_empty() {
-        next_cfg.lora_scales = Some(
-            planned
-                .into_iter()
-                .map(|(p, s)| LoraScaleEntry::Pair(p, s))
-                .collect(),
+    // The shared launcher resolves context/KV before planning adapter memory.
+    // Don't estimate adapter VRAM here using unresolved auto sentinels.
+    if !next_cfg.uses_auto_memory_config() {
+        let extra_lora_dirs: Vec<PathBuf> = next_cfg
+            .lora_dirs
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let planned = plan_multi_lora_scales(
+            &canon,
+            &MultiLoraPlanRequest {
+                free_vram_mib: tel.gpu.available.then_some(tel.gpu.free_mib),
+                num_ctx: next_cfg.num_ctx,
+                kv_cache_type: &next_cfg.kv_cache_type,
+                configured_lora_scales: next_cfg.lora_scales.as_deref(),
+                configured_lora_paths: next_cfg.lora_paths.as_deref(),
+                extra_dirs: &extra_lora_dirs,
+                repo_root: state.repo_root.as_deref(),
+                max_adapters: next_cfg.lora_max_adapters,
+                vram_reserve_mib: next_cfg.vram_reserve_mib.unwrap_or(512.0),
+            },
         );
-        next_cfg.lora_paths = None;
-    } else {
-        next_cfg.lora_scales = None;
-        next_cfg.lora_paths = None;
+        if !planned.is_empty() {
+            next_cfg.lora_scales = Some(
+                planned
+                    .into_iter()
+                    .map(|(p, s)| LoraScaleEntry::Pair(p, s))
+                    .collect(),
+            );
+            next_cfg.lora_paths = None;
+        } else {
+            next_cfg.lora_scales = None;
+            next_cfg.lora_paths = None;
+        }
     }
 
     if let Err(e) = next_cfg.save_atomic(&state.config_path) {

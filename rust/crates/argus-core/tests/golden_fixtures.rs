@@ -561,3 +561,82 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     assert!(!uplan.use_libargus_auto);
     assert!(!uplan.p3_enabled);
 }
+
+#[test]
+fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_ram() {
+    use argus_core::command::plan_llama_server_launch;
+    use argus_core::config::{ArgusConfig, AUTO_NUM_CTX};
+    use argus_core::error::ArgusError;
+    use argus_core::telemetry::GpuTelemetry;
+
+    let dir = TempDir::new().unwrap();
+    let model = dir.path().join("tiny-context.gguf");
+    let write_model = |context_length| {
+        write_gguf(
+            &model,
+            &[
+                ("general.architecture", KvVal::Str("llama")),
+                ("llama.block_count", KvVal::U32(5)),
+                ("llama.embedding_length", KvVal::U32(64)),
+                ("llama.context_length", KvVal::U32(context_length)),
+                ("llama.attention.head_count", KvVal::U32(8)),
+                ("llama.attention.head_count_kv", KvVal::U32(4)),
+                ("llama.attention.key_length", KvVal::U32(8)),
+                ("llama.attention.value_length", KvVal::U32(8)),
+            ],
+            &[
+                ("token_embd.weight", &[64, 2048], 0, 0),
+                ("blk.0.attn_q.weight", &[64, 64], 0, 524288),
+            ],
+            1_185_376,
+        );
+    };
+    write_model(128);
+
+    let cfg = ArgusConfig {
+        llama_server_model: Some(model.to_string_lossy().into_owned()),
+        num_ctx: AUTO_NUM_CTX,
+        kv_cache_type: "auto".into(),
+        device_mode: "cpu".into(),
+        lora_auto_discover: false,
+        ..Default::default()
+    };
+    let gpu = GpuTelemetry::cpu_only();
+    let plan = plan_llama_server_launch(&cfg, &gpu, Some(2048.0), None).unwrap();
+    let effective = plan.effective_memory_config.as_ref().unwrap();
+    assert_eq!(effective.num_ctx, 128);
+    assert_eq!(effective.kv_cache_type, "f16");
+    assert_eq!(effective.attempted_contexts, [128]);
+    for (flag, value) in [("-c", "128"), ("-ctk", "f16"), ("-ctv", "f16")] {
+        assert!(plan.argv.windows(2).any(|pair| pair == [flag, value]));
+    }
+
+    write_model(32768);
+    let reduced = plan_llama_server_launch(&cfg, &gpu, Some(520.0), None).unwrap();
+    let e = reduced.effective_memory_config.unwrap();
+    assert!(e.num_ctx < 32768 && e.num_ctx >= 512);
+    assert_eq!(e.kv_cache_type, "f16");
+    assert_eq!(e.attempted_contexts.last(), Some(&e.num_ctx));
+    assert!(e.attempted_contexts.windows(2).all(|w| w[0] > w[1]));
+    assert!(matches!(
+        plan_llama_server_launch(&cfg, &gpu, Some(256.0), None),
+        Err(ArgusError::MemoryBudget(_))
+    ));
+
+    let explicit = ArgusConfig {
+        num_ctx: 32768,
+        ..cfg.clone()
+    };
+    assert!(matches!(
+        plan_llama_server_launch(&explicit, &gpu, Some(520.0), None),
+        Err(ArgusError::MemoryBudget(_))
+    ));
+    let legacy = ArgusConfig {
+        num_ctx: 128,
+        kv_cache_type: "q4_0".into(),
+        ..cfg
+    };
+    let legacy = plan_llama_server_launch(&legacy, &gpu, Some(2048.0), None).unwrap();
+    assert!(legacy.effective_memory_config.is_none());
+    assert!(legacy.argv.windows(2).any(|pair| pair == ["-ctk", "q4_0"]));
+}
