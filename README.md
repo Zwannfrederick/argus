@@ -8,14 +8,22 @@ Built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for 
 
 [![Rust Control Plane CI](https://github.com/Zwannfrederick/argus/actions/workflows/rust.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/rust.yml)
 [![Packaging & Patch Build](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml/badge.svg)](https://github.com/Zwannfrederick/argus/actions/workflows/packaging.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/Zwannfrederick/argus/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/argus-cache.svg)](https://pypi.org/project/argus-cache/)
 
-[Türkçe](README_TR.md) · [Architecture](docs/architecture.md) · [Auto Memory Config](docs/auto-memory-config-experiment.md) · [Local Document Chat](docs/LOCAL_DOCUMENT_CHAT.md) · [KV Evidence](docs/kv-tier-evidence.md) · [OpenAI Compatibility](docs/openai-compatibility.md) · [v2.5.0 Validation](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II/III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [Changelog](CHANGELOG.md)
+[Türkçe](https://github.com/Zwannfrederick/argus/blob/main/README_TR.md) · [Architecture](https://github.com/Zwannfrederick/argus/blob/main/docs/architecture.md) · [Auto Memory Config](https://github.com/Zwannfrederick/argus/blob/main/docs/auto-memory-config-experiment.md) · [Local Document Chat](https://github.com/Zwannfrederick/argus/blob/main/docs/LOCAL_DOCUMENT_CHAT.md) · [KV Evidence](https://github.com/Zwannfrederick/argus/blob/main/docs/kv-tier-evidence.md) · [OpenAI Compatibility](https://github.com/Zwannfrederick/argus/blob/main/docs/openai-compatibility.md) · [v2.5.0 Validation](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II/III](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) · [Changelog](https://github.com/Zwannfrederick/argus/blob/main/CHANGELOG.md)
 
 </div>
 
 ---
+
+**Installing from PyPI?** `pip install argus-cache` installs the optional Python
+client for an already-running ARGUS server. It does not install the `argus` or
+`argusd` binaries, the WebUI, or the patched llama-server backend. To run models
+locally, follow the [native runtime quick start](https://github.com/Zwannfrederick/argus#quick-start).
+To try the model-fit planner without a GPU or running a backend, start with the
+[small CPU planner example](https://github.com/Zwannfrederick/argus/blob/main/docs/auto-memory-config-experiment.md#reproduce-without-a-gpu).
+
 
 ## What is ARGUS?
 
@@ -24,7 +32,7 @@ Built with a **native Rust control plane**, **C++/CUDA `libargus` kernels** for 
 MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mirror, dynamic `moe_top_k`, Native VoC) remain first-class architecture-specific modules inside a general-purpose runtime covering:
 
 - **Supported Architecture Classes:** Dense Transformers, Sparse MoE Transformers, Hybrid Attention + MoE, Hybrid Attention + SSM/DeltaNet, Pure SSM/Recurrent (e.g. RWKV-7, Mamba), Multimodal Vision (`mmproj`), Dedicated Embedding (`nomic-bert`, `bert`), and **safe `--fit` fallback** for unknown future GGUF architectures.
-- **Zero Python Required at Runtime:** The daemon (`argusd`, ~12 MiB RSS, OS `flock` singleton), CLI (`argus` with 17 native commands including `tune`, `bench`, `doctor`, `profile`, `replay`, `status --waybar`), hardware discovery, universal planner, capability-gated OpenAI `/v1/*` gateway (scoped to [`docs/openai-compatibility.md`](docs/openai-compatibility.md)), and embedded bare WebUI all ship as native Rust binaries (verified in a sanitized zero-Python `PATH` smoke test; not yet validated on a fresh OS image lacking a system Python install).
+- **Zero Python Required at Runtime:** The daemon (`argusd`, ~12 MiB RSS, OS `flock` singleton), CLI (`argus` with 17 native commands including `tune`, `bench`, `doctor`, `profile`, `replay`, `status --waybar`), hardware discovery, universal planner, capability-gated OpenAI `/v1/*` gateway (scoped to [`docs/openai-compatibility.md`](https://github.com/Zwannfrederick/argus/blob/main/docs/openai-compatibility.md)), and embedded bare WebUI all ship as native Rust binaries (verified in a sanitized zero-Python `PATH` smoke test; not yet validated on a fresh OS image lacking a system Python install).
 - **Universal Hardware Discovery & Auto-Tuning (`argus tune`):** Probes physical vs logical cores, hybrid P/E topology, L1/L2/L3 caches, NUMA nodes, SIMD ISA, multi-vendor PCIe link ceilings (clamped against parent PCIe root port wiring), NVML VRAM/temperature, RAM/swap, Linux PSI, and single-stream DDR bandwidth — strictly protecting D3cold GPUs from idle wakeups. Calibration entries are stored atomically in `calibration_store.json` with a 10-field invalidation key, `.corrupt.<ts>` quarantine recovery, and swap/thermal/noise/prefill-regression safety gates.
 - **Production Guardrails & Auto Memory Config (`v2.5.0`):** Opt-in `--num-ctx auto` and `--kv-cache-type auto` (never silently downgrades KV to lossy quant or alters explicit settings) paired with pre-launch `memory_fit_preflight` refusal rejecting over-budget models before spawning `llama-server`; VRAM-aware `mmproj` CPU fallback (`--no-mmproj-offload`); explicit HTTP `400` (`unsupported_for_model_architecture`) rejecting MoE knobs on non-MoE models; ephemeral `0600` `backend.key` blocking direct `llama-server` bypass (`401`); GGUF-verified Multi-LoRA hot-swap with KV invalidation; and clean `<2s` shutdown with zero coredumps.
 - **Embedded WebUI — Local Bounded Documents & Native OpenAI Web Tools (`v2.5.0`):** Memory-only local **PDF / XLSX / DOCX** attachment preview (1 MiB cap, piped Poppler `pdftotext` with no OCR, stored XLSX values only, real DOCX paragraph indices, zero `localStorage`/export persistence, automatic web-tool isolation) alongside native OpenAI function-calling **`web_search` + SSRF-hardened `web_fetch`** tool turns on ordinary chats.
@@ -35,17 +43,17 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 
 | Backend / Hardware | Regimes | Status | Evidence Ledger |
 |---|---|---|---|
-| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [v2.5.0 RTX 3050 Ti Ledger](docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II (T4/L4/A100)](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III Hardening](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
-| **CPU-Only (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **VERIFIED** | [Phase I CPU A/B](docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase III P0](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
-| **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **VERIFIED** | [Phase I Vulkan `/dev/dri`](docs/measurements/v240-2026-12-04/SUMMARY.md) |
-| **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Plan](docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(NOT production-ready until physical MI300X validation)* |
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, T4 16 GB, L4 24 GB, A100 40 GB)** | `R1` / `R2` / `R3` | **VERIFIED** | [v2.5.0 RTX 3050 Ti Ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md) · [v2.4.0 Phase II (T4/L4/A100)](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III Hardening](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **CPU-Only (`x86_64` AVX2 portable / AVX-512 native)** | `R0` | **VERIFIED** | [Phase I CPU A/B](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-2026-12-04/SUMMARY.md) · [Phase III P0](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md) |
+| **Intel Vulkan UMA (`Iris Xe`, Mesa ANV)** | `R4` | **VERIFIED** | [Phase I Vulkan `/dev/dri`](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-2026-12-04/SUMMARY.md) |
+| **AMD ROCm / HIP (`gfx942` MI300X Wave64, `gfx1100` Wave32)** | `R3` / `R2` | **`COMPILE_VERIFIED / HW_PENDING`** | [ROCm MI300X Plan](https://github.com/Zwannfrederick/argus/blob/main/docs/plans/rocm-mi300x-validation-plan.md) · `scripts/rocm_headless_bench.sh` *(NOT production-ready until physical MI300X validation)* |
 | **NVIDIA Blackwell (`B200` / `RTX 50xx`) & Apple Metal** | — | **`UNTESTED`** | Not yet tested on physical silicon |
 
 ---
 
 ## Measured Performance (`v2.5.0` Validation, `v2.4.0` Multi-GPU, & `v2.3.0` Reference)
 
-### What's New & Verified in `v2.5.0` ([full RTX 3050 Ti ledger](docs/measurements/v250-2026-12-06/SUMMARY.md))
+### What's New & Verified in `v2.5.0` ([full RTX 3050 Ti ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v250-2026-12-06/SUMMARY.md))
 
 - **Auto Memory Config & Pre-Launch Refusal (`--num-ctx auto`, `--kv-cache-type auto`):**
   - On `Qwen4-35B-A3B` (4 GB RTX 3050 Ti, MTP OFF, `lazy_mode="on"`), `--num-ctx auto` with explicit `--kv-cache-type q4_0` resolved `32,768` allocated context (`70` / `3,923` measured prompt tok) at **`20.50 tok/s`** and `3,318 MiB` VRAM with **bit-exact parity** against the explicit baseline (`22.21` pre / `19.48` post warm `tok/s`, `a45af7ddc9b10a3b`). Note: `--kv-cache-type auto` selects unquantized `f16` (no silent lossy downgrade), which spills via `-nkvo` on 4 GB Qwen4 (`5.93–8.29 tok/s`); 4 GB Qwen4 users should pair `--num-ctx auto` with explicit `--kv-cache-type q4_0`.
@@ -59,7 +67,7 @@ MoE optimizations (`P3` async DMA prefill, `CPU_REPACK`, tiered `K1`/`S1` KV mir
 
 On a consumer **NVIDIA RTX 3050 Ti Laptop GPU (4 GiB VRAM, PCIe Gen3 ×4)** + **Intel i5-11300H (4P/8T)** + **32 GiB DDR4**, ARGUS `v2.4.0` runs the real 3-shard `Qwen4-35B-A3B-Q4_K_M` (`32.90 GB` on disk, `10.99 GiB` PLE N-gram table) at **`20.39–20.83 tok/s`** decode with **`16,384` allocated context capacity** (`37–56` tok measured multi-turn prompts), **`3,064 MiB` peak VRAM (`730 MiB` free)**, **`10.99 GiB` PLE kept lazy on SSD** (`20.0 GiB` initial SSD read, `+40.8 MiB` paged during chat), clean cancellation recovery, and **`0.465 s` shutdown** (`0` coredumps).
 
-### `v2.4.0` Cross-Hardware `Qwen4-35B-A3B` & Regression Matrix ([Phase II](docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III](docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md))
+### `v2.4.0` Cross-Hardware `Qwen4-35B-A3B` & Regression Matrix ([Phase II](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase2-2026-12-04/REPORT.md) · [Phase III](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v240-phase3-2026-12-04/HARDENING_REPORT.md))
 
 > **Context Transparency:** Every row separates **Allocated Context Capacity (`-c`)** from **Measured Prompt Context Length** actually evaluated during the run.
 
@@ -81,7 +89,7 @@ On a consumer **NVIDIA RTX 3050 Ti Laptop GPU (4 GiB VRAM, PCIe Gen3 ×4)** + **
 - **AMD ROCm (`COMPILE_VERIFIED / HW_PENDING`) & Untested Silicon:** ROCm 6.3.3 `hipcc` compilation (`gfx942`/`gfx1100`) is verified, but physical MI300X runtime validation is pending; **NVIDIA Blackwell (`B200`/`RTX 50xx`)** and **Apple Metal** remain **`UNTESTED`**.
 - **Stochastic MTP `N=32`-Seed Probe:** Verifies non-collapse (`32/32` unique) only; small-sample `N=32` Wilson CI (`~7.7%` SE) is not a high-power distribution equivalence proof.
 
-### `v2.3.0` 7-Model Multi-Architecture Reference Baseline ([full raw JSON ledger](docs/measurements/v230-2026-12-03/SUMMARY.md))
+### `v2.3.0` 7-Model Multi-Architecture Reference Baseline ([full raw JSON ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v230-2026-12-03/SUMMARY.md))
 
 Verified on **RTX 3050 Ti 4 GiB (PCIe Gen3 ×4 ~3.2 GB/s)** + **Intel Core i5-11300H (4P/8T, AVX-512 VNNI)** + **32 GiB DDR4** (equal-quality greedy `temperature=0, seed=42`):
 
@@ -100,7 +108,7 @@ Verified on **RTX 3050 Ti 4 GiB (PCIe Gen3 ×4 ~3.2 GB/s)** + **Intel Core i5-11
 - **Physical P-Cores (`-t 4`) vs SMT (`-t 8`) — Confirmed `GO`:** Defaulting decode threads to physical cores beat SMT across every non-MoE model (`gemma-4-E4B` `+11.2%`, `UI-Mate-9B` `+44.2%`, `qwen2.5-0.5b` `+47.5%`, `rwkv7-1.5B` CPU **`7.1×`**).
 - **Partial-GPU `ARGUS_RS_GPU_OPT=1` (`UI-Mate-9B` `ngl=13/32`):** Neutral on decode (`8.28` vs `8.23 tok/s`) and `-10%` slower on prefill (`103.8` vs `115.4 tok/s`); kept disabled on Partial-GPU Hybrid-Dense models.
 - **Native Shutdown Reliability:** Explicit `argus_kv_shutdown()` / `argus_expert_cache_shutdown()` + single-`SIGTERM` process-group signaling + `KillMode=mixed` cut shutdown from `>25.4 s` / `13.45 s + coredump` to **`0.79–1.93 s` (`0` coredumps)**.
-- **MoE P3 Prefill & Noise Disclosure ([v2.2.1 ledger](docs/measurements/v221-2026-12-03/README.md)):** Uncalibrated clean installs retain single-pass coalesced P3 gains (`~1.7×–1.9×` at `>=512` tokens via safe fallback); local fingerprint calibration (`p3_profiles.json`) achieved `1.01×–2.10×` (Gemma 4 26B) and `1.06×–3.44×` (Qwen 3.6 35B) across 24/24 measured points (`430–3,661` tokens). Closed-mode `<1.5%` instrumentation perturbation remains `NOISE_LIMITED_CANNOT_PROVE_1_5PCT` under live-desktop thermal drift (`80–81.4°C`).
+- **MoE P3 Prefill & Noise Disclosure ([v2.2.1 ledger](https://github.com/Zwannfrederick/argus/blob/main/docs/measurements/v221-2026-12-03/README.md)):** Uncalibrated clean installs retain single-pass coalesced P3 gains (`~1.7×–1.9×` at `>=512` tokens via safe fallback); local fingerprint calibration (`p3_profiles.json`) achieved `1.01×–2.10×` (Gemma 4 26B) and `1.06×–3.44×` (Qwen 3.6 35B) across 24/24 measured points (`430–3,661` tokens). Closed-mode `<1.5%` instrumentation perturbation remains `NOISE_LIMITED_CANNOT_PROVE_1_5PCT` under live-desktop thermal drift (`80–81.4°C`).
 
 ---
 
@@ -144,7 +152,7 @@ ARGUS_INSTALL_SYSTEMD=1 ./scripts/install_argus.sh
 
 ### 2. Build `llama-server` with `libargus`
 
-Use [`scripts/build_backend.sh`](scripts/build_backend.sh) with `--profile portable` (AVX2 baseline, AVX-512 OFF, multi-arch CUDA `75;80;86;89`, emits `argus_build_fingerprint.json`) or `--profile native` (local machine optimized), targeting pinned `llama.cpp` revision `1579b02545274244eb159d204218d8dfab37baf0`:
+Use [`scripts/build_backend.sh`](https://github.com/Zwannfrederick/argus/blob/main/scripts/build_backend.sh) with `--profile portable` (AVX2 baseline, AVX-512 OFF, multi-arch CUDA `75;80;86;89`, emits `argus_build_fingerprint.json`) or `--profile native` (local machine optimized), targeting pinned `llama.cpp` revision `1579b02545274244eb159d204218d8dfab37baf0`:
 
 ```bash
 # Distributable AVX2 portable release build:
@@ -242,4 +250,4 @@ ARGUS_TEST_CUDA=1 ARGUS_LLAMA_CPP_DIR=/path/to/llama.cpp ARGUS_LLAMA_BUILD=build
 
 ## License
 
-Apache 2.0 — see [LICENSE](LICENSE).
+Apache 2.0 — see [LICENSE](https://github.com/Zwannfrederick/argus/blob/main/LICENSE).
