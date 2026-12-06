@@ -202,25 +202,39 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
         .free_ram_mib
         .or_else(|| read_ram_metrics().map(|r| r.available_mib));
 
-    let budget = plan_vram_budget(
-        Path::new(&model_str),
-        &VramPlanRequest {
-            free_vram_mib: gpu.free_mib,
-            free_ram_mib: ram_mib,
-            num_ctx: cfg.num_ctx,
-            kv_cache_type: &cfg.kv_cache_type,
-            profile: &cfg.vram_profile,
-            vram_reserve_mib: cfg.vram_reserve_mib,
-            kv_offload: cfg.kv_offload.resolve_explicit(),
-            prefer_p3_prefill: true,
-            extra_vram_mib: 0.0,
-            explicit_p3_buffers: cfg.p3_buffers.explicit(),
-            explicit_load_mode: cfg.load_mode.as_deref(),
-            explicit_no_host: cfg.no_host,
-            cpu_supports_repack: None,
-        },
-    );
     let launch = plan_llama_server_launch(&cfg, &gpu, ram_mib, repo_root);
+    let budget = if cfg.uses_auto_memory_config() {
+        match &launch {
+            Ok(lp) => lp.budget_plan.clone().ok_or_else(|| {
+                argus_core::error::ArgusError::Validation(
+                    "auto plan did not produce a budget".into(),
+                )
+            }),
+            Err(e) => {
+                eprintln!("Plan hatası: {e}");
+                return 1;
+            }
+        }
+    } else {
+        plan_vram_budget(
+            Path::new(&model_str),
+            &VramPlanRequest {
+                free_vram_mib: gpu.free_mib,
+                free_ram_mib: ram_mib,
+                num_ctx: cfg.num_ctx,
+                kv_cache_type: &cfg.kv_cache_type,
+                profile: &cfg.vram_profile,
+                vram_reserve_mib: cfg.vram_reserve_mib,
+                kv_offload: cfg.kv_offload.resolve_explicit(),
+                prefer_p3_prefill: true,
+                extra_vram_mib: 0.0,
+                explicit_p3_buffers: cfg.p3_buffers.explicit(),
+                explicit_load_mode: cfg.load_mode.as_deref(),
+                explicit_no_host: cfg.no_host,
+                cpu_supports_repack: None,
+            },
+        )
+    };
     match (budget, launch) {
         (Ok(bp), Ok(lp)) => {
             if args.as_json {

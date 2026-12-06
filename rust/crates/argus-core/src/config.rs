@@ -10,6 +10,46 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_GATEWAY_PORT: u16 = 8090;
 pub const DEFAULT_BACKEND_PORT: u16 = 8080;
 pub const DEFAULT_NUM_CTX: u32 = 131_072;
+/// Reserved internal value for the opt-in `"auto"` context setting.
+pub const AUTO_NUM_CTX: u32 = u32::MAX;
+
+pub fn parse_num_ctx(value: &str) -> std::result::Result<u32, String> {
+    if value == "auto" {
+        return Ok(AUTO_NUM_CTX);
+    }
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n != AUTO_NUM_CTX)
+        .ok_or_else(|| format!("expected context size as an integer or 'auto'; got {value:?}"))
+}
+
+mod num_ctx_setting {
+    use super::AUTO_NUM_CTX;
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(n: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        if *n == AUTO_NUM_CTX {
+            serializer.serialize_str("auto")
+        } else {
+            serializer.serialize_u32(*n)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Setting {
+            Number(u32),
+            Name(String),
+        }
+        match Setting::deserialize(deserializer)? {
+            Setting::Number(n) if n != AUTO_NUM_CTX => Ok(n),
+            Setting::Name(name) if name == "auto" => Ok(AUTO_NUM_CTX),
+            _ => Err(D::Error::custom("num_ctx must be an integer or 'auto'")),
+        }
+    }
+}
 pub const DEFAULT_KV_CACHE_TYPE: &str = "q4_0";
 pub const DEFAULT_VRAM_PROFILE: &str = "balanced";
 
@@ -120,7 +160,10 @@ pub struct ArgusConfig {
     pub llama_server_bin: Option<String>,
     pub llama_server_model: Option<String>,
     pub llama_server_port: u16,
+    #[serde(with = "num_ctx_setting")]
     pub num_ctx: u32,
+    /// Opt-in conservative weight-budget check before handing unknown layouts to upstream fit.
+    pub memory_fit_preflight: bool,
     pub kv_cache_type: String,
     pub kv_offload: AutoOrBool,
     pub spec_type: Option<String>,
@@ -212,6 +255,7 @@ impl Default for ArgusConfig {
             llama_server_model: None,
             llama_server_port: DEFAULT_BACKEND_PORT,
             num_ctx: DEFAULT_NUM_CTX,
+            memory_fit_preflight: false,
             kv_cache_type: DEFAULT_KV_CACHE_TYPE.into(),
             kv_offload: AutoOrBool::Text("auto".into()),
             spec_type: None,
@@ -329,6 +373,10 @@ pub fn validate_safe_path_str(raw: &str, label: &str, forbid_parent_dir: bool) -
 }
 
 impl ArgusConfig {
+    pub fn uses_auto_memory_config(&self) -> bool {
+        self.num_ctx == AUTO_NUM_CTX || self.kv_cache_type == "auto"
+    }
+
     pub fn load_or_default(path: &Path) -> Result<Self> {
         if !path.is_file() {
             return Ok(Self::default());
@@ -349,9 +397,11 @@ impl ArgusConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if !LLAMA_KV_CACHE_TYPES.contains(&self.kv_cache_type.as_str()) {
+        if self.kv_cache_type != "auto"
+            && !LLAMA_KV_CACHE_TYPES.contains(&self.kv_cache_type.as_str())
+        {
             return Err(ArgusError::InvalidConfig(format!(
-                "kv_cache_type must be one of {}; got {:?}",
+                "kv_cache_type must be auto or one of {}; got {:?}",
                 LLAMA_KV_CACHE_TYPES.join(", "),
                 self.kv_cache_type
             )));
@@ -575,9 +625,7 @@ impl ArgusConfig {
             self.api_token = Some(v);
         }
         if let Some(v) = non_empty("ARGUS_NUM_CTX") {
-            self.num_ctx = v
-                .parse::<u32>()
-                .map_err(|_| ArgusError::InvalidConfig(format!("invalid ARGUS_NUM_CTX: {v:?}")))?;
+            self.num_ctx = parse_num_ctx(&v).map_err(ArgusError::InvalidConfig)?;
         }
         if let Some(v) = non_empty("ARGUS_KV_CACHE_TYPE") {
             self.kv_cache_type = v;
@@ -692,6 +740,32 @@ impl ArgusConfig {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn auto_memory_settings_are_opt_in_and_round_trip() {
+        let legacy: ArgusConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.uses_auto_memory_config());
+        assert_eq!(legacy.num_ctx, DEFAULT_NUM_CTX);
+        assert_eq!(legacy.kv_cache_type, "q4_0");
+        let explicit: ArgusConfig =
+            serde_json::from_str(r#"{"num_ctx":0,"kv_cache_type":"f32"}"#).unwrap();
+        assert!(!explicit.uses_auto_memory_config());
+        assert_eq!(serde_json::to_value(&explicit).unwrap()["num_ctx"], 0);
+
+        let mut automatic: ArgusConfig =
+            serde_json::from_str(r#"{"num_ctx":"auto","kv_cache_type":"auto"}"#).unwrap();
+        automatic.validate().unwrap();
+        assert!(automatic.uses_auto_memory_config());
+        assert_eq!(serde_json::to_value(&automatic).unwrap()["num_ctx"], "auto");
+        assert_eq!(parse_num_ctx("auto"), Ok(AUTO_NUM_CTX));
+        assert_eq!(parse_num_ctx("512"), Ok(512));
+        assert!(parse_num_ctx("4294967295").is_err());
+        automatic
+            .apply_env_lookup(|key| (key == "ARGUS_NUM_CTX").then(|| "256".to_string()))
+            .unwrap();
+        assert_eq!(automatic.num_ctx, 256);
+        assert_eq!(automatic.kv_cache_type, "auto");
+    }
 
     #[test]
     fn upgrades_v1_config_and_saves_atomically() {

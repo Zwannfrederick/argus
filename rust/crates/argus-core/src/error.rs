@@ -19,6 +19,9 @@ pub enum ArgusError {
     #[error("invalid configuration: {0}")]
     InvalidConfig(String),
 
+    #[error("{0}")]
+    MemoryBudget(String),
+
     #[error("validation error: {0}")]
     Validation(String),
 

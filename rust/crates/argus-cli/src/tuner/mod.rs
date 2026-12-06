@@ -481,6 +481,11 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
             }
         };
 
+    // Key any calibrations to effective values rather than the auto setting sentinels.
+    if let Some(effective) = &safe_plan.effective_memory_config {
+        cfg.num_ctx = effective.num_ctx;
+        cfg.kv_cache_type.clone_from(&effective.kv_cache_type);
+    }
     let vision_active = cfg.vision_enabled && cfg.mmproj.is_some();
     let cal_key = build_calibration_key_for_config(
         &cfg,

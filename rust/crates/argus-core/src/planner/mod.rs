@@ -377,7 +377,7 @@ pub fn validate_host_ram_admission(
     }
     let required = estimate_required_host_ram_mib(host_weights_mib, host_kv_mib, uma_vram_mib);
     if required > avail_ram_mib {
-        return Err(ArgusError::InvalidConfig(format!(
+        return Err(ArgusError::MemoryBudget(format!(
             "Memory admission rejected (Host RAM OOM guard): need ~{required:.1} MiB host RAM \
              (weights={host_weights_mib:.1} MiB, host_kv={host_kv_mib:.1} MiB, uma_gpu={uma_vram_mib:.1} MiB + runtime/OS margin), \
              but only {avail_ram_mib:.1} MiB available. Reduce --n-cpu-moe / context length, enable --lazy-mode on, or use a smaller quant."
@@ -399,7 +399,7 @@ pub fn validate_memory_admission(
         && req.free_vram_mib > 0.0
         && plan.estimated_peak_prefill_vram_mib > req.free_vram_mib
     {
-        return Err(ArgusError::InvalidConfig(format!(
+        return Err(ArgusError::MemoryBudget(format!(
             "Memory admission rejected (VRAM OOM guard): estimated peak {:.1} MiB exceeds free VRAM {:.1} MiB \
              (mode={}, regime={}). Lower --num-ctx, use --kv-cache-type q4_0, disable --adaptive-mtp, or switch to --device cpu.",
             plan.estimated_peak_prefill_vram_mib,

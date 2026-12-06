@@ -31,7 +31,8 @@ pub enum Commands {
         port: Option<u16>,
         #[arg(long)]
         backend_port: Option<u16>,
-        #[arg(long)]
+        /// Context tokens (number) or memory-budgeted auto selection.
+        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         #[arg(long)]
         kv_cache_type: Option<String>,
@@ -122,7 +123,8 @@ pub enum Commands {
         free_vram_mib: Option<f64>,
         #[arg(long)]
         free_ram_mib: Option<f64>,
-        #[arg(long)]
+        /// Context tokens (number) or memory-budgeted auto selection.
+        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         #[arg(long)]
         kv_cache_type: Option<String>,
@@ -167,7 +169,8 @@ pub enum Commands {
         /// Quality boundary (`exact`, `balanced_kv`, `fast_k`).
         #[arg(long, default_value = "exact")]
         quality_mode: String,
-        #[arg(long)]
+        /// Context tokens (number) or memory-budgeted auto selection.
+        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         #[arg(long)]
         kv_cache_type: Option<String>,

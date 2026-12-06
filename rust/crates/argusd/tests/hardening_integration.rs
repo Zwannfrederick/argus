@@ -218,3 +218,93 @@ async fn caches_hit_and_invalidate_on_file_update_lora_mutation_and_model_switch
     assert_eq!(s4["n_layers"], 32);
     assert_eq!(upstream.lora_get_count.load(Ordering::SeqCst), 3);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn memory_fit_refusal_does_not_spawn_backend_process() {
+    use argus_core::hw_discovery::GpuBackendKind;
+    use argus_core::telemetry::GpuTelemetry;
+    use argusd::supervisor::{BackendState, ProcessSupervisor};
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let model = tmp.path().join("oversized.gguf");
+    let marker = tmp.path().join("started");
+    let fake_backend = tmp.path().join("llama-server");
+    fs::write(
+        &fake_backend,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--model\" ]; then touch '{}'; fi\nexit 1\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_backend, fs::Permissions::from_mode(0o755)).unwrap();
+    let put_str = |b: &mut Vec<u8>, s: &str| {
+        b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+    };
+    let mut hdr = b"GGUF".to_vec();
+    hdr.extend_from_slice(&3u32.to_le_bytes());
+    hdr.extend_from_slice(&1u64.to_le_bytes()); // tensor count
+    hdr.extend_from_slice(&1u64.to_le_bytes()); // metadata count
+    put_str(&mut hdr, "general.architecture");
+    hdr.extend_from_slice(&8u32.to_le_bytes()); // string
+    put_str(&mut hdr, "future_unknown");
+    put_str(&mut hdr, "token_embd.weight");
+    hdr.extend_from_slice(&1u32.to_le_bytes()); // one tensor dimension
+    hdr.extend_from_slice(&600_000_000_000u64.to_le_bytes());
+    hdr.extend_from_slice(&1u32.to_le_bytes()); // F16
+    hdr.extend_from_slice(&0u64.to_le_bytes()); // offset
+    let mut sparse = fs::File::create(&model).unwrap();
+    sparse.write_all(&hdr).unwrap();
+    sparse.set_len(1_200_000_004_096).unwrap();
+    drop(sparse);
+
+    let sup = ProcessSupervisor::new(true, tmp.path().join("runtime"), None);
+    let cfg = ArgusConfig {
+        llama_server_model: Some(model.to_string_lossy().into_owned()),
+        llama_server_bin: Some(fake_backend.to_string_lossy().into_owned()),
+        memory_fit_preflight: true,
+        device_mode: "cuda".into(),
+        ..Default::default()
+    };
+    let gpu = GpuTelemetry::simulated(4096.0, GpuBackendKind::Cuda, false);
+    let err = sup
+        .launch_from_config(
+            &cfg,
+            &gpu,
+            Some(32_768.0),
+            &reqwest::Client::new(),
+            "http://127.0.0.1:9",
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Memory Fit preflight rejected before launch"),
+        "{err}"
+    );
+    let status = sup.status().await;
+    assert_eq!(status.state, BackendState::Error);
+    assert!(status.pid.is_none());
+    assert!(!marker.exists(), "backend was started despite failed preflight");
+
+    // Positive control: legacy configuration reaches the stub on the same fixture.
+    let legacy = ArgusConfig {
+        memory_fit_preflight: false,
+        ..cfg
+    };
+    let _ = sup
+        .launch_from_config(
+            &legacy,
+            &gpu,
+            Some(32_768.0),
+            &reqwest::Client::new(),
+            "http://127.0.0.1:9",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(marker.exists(), "instrumented legacy backend did not start");
+}

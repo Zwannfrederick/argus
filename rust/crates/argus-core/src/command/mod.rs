@@ -3,6 +3,9 @@
 
 pub mod argv;
 pub mod binary;
+mod memory_config;
+
+pub use memory_config::EffectiveMemoryConfig;
 
 pub use argv::{build_llama_server_command, sanitize_spec_type, ServerCommandParams};
 pub use binary::{
@@ -21,9 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::calibration::lookup_calibration_for_config;
 use crate::capabilities::ModelCapabilities;
-use crate::config::{runtime_dir, ArgusConfig};
+use crate::config::{runtime_dir, ArgusConfig, AUTO_NUM_CTX};
 use crate::error::{ArgusError, Result};
-use crate::gguf::inspect_gguf_layout;
+use crate::gguf::{inspect_gguf_layout, GgufLayout};
 use crate::hw_discovery::{discover_cpu_topology, GpuBackendKind};
 use crate::lora::{estimate_lora_vram_mib, plan_multi_lora_scales, MultiLoraPlanRequest};
 use crate::model_registry::match_mtp_for_model;
@@ -31,8 +34,9 @@ use crate::p3_profiles::{
     build_p3_fingerprint, default_p3_profiles_path, format_min_tokens_by_k_env, P3ProfileStore,
 };
 use crate::planner::{
-    plan_universal_placement, validate_host_ram_admission, MemoryRegime, MtpPlacement,
-    PlacementMode, PlacementPlan, UniversalPlanRequest, MID_VRAM_REGIME_THRESHOLD_MIB,
+    estimate_required_host_ram_mib, plan_universal_placement, validate_host_ram_admission,
+    MemoryRegime, MtpPlacement, PlacementMode, PlacementPlan, UniversalPlanRequest,
+    MID_VRAM_REGIME_THRESHOLD_MIB,
 };
 use crate::telemetry::{detect_cpu_features, read_ram_metrics, GpuTelemetry, HostTelemetry};
 use crate::vram_planner::VramBudgetPlan;
@@ -69,6 +73,8 @@ pub struct LaunchPlan {
     #[serde(default)]
     pub calibrated: bool,
     pub planned_loras: Vec<(String, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_memory_config: Option<EffectiveMemoryConfig>,
 }
 
 pub fn default_cpu_threads() -> (usize, usize) {
@@ -77,6 +83,47 @@ pub fn default_cpu_threads() -> (usize, usize) {
         topo.recommended_decode_threads.max(1),
         topo.recommended_batch_threads.max(1),
     )
+}
+
+// Reject only an impossible resident-weight budget for an unverified upstream fallback.
+// An allowed budget is not a prediction of success: unknown backends own their KV/compute fit.
+fn preflight_upstream_weight_budget(
+    weight_mib: f64,
+    free_ram_mib: Option<f64>,
+    free_vram_mib: f64,
+    vram_reserve_mib: f64,
+    is_uma: bool,
+) -> Result<()> {
+    let Some(ram) = free_ram_mib.filter(|v| v.is_finite() && *v > 0.0) else {
+        return Err(ArgusError::InvalidConfig(
+            "Memory Fit preflight: available RAM is unknown; cannot verify a safe upstream fit. \
+             Refresh host telemetry or use a supported model with a measured fit."
+                .into(),
+        ));
+    };
+    if !weight_mib.is_finite() || weight_mib <= 0.0 {
+        return Err(ArgusError::InvalidConfig(
+            "Memory Fit preflight: model tensor size is unknown; cannot verify a safe upstream fit. \
+             Check that all GGUF shards are present.".into(),
+        ));
+    }
+    // On UMA the GPU uses system RAM, so adding its reported free memory double-counts it.
+    let gpu_for_weights = if is_uma {
+        0.0
+    } else {
+        (free_vram_mib - vram_reserve_mib).max(0.0)
+    };
+    let host_weight_floor = (weight_mib - gpu_for_weights).max(0.0);
+    let host_required = estimate_required_host_ram_mib(host_weight_floor, 0.0, 0.0);
+    if host_required > ram {
+        return Err(ArgusError::InvalidConfig(format!(
+            "Memory Fit preflight rejected before launch: {weight_mib:.0} MiB of model weights, \
+             {gpu_for_weights:.0} MiB usable discrete VRAM, and at least {host_required:.0} MiB \
+             required RAM (including runtime/OS reserve) versus {ram:.0} MiB available. \
+             No validated streaming plan for this fallback. Try a smaller GGUF quantization."
+        )));
+    }
+    Ok(())
 }
 
 /// Produce the full architecture- and backend-aware launch plan (argv + env + PlacementPlan).
@@ -91,7 +138,86 @@ pub fn plan_llama_server_launch(
         ArgusError::InvalidConfig("llama_server_model must be configured before launch".into())
     })?;
     let model_p = Path::new(model_path);
+    let layout = model_p
+        .is_file()
+        .then(|| inspect_gguf_layout(model_p, false).ok())
+        .flatten();
+    if !cfg.uses_auto_memory_config() {
+        return plan_launch_once(
+            cfg,
+            gpu,
+            free_ram_mib,
+            repo_root,
+            model_path,
+            layout.as_ref(),
+        );
+    }
+    let layout = layout.as_ref().ok_or_else(|| ArgusError::InvalidConfig(
+        "Auto Memory Config could not read the selected GGUF layout; no backend was started. Check the file and its shards.".into(),
+    ))?;
+    let (mut effective, candidates) =
+        memory_config::resolve_inputs(cfg, &layout.capabilities, free_ram_mib)?;
+    let auto_context = cfg.num_ctx == AUTO_NUM_CTX;
+    let auto_kv = cfg.kv_cache_type == "auto";
+    // Preserve the earlier preflight for unknown upstream fallback paths.
+    effective.memory_fit_preflight = true;
+    let (mut launch, attempted_contexts) = memory_config::try_contexts(
+        auto_context,
+        candidates,
+        |ctx| {
+            effective.num_ctx = ctx;
+            let plan = plan_launch_once(
+                &effective,
+                gpu,
+                free_ram_mib,
+                repo_root,
+                model_path,
+                Some(layout),
+            )?;
+            if plan.placement.as_ref().is_none_or(|p| p.use_upstream_fit) {
+                return Err(ArgusError::InvalidConfig(
+                    "Auto Memory Config could not establish a validated placement. Choose explicit context and KV settings.".into()
+                ));
+            }
+            Ok(plan)
+        },
+    )?;
+    let ctx_reason = if !auto_context {
+        "explicit context preserved"
+    } else if attempted_contexts.len() > 1 {
+        "context reduced after typed RAM/VRAM budget rejection"
+    } else {
+        "context bounded by model training metadata and the 32768-token ceiling"
+    };
+    let kv_reason = if auto_kv {
+        "unquantized f16 KV selected; no automatic lossy downgrade"
+    } else {
+        "explicit KV preserved"
+    };
+    let reason = format!("{ctx_reason}; {kv_reason}");
+    launch
+        .summary
+        .push_str(&format!(" [Auto Memory Config: {reason}]"));
+    launch.effective_memory_config = Some(EffectiveMemoryConfig {
+        auto_context,
+        auto_kv,
+        num_ctx: effective.num_ctx,
+        kv_cache_type: effective.kv_cache_type,
+        attempted_contexts,
+        reason,
+    });
+    Ok(launch)
+}
 
+fn plan_launch_once(
+    cfg: &ArgusConfig,
+    gpu: &GpuTelemetry,
+    free_ram_mib: Option<f64>,
+    repo_root: Option<&Path>,
+    model_path: &str,
+    layout: Option<&GgufLayout>,
+) -> Result<LaunchPlan> {
+    let model_p = Path::new(model_path);
     // Resolve target backend from explicit `device_mode` (`cuda|rocm|vulkan|cpu`) or live telemetry.
     let explicit_backend = GpuBackendKind::parse_device_mode(&cfg.device_mode);
     let selected_gpu = explicit_backend
@@ -128,12 +254,14 @@ pub fn plan_llama_server_launch(
     let has_libargus = bin_info.has_libargus;
     let is_local_argus_bin = bin_info.is_local_argus_build;
 
-    let layout = model_p
-        .is_file()
-        .then(|| inspect_gguf_layout(model_p, false).ok())
-        .flatten();
+    if cfg.memory_fit_preflight && layout.is_none() {
+        return Err(ArgusError::InvalidConfig(
+            "Memory Fit preflight: GGUF layout could not be read; backend was not started. \
+             Check the selected GGUF and its shards."
+                .into(),
+        ));
+    }
     let is_looped_conservative = layout
-        .as_ref()
         .map(|l| l.capabilities.requires_conservative_ubatch())
         .unwrap_or(false);
 
@@ -186,7 +314,6 @@ pub fn plan_llama_server_launch(
         .map(PathBuf::from)
         .collect();
     let is_embedding_model = layout
-        .as_ref()
         .map(|l| l.capabilities.embedding.is_embedding_only)
         .unwrap_or(false);
     let planned_loras = if model_p.is_file()
@@ -218,7 +345,7 @@ pub fn plan_llama_server_launch(
     let explicit_no_mmproj = cfg.no_mmproj_offload.resolve_explicit();
     let raw_load_mode = cfg.load_mode.as_deref();
 
-    let cal_entry = layout.as_ref().and_then(|lay| {
+    let cal_entry = layout.and_then(|lay| {
         lookup_calibration_for_config(
             cfg,
             model_p,
@@ -252,7 +379,7 @@ pub fn plan_llama_server_launch(
     // ONLY when the user explicitly opts into `adaptive_mtp` or supplies `draft_model`.
     // Physical A100/L4 Qwen4-35B-A3B measurement: `mtp-Qwen4-35B-A3B-Q4_0.gguf` (1003.0 MiB weights)
     // adds +1054..1058 MiB VRAM (~total_weight_mib + 64 MiB runtime/KV).
-    let model_has_mtp = layout.as_ref().is_some_and(|l| l.has_mtp);
+    let model_has_mtp = layout.is_some_and(|l| l.has_mtp);
     let effective_draft_model: Option<String> = match cfg.draft_model.as_deref() {
         Some(s) if !s.trim().is_empty() => Some(s.to_string()),
         _ if cfg.adaptive_mtp
@@ -293,7 +420,7 @@ pub fn plan_llama_server_launch(
         .is_some_and(|s| s.contains("draft-mtp"));
 
     let mut placement = plan_universal_placement(
-        layout.as_ref(),
+        layout,
         &UniversalPlanRequest {
             free_vram_mib: effective_free_vram_mib,
             gpu_usable: effective_gpu_usable,
@@ -329,6 +456,18 @@ pub fn plan_llama_server_launch(
             allow_dense_repack_in_safe: false,
         },
     )?;
+    if cfg.memory_fit_preflight && placement.use_upstream_fit {
+        let weight_mib = layout
+            .map(|l| l.capabilities.total_weight_mib)
+            .unwrap_or_default();
+        preflight_upstream_weight_budget(
+            weight_mib,
+            free_ram_mib,
+            effective_free_vram_mib,
+            placement.vram_reserve_mib,
+            effective_uma,
+        )?;
+    }
     if mtp_requested
         && effective_draft_model.is_some()
         && placement.mtp_placement == MtpPlacement::Disabled
@@ -365,8 +504,8 @@ pub fn plan_llama_server_launch(
     if n_cpu_moe.is_none() && tensor_overrides.is_empty() {
         n_cpu_moe = placement.n_cpu_moe;
         tensor_overrides = placement.tensor_overrides.clone();
-    } else if let (Some(explicit_ncmoe), Some(ref lay), Some(avail_ram)) =
-        (cfg.n_cpu_moe, &layout, free_ram_mib)
+    } else if let (Some(explicit_ncmoe), Some(lay), Some(avail_ram)) =
+        (cfg.n_cpu_moe, layout, free_ram_mib)
     {
         // Enforce Host RAM hard admission guard on explicit `-ncmoe` overrides too (prevents T4 OOMs).
         let eff_host_moe: f64 = lay
@@ -566,7 +705,7 @@ pub fn plan_llama_server_launch(
                 {
                     env.insert("ARGUS_P3_MIN_TOKENS_BY_K".into(), curve_env);
                     p3_calibrated = true;
-                } else if let (Some(ref l), Ok(meta)) = (&layout, fs::metadata(model_p)) {
+                } else if let (Some(l), Ok(meta)) = (layout, fs::metadata(model_p)) {
                     let host = HostTelemetry {
                         gpu: gpu.clone(),
                         ram: read_ram_metrics(),
@@ -717,7 +856,7 @@ pub fn plan_llama_server_launch(
     );
 
     let budget_plan = Some(VramBudgetPlan::from(&placement));
-    let capabilities = layout.map(|l| l.capabilities);
+    let capabilities = layout.map(|l| l.capabilities.clone());
 
     Ok(LaunchPlan {
         binary,
@@ -731,5 +870,6 @@ pub fn plan_llama_server_launch(
         capabilities,
         calibrated: used_calibration || p3_calibrated,
         planned_loras,
+        effective_memory_config: None,
     })
 }
