@@ -734,6 +734,192 @@ index f515c57..e2fd8da 100644
 +    }
 +    return 0;
 +}
+diff --git a/ggml/src/ggml-cuda/dsv4-hc.cu b/ggml/src/ggml-cuda/dsv4-hc.cu
+index 2d0b3cf..217c6a7 100644
+--- a/ggml/src/ggml-cuda/dsv4-hc.cu
++++ b/ggml/src/ggml-cuda/dsv4-hc.cu
+@@ -286,11 +286,13 @@ void ggml_cuda_op_dsv4_hc_post(ggml_backend_cuda_context & ctx, ggml_tensor * ds
+     const ggml_tensor * residual = dst->src[1];
+     const ggml_tensor * comb     = dst->src[3];
+ 
+-    // when fused, read the raw post weights from before the SCALE -> SIGMOID -> SCALE chain
+-    const bool          gated = gate_scale_in != nullptr;
+-    const ggml_tensor * post  = gated ? gate_scale_in->src[0] : dst->src[2];
++    // when fused, read the raw post weights from before the [SCALE ->] SIGMOID -> SCALE chain
++    const bool          gated = gate_scale_out != nullptr;
++    const ggml_tensor * post  = gated
++        ? (gate_scale_in != nullptr ? gate_scale_in->src[0] : gate_scale_out->src[0]->src[0])
++        : dst->src[2];
+ 
+-    const float gate_in  = gated ? ggml_get_op_params_f32(gate_scale_in,  0) : 1.0f;
++    const float gate_in  = (gated && gate_scale_in != nullptr) ? ggml_get_op_params_f32(gate_scale_in,  0) : 1.0f;
+     const float gate_out = gated ? ggml_get_op_params_f32(gate_scale_out, 0) : 1.0f;
+ 
+     GGML_ASSERT(x->type == GGML_TYPE_F32);
+diff --git a/ggml/src/ggml-cuda/dsv4-hc.cuh b/ggml/src/ggml-cuda/dsv4-hc.cuh
+index 1885e76..798f8bb 100644
+--- a/ggml/src/ggml-cuda/dsv4-hc.cuh
++++ b/ggml/src/ggml-cuda/dsv4-hc.cuh
+@@ -3,6 +3,6 @@
+ 
+ void ggml_cuda_op_dsv4_hc_comb(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ void ggml_cuda_op_dsv4_hc_pre(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+-// gate_scale_in/gate_scale_out: the SCALE nodes of a fused SCALE -> SIGMOID -> SCALE chain feeding src[2]
++// gate_scale_in/gate_scale_out: the SCALE nodes of a fused [SCALE ->] SIGMOID -> SCALE chain feeding src[2]
+ void ggml_cuda_op_dsv4_hc_post(ggml_backend_cuda_context & ctx, ggml_tensor * dst,
+         const ggml_tensor * gate_scale_in = nullptr, const ggml_tensor * gate_scale_out = nullptr);
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index b54802f..98b7308 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -1366,6 +1366,25 @@ void launch_fattn(
+     size_t nb22 = V->nb[2];
+     size_t nb23 = V->nb[3];
+ 
++    // sparse: a query tile of ncols1 queries shares one index list, the union of the queries' visible columns
++    int32_t n_kv_max = 0;
++    size_t  n_lists  = 0;
++    if (use_sparse) {
++        GGML_ASSERT(mask != nullptr);
++        const int32_t n_kv_max_query = ggml_get_op_params_i32(KQV, 4);
++        GGML_ASSERT(n_kv_max_query > 0);
++        n_kv_max = std::min<int64_t>(K->ne[1], int64_t(ncols1)*n_kv_max_query);
++
++        n_lists = size_t((Q->ne[1] + ncols1 - 1) / ncols1) * mask->ne[3];
++
++        KV_max.alloc(size_t(n_kv_max)*n_lists + n_lists);
++        ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, KV_max.ptr + size_t(n_kv_max)*n_lists, Q->ne[1], ncols1, n_kv_max, main_stream);
++    }
++
++    // the kernel reads only the rows listed by kv_rows or by the sparse indices, and row 0 for the padding
++    const int32_t * rows   = kv_rows ? (const int32_t *) kv_rows->data : use_sparse ? KV_max.ptr : nullptr;
++    const int64_t   n_rows = kv_rows ? ggml_nelements(kv_rows) : use_sparse ? int64_t(n_kv_max)*int64_t(n_lists) : 0;
++
+     if (need_f16_K && K->type != GGML_TYPE_F16) {
+         const size_t bs = ggml_blck_size(K->type);
+         const size_t ts = ggml_type_size(K->type);
+@@ -1373,12 +1392,11 @@ void launch_fattn(
+         GGML_ASSERT(f16_extra.K != 0);
+         half * K_f16 = (half *) f16_extra.K;
+         if (ggml_is_contiguously_allocated(K)) {
+-            // with kv_rows the kernel reads only the listed rows and row 0 (for padding), so convert only those
+-            const to_fp16_rows_cuda_t to_fp16_rows = kv_rows && nb12*bs == K->ne[0]*ts && nb11 == K->ne[2]*nb12 ?
++            // the row lists index one K/V stream: with several streams (separate slots) convert all of it
++            const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || K->ne[3] == 1) && nb12*bs == K->ne[0]*ts && nb11 == K->ne[2]*nb12 ?
+                 ggml_get_to_fp16_rows_cuda(K->type) : nullptr;
+             if (to_fp16_rows) {
+-                to_fp16_rows(K_data, K_f16, K->ne[0]*K->ne[2], K->ne[1],
+-                    (const int32_t *) kv_rows->data, ggml_nelements(kv_rows), main_stream);
++                to_fp16_rows(K_data, K_f16, K->ne[0]*K->ne[2], K->ne[1], rows, n_rows, main_stream);
+             } else {
+                 to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
+                 to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+@@ -1415,11 +1433,10 @@ void launch_fattn(
+             GGML_ASSERT(f16_extra.V != 0);
+             half * V_f16 = (half *) f16_extra.V;
+             if (ggml_is_contiguously_allocated(V)) {
+-                const to_fp16_rows_cuda_t to_fp16_rows = kv_rows && nb22*bs == V->ne[0]*ts && nb21 == V->ne[2]*nb22 ?
++                const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || V->ne[3] == 1) && nb22*bs == V->ne[0]*ts && nb21 == V->ne[2]*nb22 ?
+                     ggml_get_to_fp16_rows_cuda(V->type) : nullptr;
+                 if (to_fp16_rows) {
+-                    to_fp16_rows(V_data, V_f16, V->ne[0]*V->ne[2], V->ne[1],
+-                        (const int32_t *) kv_rows->data, ggml_nelements(kv_rows), main_stream);
++                    to_fp16_rows(V_data, V_f16, V->ne[0]*V->ne[2], V->ne[1], rows, n_rows, main_stream);
+                 } else {
+                     to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
+                     to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+@@ -1458,20 +1475,6 @@ void launch_fattn(
+     const int ntiles_z_gqa = ((gqa_ratio + ncols2 - 1) / ncols2);
+     const int ntiles_dst   = ntiles_x * ntiles_z_gqa * K->ne[2] * Q->ne[3];
+ 
+-    // sparse: a query tile of ncols1 queries shares one index list, the union of the queries' visible columns
+-    int32_t n_kv_max = 0;
+-    if (use_sparse) {
+-        GGML_ASSERT(mask != nullptr);
+-        const int32_t n_kv_max_query = ggml_get_op_params_i32(KQV, 4);
+-        GGML_ASSERT(n_kv_max_query > 0);
+-        n_kv_max = std::min<int64_t>(K->ne[1], int64_t(ncols1)*n_kv_max_query);
+-
+-        const size_t n_lists = size_t(ntiles_x) * mask->ne[3];
+-
+-        KV_max.alloc(size_t(n_kv_max)*n_lists + n_lists);
+-        ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, KV_max.ptr + size_t(n_kv_max)*n_lists, Q->ne[1], ncols1, n_kv_max, main_stream);
+-    }
+-
+     // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
+     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
+     //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index f19ed62..9515082 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -791,16 +791,19 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     // If Turing tensor cores are available, use them:
+     if (turing_mma_available(cc)) {
+         if (can_use_vector_kernel) {
+-            if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
+-                // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4
+-                const bool sparse_decode = gqa_opt_applies && gqa_ratio > 4 &&
+-                    ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(K->ne[0], V->ne[0], 1, 8) &&
+-                    ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 8);
++            const bool quantized = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
++
++            // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4, a quantized K/V needs a row converter
++            const bool sparse_decode = gqa_opt_applies && gqa_ratio > 4 &&
++                (!quantized || (ggml_get_to_fp16_rows_cuda(K->type) && ggml_get_to_fp16_rows_cuda(V->type))) &&
++                ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(K->ne[0], V->ne[0], 1, 8) &&
++                ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 8);
++            if (!quantized) {
+                 if (!sparse_decode && cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 &&
+                         !(gqa_ratio > 4 && (Q->ne[0] >= 256 || K->ne[1] >= 8192))) {
+                     return BEST_FATTN_KERNEL_VEC;
+                 }
+-            } else {
++            } else if (!sparse_decode) {
+                 if (cc >= GGML_CUDA_CC_ADA_LOVELACE) {
+                     if (Q->ne[1] <= 2) {
+                         return BEST_FATTN_KERNEL_VEC;
+diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
+index 0a31c21..920c00c 100644
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -1133,6 +1133,24 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
+         return false;
+     }
+ 
++    // scale_out*sigmoid(post) as the hc_post weights (qwen4exp hc_combine when inject was already scaled in hc_mix)
++    std::initializer_list<enum ggml_op> hc_post_gate_ops_3 = { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
++
++    if (is_equal(hc_post_gate_ops_3, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
++        const ggml_tensor * sigmoid   = cgraph->nodes[node_idx];
++        const ggml_tensor * scale_out = cgraph->nodes[node_idx + 1];
++
++        if (ggml_check_edges(cgraph, node_idx, {{1, 0, 0}, {2, 2, 1}}) &&
++            ggml_get_unary_op(sigmoid) == GGML_UNARY_OP_SIGMOID &&
++            ggml_get_op_params_f32(scale_out, 1) == 0.0f &&
++            sigmoid->src[0]->type == GGML_TYPE_F32 && scale_out->type == GGML_TYPE_F32 &&
++            ggml_are_same_shape(sigmoid->src[0], scale_out)) {
++            int out_nodes[] = { node_idx + 2 };
++            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
++        }
++        return false;
++    }
++
+     if (!ggml_can_fuse(cgraph, node_idx, ops)) {
+         return false;
+     }
+@@ -2474,6 +2492,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+         return 3;
+     }
+ 
++    if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST }, { GGML_UNARY_OP_SIGMOID })) {
++        ggml_cuda_op_dsv4_hc_post(*cuda_ctx, cgraph->nodes[i + 2], nullptr, cgraph->nodes[i + 1]);
++        return 2;
++    }
++
+     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE }, { GGML_UNARY_OP_TANH })) {
+         ggml_cuda_op_softcap(*cuda_ctx, cgraph->nodes[i + 2], node);
+         return 2;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
 index fbac41f..232c3ea 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
@@ -4459,75 +4645,3 @@ index de5bea8..d53f053 100644
  
      // custom routes for router
      routes.get_props                   = models_routes->get_router_props;
-diff --git a/ggml/src/ggml-cuda/dsv4-hc.cu b/ggml/src/ggml-cuda/dsv4-hc.cu
---- a/ggml/src/ggml-cuda/dsv4-hc.cu
-+++ b/ggml/src/ggml-cuda/dsv4-hc.cu
-@@ -286,11 +286,13 @@ void ggml_cuda_op_dsv4_hc_post(ggml_backend_cuda_context & ctx, ggml_tensor * ds
-     const ggml_tensor * residual = dst->src[1];
-     const ggml_tensor * comb     = dst->src[3];
- 
--    // when fused, read the raw post weights from before the SCALE -> SIGMOID -> SCALE chain
--    const bool          gated = gate_scale_in != nullptr;
--    const ggml_tensor * post  = gated ? gate_scale_in->src[0] : dst->src[2];
-+    // when fused, read the raw post weights from before the [SCALE ->] SIGMOID -> SCALE chain
-+    const bool          gated = gate_scale_out != nullptr;
-+    const ggml_tensor * post  = gated
-+        ? (gate_scale_in != nullptr ? gate_scale_in->src[0] : gate_scale_out->src[0]->src[0])
-+        : dst->src[2];
- 
--    const float gate_in  = gated ? ggml_get_op_params_f32(gate_scale_in,  0) : 1.0f;
-+    const float gate_in  = (gated && gate_scale_in != nullptr) ? ggml_get_op_params_f32(gate_scale_in,  0) : 1.0f;
-     const float gate_out = gated ? ggml_get_op_params_f32(gate_scale_out, 0) : 1.0f;
- 
-     GGML_ASSERT(x->type == GGML_TYPE_F32);
-diff --git a/ggml/src/ggml-cuda/dsv4-hc.cuh b/ggml/src/ggml-cuda/dsv4-hc.cuh
---- a/ggml/src/ggml-cuda/dsv4-hc.cuh
-+++ b/ggml/src/ggml-cuda/dsv4-hc.cuh
-@@ -3,6 +3,6 @@
- 
- void ggml_cuda_op_dsv4_hc_comb(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
- void ggml_cuda_op_dsv4_hc_pre(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
--// gate_scale_in/gate_scale_out: the SCALE nodes of a fused SCALE -> SIGMOID -> SCALE chain feeding src[2]
-+// gate_scale_in/gate_scale_out: the SCALE nodes of a fused [SCALE ->] SIGMOID -> SCALE chain feeding src[2]
- void ggml_cuda_op_dsv4_hc_post(ggml_backend_cuda_context & ctx, ggml_tensor * dst,
-         const ggml_tensor * gate_scale_in = nullptr, const ggml_tensor * gate_scale_out = nullptr);
-diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
---- a/ggml/src/ggml-cuda/fusion.cu
-+++ b/ggml/src/ggml-cuda/fusion.cu
-@@ -1133,6 +1133,24 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
-         return false;
-     }
- 
-+    // scale_out*sigmoid(post) as the hc_post weights (qwen4exp hc_combine when inject was already scaled in hc_mix)
-+    std::initializer_list<enum ggml_op> hc_post_gate_ops_3 = { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
-+
-+    if (is_equal(hc_post_gate_ops_3, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
-+        const ggml_tensor * sigmoid   = cgraph->nodes[node_idx];
-+        const ggml_tensor * scale_out = cgraph->nodes[node_idx + 1];
-+
-+        if (ggml_check_edges(cgraph, node_idx, {{1, 0, 0}, {2, 2, 1}}) &&
-+            ggml_get_unary_op(sigmoid) == GGML_UNARY_OP_SIGMOID &&
-+            ggml_get_op_params_f32(scale_out, 1) == 0.0f &&
-+            sigmoid->src[0]->type == GGML_TYPE_F32 && scale_out->type == GGML_TYPE_F32 &&
-+            ggml_are_same_shape(sigmoid->src[0], scale_out)) {
-+            int out_nodes[] = { node_idx + 2 };
-+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
-+        }
-+        return false;
-+    }
-+
-     if (!ggml_can_fuse(cgraph, node_idx, ops)) {
-         return false;
-     }
-@@ -2474,6 +2492,11 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
-         return 3;
-     }
- 
-+    if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST }, { GGML_UNARY_OP_SIGMOID })) {
-+        ggml_cuda_op_dsv4_hc_post(*cuda_ctx, cgraph->nodes[i + 2], nullptr, cgraph->nodes[i + 1]);
-+        return 2;
-+    }
-+
-     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE }, { GGML_UNARY_OP_TANH })) {
-         ggml_cuda_op_softcap(*cuda_ctx, cgraph->nodes[i + 2], node);
-         return 2;
