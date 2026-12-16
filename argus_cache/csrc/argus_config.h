@@ -223,7 +223,9 @@ inline ArgusConfig argus_get_config() {
         else if (str_eq(mr, "0") || str_eq(mr, "off")) { cfg.madv_random = false; }
         else { throw std::runtime_error("ARGUS_MADV_RANDOM must be 0, 1, off, or on"); }
     } else {
-        cfg.madv_random = cfg.auto_mode || cfg.k1_enabled;
+        // Default to MADV_NORMAL on file-backed mmap so Linux readahead streams
+        // sequential prefill and clustered expert faults instead of 4 KB random IO.
+        cfg.madv_random = false;
     }
 
     if (const char * hs = std::getenv("ARGUS_HETERO_SCHED"); hs && *hs) {

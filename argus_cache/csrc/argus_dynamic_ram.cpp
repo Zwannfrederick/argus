@@ -595,7 +595,7 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
             }
             return;
         }
-        if (sample_host_ptr && moe_is_file_mapped && cfg.dynamic_ram) {
+        if (sample_host_ptr && moe_is_file_mapped) {
             reclaim_non_host_gguf_pages(model_tensors, max_il, sample_host_ptr);
         }
         if (!cfg.madv_random) {

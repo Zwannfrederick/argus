@@ -238,8 +238,12 @@ void test_config() {
     const ArgusConfig auto_cfg = argus_get_config();
     require(auto_cfg.auto_mode && auto_cfg.k1_enabled && auto_cfg.vram_auto &&
             auto_cfg.prefill_on_gpu && auto_cfg.layer_prefill &&
-            auto_cfg.madv_random && auto_cfg.hetero_sched && auto_cfg.hetero_overlap,
+            !auto_cfg.madv_random && auto_cfg.hetero_sched && auto_cfg.hetero_overlap,
             "ARGUS_AUTO=1 did not enable calibrated autonomous levers");
+    setenv("ARGUS_MADV_RANDOM", "1", 1);
+    argus_reset_config();
+    require(argus_get_config().madv_random, "explicit ARGUS_MADV_RANDOM=1 did not enable madv_random");
+    unsetenv("ARGUS_MADV_RANDOM");
     const ArgusHardwareProfile hw = argus_probe_hardware(1750ULL << 20, 3824ULL << 20);
     require(hw.cpu_logical_cores >= 1 && hw.ram_total_bytes > 0 && hw.has_gpu,
             "Hardware probe returned invalid host/GPU metrics");
