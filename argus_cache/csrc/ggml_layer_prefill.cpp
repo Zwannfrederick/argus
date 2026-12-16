@@ -107,10 +107,24 @@ uint64_t argus_p3_engaged_calls() {
 
 bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
                             int32_t k_active, int32_t k_default) {
-    if (!argus_layer_prefill_requested() || !argus_expert_cache_ready()) {
+    const ArgusConfig cfg = argus_get_config();
+    if (!argus_layer_prefill_requested()) {
         return false;
     }
-    const ArgusConfig cfg = argus_get_config();
+    if (!argus_expert_cache_ready()) {
+        if (cfg.p3_log && n_tokens_all >= 64) {
+            std::lock_guard<std::mutex> guard(cache_lock);
+            size_t free_vram = 0, total_vram = 0;
+            if (cache.dev) {
+                ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
+            }
+            std::fprintf(stderr,
+                         "ARGUS P3: skipped (cache not ready; n_tokens=%u, cache=%.1f MiB, free=%.1f MiB, need=%.1f MiB)\n",
+                         n_tokens_all, cache.bytes / 1048576.0,
+                         free_vram / 1048576.0, (cache.bytes + cfg.vram_margin) / 1048576.0);
+        }
+        return false;
+    }
     if (cfg.p3_adaptive && n_tokens_all < 64) {
         return false;
     }
@@ -127,6 +141,11 @@ bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
     const uint32_t eff_min = argus_p3_effective_min_tokens(
         cfg, is_repack, is_file_mapped, residency, k_active, k_default, &policy);
     if (n_tokens_all < eff_min) {
+        if (cfg.p3_log && n_tokens_all >= 64) {
+            std::fprintf(stderr,
+                         "ARGUS P3: skipped (n_tokens=%u < min_tok=%u, policy=%s, residency=%.0f%%)\n",
+                         n_tokens_all, eff_min, policy, residency * 100.0);
+        }
         return false;
     }
     stat_p3_engaged_calls.fetch_add(1, std::memory_order_relaxed);
@@ -281,14 +300,33 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
     tel.p3_buffers_active.store(1, std::memory_order_relaxed);
 
     const ArgusConfig cfg = argus_get_config();
-    if (cfg.p3_buffers == 1 || !cache.bytes || !cache.dev || !compute_backend) {
-        return 1;
+    if (!cache.bytes || !cache.dev || !compute_backend) {
+        cache.p3_session_active = false;
+        tel.p3_buffers_active.store(0, std::memory_order_relaxed);
+        return 0;
     }
-    // Ensure slot 0 is backed before measuring remaining free VRAM for slot 1.
+    // Ensure slot 0 is backed with a pre-allocation capacity check BEFORE mutating any KV/RS state.
     if (!cache.buffer && cache.on_demand && !argus_kv_arena(cache.bytes)) {
+        size_t free0 = 0, total0 = 0;
+        ggml_backend_dev_memory(cache.dev, &free0, &total0);
+        const size_t need0 = cache.bytes + cfg.vram_margin;
+        if (total0 > 0 && free0 < need0) {
+            std::fprintf(stderr, "ARGUS P3: batch-major fallback (free %.1f MiB < slot0+margin %.1f MiB)\n",
+                         free0 / 1048576.0, need0 / 1048576.0);
+            cache.p3_session_active = false;
+            tel.p3_buffers_active.store(0, std::memory_order_relaxed);
+            return 0;
+        }
         cache.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(cache.dev), cache.bytes);
     }
     if (!slot0_buffer_locked()) {
+        std::fprintf(stderr, "ARGUS P3: slot0 allocation failed (%.1f MiB); falling back to batch-major prefill\n",
+                     cache.bytes / 1048576.0);
+        cache.p3_session_active = false;
+        tel.p3_buffers_active.store(0, std::memory_order_relaxed);
+        return 0;
+    }
+    if (cfg.p3_buffers == 1) {
         return 1;
     }
 

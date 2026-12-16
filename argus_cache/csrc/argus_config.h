@@ -29,6 +29,7 @@ struct ArgusConfig {
     bool margin_explicit = false;    // True when ARGUS_KV_VRAM_MARGIN was set by caller
     bool prefill_on_gpu = false;     // ARGUS_KV_PREFILL=gpu (or auto_mode)
     bool layer_prefill = false;      // ARGUS_PREFILL=layers (or auto_mode)
+    bool layer_prefill_explicit = false; // True only when ARGUS_PREFILL=layers was explicitly set by caller
     bool p3_coalesce = false;        // ARGUS_P3_COALESCE: defaults ON when layer_prefill is active; explicit 0/off disables
     bool p3_coalesce_explicit = false;
     bool madv_random = false;        // ARGUS_MADV_RANDOM=1: apply POSIX_MADV_RANDOM to host MoE expert tensors
@@ -187,11 +188,12 @@ inline ArgusConfig argus_get_config() {
     }
 
     if (const char * lp = std::getenv("ARGUS_PREFILL"); lp && *lp) {
-        if (str_eq(lp, "layers")) { cfg.layer_prefill = true; }
-        else if (str_eq(lp, "batches")) { cfg.layer_prefill = false; }
+        if (str_eq(lp, "layers")) { cfg.layer_prefill = true; cfg.layer_prefill_explicit = true; }
+        else if (str_eq(lp, "batches")) { cfg.layer_prefill = false; cfg.layer_prefill_explicit = false; }
         else { throw std::runtime_error("ARGUS_PREFILL must be batches or layers"); }
     } else {
         cfg.layer_prefill = cfg.auto_mode;
+        cfg.layer_prefill_explicit = false;
     }
 
     if (const char * pc = std::getenv("ARGUS_P3_COALESCE"); pc && *pc) {

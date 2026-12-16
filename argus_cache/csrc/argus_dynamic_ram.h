@@ -16,4 +16,5 @@ int argus_moe_open_gguf_fd();
 void argus_moe_advise_range(void * ptr, size_t len, bool willneed, bool cold,
                             bool random_access, bool normal_access = false, bool seq_access = false);
 void argus_moe_drop_tensor_pages(const ggml_tensor * t, int gguf_fd);
+void argus_moe_reclaim_tensor_pages(const ggml_tensor * t);
 ArgusMoeLayerResidency argus_moe_probe_avg_residency();

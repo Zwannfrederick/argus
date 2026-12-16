@@ -151,8 +151,12 @@ void reclaim_non_host_gguf_pages(const ArgusNamedTensors & model_tensors, int n_
 
     for (const auto & [name, t] : model_tensors) {
         if (!t || !t->data || (t->buffer && !ggml_backend_buffer_is_host(t->buffer))) { continue; }
-        // Never interfere with lazy-mmap PLE/N-gram tables (e.g. Qwen4 per_layer_token_embd.weight).
-        if (name.find("per_layer_token_embd") != std::string::npos) { continue; }
+        // Lazy-mmap PLE/N-gram tables (e.g. Qwen4 per_layer_token_embd.weight) are accessed via
+        // random hash lookups: disable 128 KiB sequential readahead so Layer 1 never floods RAM.
+        if (name.find("per_layer_token_embd") != std::string::npos) {
+            argus_moe_advise_range(t->data, ggml_nbytes(t), false, false, true, false, false);
+            continue;
+        }
         if (name.compare(0, 4, "blk.") == 0) {
             const int il = std::atoi(name.c_str() + 4);
             if (il >= n_layer) { continue; }
@@ -412,6 +416,32 @@ void argus_moe_drop_tensor_pages(const ggml_tensor * t, int gguf_fd) {
     }
 #else
     (void) t; (void) gguf_fd;
+#endif
+}
+
+void argus_moe_reclaim_tensor_pages(const ggml_tensor * t) {
+#ifdef __linux__
+    if (!t || !t->data) { return; }
+    static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(t->data);
+    const size_t len = ggml_nbytes(t);
+    const uintptr_t beg = (raw + page_sz - 1) & ~(page_sz - 1);
+    const uintptr_t end = (raw + len) & ~(page_sz - 1);
+    if (end <= beg) { return; }
+    uintptr_t s = 0, e = 0;
+    off_t off = 0;
+    std::string path;
+    // Strictly require a regular file-backed VMA (never MADV_DONTNEED anonymous RAM!).
+    if (!find_regular_file_vma(t->data, s, e, off, path) || beg < s || end > e) { return; }
+    (void) madvise(reinterpret_cast<void *>(beg), end - beg, MADV_DONTNEED);
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd >= 0) {
+        const off_t f_off = off + static_cast<off_t>(beg - s);
+        (void) posix_fadvise(fd, f_off, static_cast<off_t>(end - beg), POSIX_FADV_DONTNEED);
+        close(fd);
+    }
+#else
+    (void) t;
 #endif
 }
 
