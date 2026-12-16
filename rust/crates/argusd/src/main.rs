@@ -14,7 +14,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "argusd", version = argus_core::VERSION, about = "ARGUS Rust control-plane daemon & embedded WebUI")]
+#[command(name = "argusd", version = argus_core::VERSION, about = "ARGUS native inference engine daemon and OpenAI-compatible gateway")]
 struct Cli {
     #[arg(long)]
     host: Option<String>,
@@ -26,8 +26,6 @@ struct Cli {
     config: Option<PathBuf>,
     #[arg(long)]
     runtime_dir: Option<PathBuf>,
-    #[arg(long)]
-    static_dir: Option<PathBuf>,
     /// Spawn and supervise `llama-server` directly from config.json.
     #[arg(long, default_value_t = false)]
     manage_backend: bool,
@@ -120,7 +118,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         repo_root: detect_repo_root(),
         upstream_v1,
         manage_backend: cli.manage_backend,
-        static_dir: cli.static_dir,
         disable_live_telemetry: false,
         switch_ready_timeout: Duration::from_secs(120),
     });

@@ -23,18 +23,15 @@ fi
 
 mkdir -p "$BIN_DIR" "$HOME/.argus_runtime"
 # Remove legacy symlink (e.g. old scripts/argus_ctl.sh) cleanly before installing binary
-rm -f "$BIN_DIR/argus" "$BIN_DIR/argusd" "$BIN_DIR/argus-waybar-toggle"
+rm -f "$BIN_DIR/argus" "$BIN_DIR/argusd"
 install -m 0755 "$OUT_DIR/argus" "$BIN_DIR/argus"
 install -m 0755 "$OUT_DIR/argusd" "$BIN_DIR/argusd"
-if [ -f "$SCRIPT_DIR/systemd/argus-waybar-toggle.sh" ]; then
-    install -m 0755 "$SCRIPT_DIR/systemd/argus-waybar-toggle.sh" "$BIN_DIR/argus-waybar-toggle"
-fi
 
 if [ "${ARGUS_INSTALL_SYSTEMD:-0}" = "1" ]; then
     mkdir -p "$USER_UNIT_DIR"
     cat > "$USER_UNIT_DIR/argusd.service" <<EOF
 [Unit]
-Description=ARGUS Rust Control-Plane Daemon & Embedded WebUI
+Description=ARGUS Native Inference Engine Daemon
 After=network.target
 
 [Service]

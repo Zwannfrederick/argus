@@ -229,7 +229,6 @@ async fn openai_v1_endpoints_validation_usage_tools_and_isolation() {
         repo_root: None,
         upstream_v1: format!("http://{up_addr}/v1"),
         manage_backend: false,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(5),
     })
@@ -420,7 +419,6 @@ async fn openai_backpressure_cancellation_and_internal_backend_key_isolation() {
         repo_root: None,
         upstream_v1: format!("http://{up_addr}/v1"),
         manage_backend: false,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(5),
     })
@@ -495,7 +493,6 @@ async fn openai_backpressure_cancellation_and_internal_backend_key_isolation() {
         repo_root: None,
         upstream_v1: "http://127.0.0.1:19991/v1".into(),
         manage_backend: true,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(2),
     });
@@ -592,7 +589,6 @@ async fn non_moe_model_rejects_moe_params_with_http_400_and_reports_capabilities
         repo_root: None,
         upstream_v1: format!("http://{up_addr}/v1"),
         manage_backend: false,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(5),
     })

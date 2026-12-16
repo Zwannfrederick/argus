@@ -33,7 +33,6 @@ use crate::openai::{
 use crate::supervisor::{
     ensure_valid_gguf_switch_path, probe_capabilities_from_props, ProcessSupervisor,
 };
-use crate::webui;
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -43,7 +42,6 @@ pub struct DaemonOptions {
     pub repo_root: Option<PathBuf>,
     pub upstream_v1: String,
     pub manage_backend: bool,
-    pub static_dir: Option<PathBuf>,
     pub disable_live_telemetry: bool,
     pub switch_ready_timeout: Duration,
 }
@@ -59,7 +57,6 @@ pub struct AppState {
     pub supervisor: Arc<ProcessSupervisor>,
     pub telemetry: Arc<RwLock<HostTelemetry>>,
     pub hardware_profile: Arc<HardwareProfile>,
-    pub static_dir: Option<PathBuf>,
     pub queue_permits: Arc<Semaphore>,
     pub active_requests: Arc<AtomicUsize>,
     pub slot_lock: Arc<Mutex<()>>,
@@ -108,7 +105,6 @@ impl AppState {
             supervisor,
             telemetry: Arc::new(RwLock::new(initial_tel)),
             hardware_profile: Arc::new(discover_hardware_profile(false)),
-            static_dir: opts.static_dir,
             queue_permits: Arc::new(Semaphore::new(max_q)),
             active_requests: Arc::new(AtomicUsize::new(0)),
             slot_lock: Arc::new(Mutex::new(())),
@@ -264,6 +260,16 @@ async fn api_auth_middleware(
     next.run(req).await
 }
 
+async fn engine_index() -> Json<Value> {
+    Json(json!({
+        "engine": "argus",
+        "service": "argusd",
+        "version": argus_core::VERSION,
+        "openai_base": "/v1",
+        "health": "/health"
+    }))
+}
+
 pub fn build_router(state: AppState) -> Router {
     let api_routes = Router::new()
         .route("/api/status", get(api_status))
@@ -287,8 +293,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
-        .route("/", get(webui::index_page))
-        .route("/static/{file}", get(webui::static_asset))
+        .route("/", get(engine_index))
         .merge(api_routes)
         .with_state(state)
 }

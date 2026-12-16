@@ -9,11 +9,10 @@ mod profile;
 mod replay;
 mod replay_trace;
 mod tuner;
-mod waybar;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, P3BuffersSetting};
@@ -457,16 +456,8 @@ async fn main() {
             0
         }
 
-        Commands::Status {
-            json: as_json,
-            waybar: as_waybar,
-        } => {
+        Commands::Status { json: as_json } => {
             let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
-            if as_waybar {
-                let wb = waybar::query_waybar_status(&cfg, &rt_dir).await;
-                println!("{}", serde_json::to_string(&wb).unwrap());
-                std::process::exit(0);
-            }
             let gw_pid = read_live_pid(&rt_dir.join("gateway.pid"));
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
             let url = format!("http://{}:{}/api/status", cfg.host, cfg.port);
@@ -542,20 +533,6 @@ async fn main() {
                     println!("{}", tail_file(&rt_dir.join("llama-server.log"), lines));
                 }
             }
-            0
-        }
-
-        Commands::Web { port } => {
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
-            let p = port.unwrap_or(cfg.port);
-            let url = format!("http://{}:{p}", cfg.host);
-            println!("ARGUS WebUI: {url}");
-            let _ = Command::new("xdg-open")
-                .arg(&url)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
             0
         }
 

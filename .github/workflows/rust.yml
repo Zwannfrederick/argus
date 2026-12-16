@@ -35,12 +35,6 @@ jobs:
       - name: Build native binaries
         run: cargo build --manifest-path rust/Cargo.toml --release --bins
 
-      - name: WebUI Markdown XSS tests (Node)
-        run: |
-          node --check rust/crates/argusd/assets/markdown.js
-          node --check rust/crates/argusd/assets/app.js
-          node tests/webui_markdown_xss.test.mjs
-
       - name: Clean zero-Python environment smoke test
         run: |
           set -euo pipefail
@@ -69,8 +63,7 @@ jobs:
               sleep 0.2
             done
             curl -fsS http://127.0.0.1:18891/health | grep -q "\"service\":\"argusd\""
-            curl -fsS http://127.0.0.1:18891/ | grep -q "vram-profile-select"
-            curl -fsS http://127.0.0.1:18891/static/markdown.js >/dev/null
+            curl -fsS http://127.0.0.1:18891/ | grep -q "\"engine\":\"argus\""
             kill -TERM "$DPID"
             wait "$DPID"
           '

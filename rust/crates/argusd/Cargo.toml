@@ -5,13 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "ARGUS Rust control-plane daemon: process supervisor, hardware telemetry, HTTP/SSE proxy, and embedded WebUI"
+description = "ARGUS Rust inference engine daemon: process supervisor, hardware telemetry, and OpenAI-compatible HTTP/SSE gateway"
 
 [dependencies]
 argus-core.workspace = true
-base64 = "0.22"
-quick-xml = "0.41"
-zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true

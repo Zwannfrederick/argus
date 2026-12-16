@@ -121,7 +121,6 @@ async fn caches_hit_and_invalidate_on_file_update_lora_mutation_and_model_switch
         repo_root: None,
         upstream_v1: format!("http://{up_addr}/v1"),
         manage_backend: false,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(5),
     });

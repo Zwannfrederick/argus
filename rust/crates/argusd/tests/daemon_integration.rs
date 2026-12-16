@@ -155,7 +155,7 @@ async fn spawn_argusd(opts: DaemonOptions) -> (SocketAddr, AppState) {
 }
 
 #[tokio::test]
-async fn sse_chat_lora_isolation_kv_invalidation_and_embedded_webui() {
+async fn sse_chat_lora_isolation_kv_invalidation_and_engine_index() {
     let tmp = TempDir::new().unwrap();
     let (up_addr, up_state) = spawn_mock_upstream(0).await;
     let cfg = ArgusConfig {
@@ -170,7 +170,6 @@ async fn sse_chat_lora_isolation_kv_invalidation_and_embedded_webui() {
         repo_root: None,
         upstream_v1: format!("http://{up_addr}/v1"),
         manage_backend: false,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(5),
     })
@@ -179,52 +178,12 @@ async fn sse_chat_lora_isolation_kv_invalidation_and_embedded_webui() {
     let base = format!("http://{gw_addr}");
     let client = reqwest::Client::new();
 
-    // 1. Embedded WebUI assets work with zero Python and include build-version cache busting
+    // 1. Engine root returns pure JSON discovery metadata (no embedded WebUI shell)
     let idx = client.get(format!("{base}/")).send().await.unwrap();
     assert_eq!(idx.status(), StatusCode::OK);
-    assert_eq!(
-        idx.headers()
-            .get(reqwest::header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("no-store")
-    );
-    let idx_html = idx.text().await.unwrap();
-    let tag = argusd::webui::embedded_asset_version();
-    assert!(idx_html.contains("ARGUS"));
-    assert!(idx_html.contains(&format!("/static/styles.css?v={tag}")));
-    assert!(idx_html.contains(&format!("/static/markdown.js?v={tag}")));
-    assert!(idx_html.contains(&format!("/static/app.js?v={tag}")));
-    assert_eq!(
-        client
-            .get(format!("{base}/static/markdown.js?v={tag}"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
-    let app_resp = client
-        .get(format!("{base}/static/app.js?v={tag}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(app_resp.status(), StatusCode::OK);
-    assert_eq!(
-        app_resp
-            .headers()
-            .get(reqwest::header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("no-cache")
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/static/missing.js"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    let idx_val: Value = idx.json().await.unwrap();
+    assert_eq!(idx_val["engine"], "argus");
+    assert_eq!(idx_val["openai_base"], "/v1");
 
     // 2. Auth enforcement on /api/*
     assert_eq!(
@@ -326,7 +285,6 @@ async fn backpressure_queue_limit_and_stop_cancellation() {
         repo_root: None,
         upstream_v1: format!("http://{up_addr}/v1"),
         manage_backend: false,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(5),
     })
@@ -414,7 +372,6 @@ async fn managed_switch_rollback_and_crash_backoff_limit() {
         repo_root: None,
         upstream_v1: "http://127.0.0.1:19876/v1".into(),
         manage_backend: true,
-        static_dir: None,
         disable_live_telemetry: true,
         switch_ready_timeout: Duration::from_secs(2),
     })
@@ -468,110 +425,4 @@ async fn managed_switch_rollback_and_crash_backoff_limit() {
         reached_error,
         "watchdog did not reach Error state after exceeding max_restarts"
     );
-}
-
-#[tokio::test]
-async fn attached_document_chat_is_text_only_local_and_uncached() {
-    use base64::Engine;
-    use std::io::{Cursor, Write};
-    let tmp = TempDir::new().unwrap();
-    let (upstream, captured) = spawn_mock_upstream(0).await;
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    writer
-        .start_file(
-            "word/document.xml",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
-    writer.write_all(br#"<w:document xmlns:w="urn:test"><w:body><w:p><w:r><w:t>LOCAL_DOC_MARKER</w:t></w:r></w:p></w:body></w:document>"#).unwrap();
-    let base64 =
-        base64::engine::general_purpose::STANDARD.encode(writer.finish().unwrap().into_inner());
-    let request = json!({
-        "messages": [{"role":"user","content":"Belgede ne var?"}],
-        "document": {"name":"rapor.docx","base64":base64},
-        "web_search":true
-    });
-    for managed in [true, false] {
-        let (daemon, _) = spawn_argusd(DaemonOptions {
-            config: ArgusConfig {
-                llama_server_port: upstream.port(),
-                ..Default::default()
-            },
-            config_path: tmp.path().join("cfg"),
-            runtime_dir: tmp.path().to_path_buf(),
-            repo_root: None,
-            upstream_v1: format!("http://{upstream}/v1"),
-            manage_backend: managed,
-            static_dir: None,
-            disable_live_telemetry: true,
-            switch_ready_timeout: Duration::from_secs(2),
-        })
-        .await;
-        let client = reqwest::Client::new();
-        let result = client
-            .post(format!("http://{daemon}/api/chat"))
-            .json(&request)
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        if managed {
-            assert!(result.contains("event: token"), "{result}");
-            assert!(!result.contains("web_searching"), "{result}");
-            let posted = captured.posted_chats.lock().await;
-            assert_eq!(posted.len(), 1);
-            assert_eq!(posted[0]["cache_prompt"], false);
-            assert!(posted[0]["messages"][0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("[Word paragraf 1]\nLOCAL_DOC_MARKER"));
-            assert!(posted[0].get("document").is_none());
-            assert!(
-                posted[0].get("tools").is_none(),
-                "document chat must never expose web tools"
-            );
-        } else {
-            assert!(result.contains("yalnızca yerel"), "{result}");
-            assert_eq!(captured.posted_chats.lock().await.len(), 1);
-        }
-    }
-
-    // Positive control: an ordinary (non-document) web_search=true turn exposes OpenAI tools.
-    let (daemon_ord, _) = spawn_argusd(DaemonOptions {
-        config: ArgusConfig {
-            llama_server_port: upstream.port(),
-            ..Default::default()
-        },
-        config_path: tmp.path().join("cfg_ord"),
-        runtime_dir: tmp.path().to_path_buf(),
-        repo_root: None,
-        upstream_v1: format!("http://{upstream}/v1"),
-        manage_backend: true,
-        static_dir: None,
-        disable_live_telemetry: true,
-        switch_ready_timeout: Duration::from_secs(2),
-    })
-    .await;
-    let ord_res = reqwest::Client::new()
-        .post(format!("http://{daemon_ord}/api/chat"))
-        .json(&json!({
-            "messages": [{"role": "user", "content": "Rust 1.90 yenilikleri nedir?"}],
-            "web_search": true
-        }))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(ord_res.contains("event: token"), "{ord_res}");
-    let posted = captured.posted_chats.lock().await;
-    assert_eq!(posted.len(), 2);
-    assert_eq!(posted[1]["tool_choice"], "auto");
-    let tools = posted[1]["tools"].as_array().expect("OpenAI tools array");
-    assert_eq!(tools.len(), 2);
-    assert_eq!(tools[0]["function"]["name"], "web_search");
-    assert_eq!(tools[1]["function"]["name"], "web_fetch");
 }

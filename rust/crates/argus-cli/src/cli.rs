@@ -105,9 +105,6 @@ pub enum Commands {
     Status {
         #[arg(long, default_value_t = false)]
         json: bool,
-        /// Emit Waybar custom-module JSON (short timeout, never wakes D3cold GPU).
-        #[arg(long, default_value_t = false)]
-        waybar: bool,
     },
     /// Simulate P1 VRAM/RAM budget and llama-server launch plan without starting GPU processes.
     Plan {
@@ -298,11 +295,6 @@ pub enum Commands {
         url: Option<String>,
         #[arg(long, env = "ARGUS_API_TOKEN")]
         api_token: Option<String>,
-    },
-    /// Open the embedded bare WebUI in the default browser.
-    Web {
-        #[arg(long)]
-        port: Option<u16>,
     },
     /// List discovered local GGUF models.
     #[command(visible_alias = "ls")]
