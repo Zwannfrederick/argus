@@ -103,6 +103,7 @@ fn build_qwen4_sharded_fixture(dir: &Path) -> std::path::PathBuf {
         ("split.no", KvVal::U32(0)),
         ("split.count", KvVal::U32(2)),
         ("qwen4exp.block_count", KvVal::U32(40)),
+        ("qwen4exp.context_length", KvVal::U32(1_048_576)),
         ("qwen4exp.embedding_length", KvVal::U32(2048)),
         ("qwen4exp.embedding_length_per_layer", KvVal::U32(256)),
         ("qwen4exp.full_attention_interval", KvVal::U32(4)),
@@ -531,6 +532,7 @@ fn calibrated_r2_gpu_moe_first_and_sidecar_mtp_vram_accounting() {
     let kvs = vec![
         ("general.architecture", KvVal::Str("qwen4exp")),
         ("qwen4exp.block_count", KvVal::U32(40)),
+        ("qwen4exp.context_length", KvVal::U32(1_048_576)),
         ("qwen4exp.embedding_length", KvVal::U32(2048)),
         ("qwen4exp.embedding_length_per_layer", KvVal::U32(256)),
         ("qwen4exp.full_attention_interval", KvVal::U32(4)),
@@ -1005,5 +1007,128 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
             .unwrap_err()
             .to_string()
             .contains("layout could not be read")
+    );
+}
+
+#[test]
+fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
+    use argus_core::config::AUTO_NUM_CTX;
+    use argus_core::telemetry::GpuDeviceMetrics;
+
+    let tmp = TempDir::new().unwrap();
+    let qwen4 = build_qwen4_sharded_fixture(tmp.path());
+
+    // 1. P0-1: Suspended CUDA dGPU + active Intel Vulkan UMA must NEVER plan CUDA with Intel's 8 GiB UMA!
+    let hybrid_d3cold_gpu = GpuTelemetry {
+        available: true,
+        all_suspended: false,
+        source: "vulkan-uma".into(),
+        gpus: vec![
+            GpuDeviceMetrics {
+                index: 0,
+                bus_id: "0000:00:02.0".into(),
+                name: "Intel iGPU".into(),
+                backend: GpuBackendKind::Vulkan,
+                supported_backends: vec![GpuBackendKind::Vulkan],
+                is_unified_memory: true,
+                runtime_status: "active".into(),
+                used_mib: 8_000.0,
+                free_mib: 8_100.0,
+                total_mib: 16_100.0,
+                utilization_pct: 50.0,
+                temperature_c: None,
+            },
+            GpuDeviceMetrics {
+                index: 1,
+                bus_id: "0000:01:00.0".into(),
+                name: "NVIDIA GPU (0000:01:00.0) [D3cold]".into(),
+                backend: GpuBackendKind::Cuda,
+                supported_backends: Vec::new(),
+                is_unified_memory: false,
+                runtime_status: "suspended".into(),
+                used_mib: 0.0,
+                free_mib: 0.0,
+                total_mib: 0.0,
+                utilization_pct: 0.0,
+                temperature_c: None,
+            },
+        ],
+        used_mib: 8_000.0,
+        free_mib: 8_100.0,
+        total_mib: 16_100.0,
+        utilization_pct: 50.0,
+        gpu_name: "Intel iGPU".into(),
+    };
+    let cuda_cfg = ArgusConfig {
+        llama_server_model: Some(qwen4.to_string_lossy().into_owned()),
+        device_mode: "cuda".into(),
+        num_ctx: 16_384,
+        kv_cache_type: "q8_0".into(),
+        ..Default::default()
+    };
+    let d3cold_err = plan_llama_server_launch(&cuda_cfg, &hybrid_d3cold_gpu, Some(24_000.0), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        d3cold_err.contains("D3cold"),
+        "explicit --device cuda must refuse suspended dGPU instead of inheriting Intel UMA: {d3cold_err}"
+    );
+
+    // 2. P0-2 + P0-3: On constrained 4 GB discrete GPU + 18 GiB available RAM desktop with libargus,
+    //    Qwen4 (mmap) MUST be admitted (not blocked by anonymous RAM guard) and `--num-ctx auto`
+    //    MUST halve context to stay on fast GPU KV whenever 32K would spill to `-nkvo`!
+    let fake_bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    let fake_bin = fake_bin_dir.join("llama-server");
+    let mut fake_bytes = b"#!/bin/sh\n# ARGUS_AUTO --lazy-mode\n".to_vec();
+    fake_bytes.resize(4096, b' ');
+    fs::write(&fake_bin, fake_bytes).unwrap();
+    let lay = inspect_gguf_layout(&qwen4, false).unwrap();
+    let kv_16k_q8 = (16_384.0 * (lay.kv_elems_per_token as f64) * 1.0625) / 1_048_576.0;
+    let tight_vram = lay.gpu_non_moe_mib
+        + 350.0
+        + lay.capabilities.recurrent_state_mib(1)
+        + kv_16k_q8
+        + 512.0
+        + 32.0;
+    let rtx_tight = GpuTelemetry::simulated(tight_vram, GpuBackendKind::Cuda, false);
+    let qwen4_auto_q8 = ArgusConfig {
+        llama_server_bin: Some(fake_bin.to_string_lossy().into_owned()),
+        llama_server_model: Some(qwen4.to_string_lossy().into_owned()),
+        device_mode: "cuda".into(),
+        num_ctx: AUTO_NUM_CTX,
+        kv_cache_type: "q8_0".into(),
+        ..Default::default()
+    };
+    let plan_q8 = plan_llama_server_launch(&qwen4_auto_q8, &rtx_tight, Some(18_000.0), None)
+        .expect("17.3 GiB mmap Qwen4 must boot on 18 GiB available desktop RAM");
+    assert!(
+        plan_q8.has_libargus,
+        "fake libargus binary must enable S1 tier path"
+    );
+    let pl_q8 = plan_q8.placement.as_ref().unwrap();
+    assert!(
+        pl_q8.kv_offload,
+        "Qwen4 auto q8_0 must keep GPU KV (avoid -nkvo prefill trap)"
+    );
+    assert_eq!(pl_q8.load_mode.as_deref(), Some("mmap"));
+    assert_eq!(
+        plan_q8.effective_memory_config.as_ref().unwrap().num_ctx,
+        16_384
+    );
+
+    let qwen4_auto_f16 = ArgusConfig {
+        kv_cache_type: "auto".into(),
+        ..qwen4_auto_q8
+    };
+    let plan_f16 = plan_llama_server_launch(&qwen4_auto_f16, &rtx_tight, Some(18_000.0), None)
+        .expect("Qwen4 auto f16 must halve ctx cleanly to GPU KV");
+    assert!(
+        plan_f16.placement.as_ref().unwrap().kv_offload,
+        "Qwen4 auto f16 must halve ctx to stay on GPU KV instead of 5.8 tok/s -nkvo prefill"
+    );
+    assert_eq!(
+        plan_f16.effective_memory_config.as_ref().unwrap().num_ctx,
+        8_192
     );
 }

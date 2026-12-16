@@ -179,6 +179,20 @@ pub fn plan_llama_server_launch(
                     "Auto Memory Config could not establish a validated placement. Choose explicit context and KV settings.".into()
                 ));
             }
+            // Non-P3 heterogeneous MoE models (e.g. Qwen4 QSA) suffer severe CPU prefill collapse
+            // under `-nkvo` at long prompts (`5.8 tok/s` measured). When `--num-ctx auto` is active
+            // and `--kv-offload` was not explicitly forced off, halve context first to keep GPU KV.
+            if auto_context
+                && cfg.kv_offload.resolve_explicit().is_none()
+                && ctx > 4096
+                && plan.placement.as_ref().is_some_and(|p| {
+                    p.mode == PlacementMode::HeteroMoe && !p.p3_enabled && !p.kv_offload
+                })
+            {
+                return Err(ArgusError::MemoryBudget(format!(
+                    "Non-P3 MoE spilled KV to host (-nkvo) at ctx={ctx}; reducing context to preserve GPU KV prefill speed."
+                )));
+            }
             Ok(plan)
         },
     )?;
@@ -228,20 +242,31 @@ fn plan_launch_once(
         Some(b) => b,
         None => gpu.primary_backend(),
     };
-    let effective_free_vram_mib = if active_backend == GpuBackendKind::CpuOnly {
-        0.0
+    let (effective_free_vram_mib, effective_uma) = if active_backend == GpuBackendKind::CpuOnly {
+        (0.0, false)
     } else if let Some(dev) = selected_gpu {
-        dev.free_mib
+        (dev.free_mib, dev.is_unified_memory)
+    } else if explicit_backend.is_some() {
+        // Explicit backend (e.g. `--device cuda`) had no active matching GPU. Never fall through
+        // to an unrelated iGPU/UMA device's VRAM budget (e.g. Intel Iris Xe 8 GiB for a 4 GiB dGPU).
+        if gpu
+            .gpus
+            .iter()
+            .any(|g| g.backend == active_backend && g.runtime_status == "suspended")
+        {
+            return Err(ArgusError::InvalidConfig(format!(
+                "Requested backend '{}' GPU is suspended (D3cold) with no live VRAM telemetry; wake the GPU or pass --free-vram-mib.",
+                active_backend.as_str()
+            )));
+        }
+        (0.0, false)
     } else if gpu.available {
-        gpu.free_mib
+        (gpu.free_mib, gpu.is_unified_memory())
     } else {
-        0.0
+        (0.0, false)
     };
     let effective_gpu_usable =
         active_backend != GpuBackendKind::CpuOnly && effective_free_vram_mib > 0.0;
-    let effective_uma = selected_gpu
-        .map(|d| d.is_unified_memory)
-        .unwrap_or_else(|| gpu.is_unified_memory());
 
     let argus_default_bin = default_argus_llama_server_for_backend(Some(active_backend), repo_root);
     let binary = resolve_llama_server_binary_for_backend(

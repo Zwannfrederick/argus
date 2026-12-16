@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef __linux__
@@ -113,22 +114,41 @@ size_t query_mem_available_bytes() {
 void reclaim_non_host_gguf_pages(const ArgusNamedTensors & model_tensors, int n_layer, const void * sample_host_ptr) {
 #ifdef __linux__
     if (!sample_host_ptr) { return; }
-    static uintptr_t last_reclaimed_vma = 0;
+    static std::unordered_set<uintptr_t> reclaimed_vmas;
     static const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    uintptr_t vma_start = 0, vma_end = 0;
-    off_t vma_off = 0;
-    std::string vma_path;
-    if (!find_regular_file_vma(sample_host_ptr, vma_start, vma_end, vma_off, vma_path) ||
-        vma_end <= vma_start || vma_start == last_reclaimed_vma) {
-        return;
-    }
-    last_reclaimed_vma = vma_start;
-    moe_vma_start = vma_start;
-    moe_vma_end   = vma_end;
-    moe_vma_off   = vma_off;
-    moe_vma_path  = vma_path;
 
-    std::vector<std::pair<uintptr_t, uintptr_t>> host_ranges;
+    struct VmaBucket {
+        uintptr_t start = 0;
+        uintptr_t end = 0;
+        off_t off = 0;
+        std::string path;
+        std::vector<std::pair<uintptr_t, uintptr_t>> host_ranges;
+    };
+    std::unordered_map<uintptr_t, VmaBucket> vmas;
+    auto ensure_vma = [&](const void * ptr) -> VmaBucket * {
+        uintptr_t s = 0, e = 0;
+        off_t off = 0;
+        std::string path;
+        if (!find_regular_file_vma(ptr, s, e, off, path) || e <= s) { return nullptr; }
+        auto it = vmas.find(s);
+        if (it == vmas.end()) {
+            VmaBucket b{};
+            b.start = s;
+            b.end = e;
+            b.off = off;
+            b.path = std::move(path);
+            it = vmas.emplace(s, std::move(b)).first;
+        }
+        return &it->second;
+    };
+
+    if (VmaBucket * primary = ensure_vma(sample_host_ptr)) {
+        moe_vma_start = primary->start;
+        moe_vma_end   = primary->end;
+        moe_vma_off   = primary->off;
+        moe_vma_path  = primary->path;
+    }
+
     for (const auto & [name, t] : model_tensors) {
         if (!t || !t->data || (t->buffer && !ggml_backend_buffer_is_host(t->buffer))) { continue; }
         // Never interfere with lazy-mmap PLE/N-gram tables (e.g. Qwen4 per_layer_token_embd.weight).
@@ -139,48 +159,63 @@ void reclaim_non_host_gguf_pages(const ArgusNamedTensors & model_tensors, int n_
         }
         const uintptr_t raw = reinterpret_cast<uintptr_t>(t->data);
         const size_t len = ggml_nbytes(t);
-        if (raw >= vma_start && raw + len <= vma_end) {
+        VmaBucket * bucket = nullptr;
+        for (auto & kv : vmas) {
+            if (raw >= kv.second.start && raw + len <= kv.second.end) {
+                bucket = &kv.second;
+                break;
+            }
+        }
+        if (!bucket) {
+            bucket = ensure_vma(t->data);
+        }
+        if (bucket && raw >= bucket->start && raw + len <= bucket->end) {
             const uintptr_t beg = raw & ~(page_sz - 1);
             const uintptr_t end = (raw + len + page_sz - 1) & ~(page_sz - 1);
-            host_ranges.emplace_back(beg, end);
-        }
-    }
-    std::sort(host_ranges.begin(), host_ranges.end());
-    std::vector<std::pair<uintptr_t, uintptr_t>> merged;
-    for (const auto & r : host_ranges) {
-        if (merged.empty() || r.first > merged.back().second) {
-            merged.push_back(r);
-        } else {
-            merged.back().second = std::max(merged.back().second, r.second);
+            bucket->host_ranges.emplace_back(beg, end);
         }
     }
 
-    const int fd = !vma_path.empty() ? open(vma_path.c_str(), O_RDONLY) : -1;
-    uintptr_t cur = vma_start;
     size_t reclaimed_bytes = 0;
-    for (const auto & r : merged) {
-        if (r.first > cur && r.first - cur >= page_sz) {
-            const size_t gap = r.first - cur;
+    for (auto & kv : vmas) {
+        VmaBucket & b = kv.second;
+        if (!reclaimed_vmas.insert(b.start).second) { continue; }
+        std::sort(b.host_ranges.begin(), b.host_ranges.end());
+        std::vector<std::pair<uintptr_t, uintptr_t>> merged;
+        for (const auto & r : b.host_ranges) {
+            if (merged.empty() || r.first > merged.back().second) {
+                merged.push_back(r);
+            } else {
+                merged.back().second = std::max(merged.back().second, r.second);
+            }
+        }
+        const int fd = !b.path.empty() ? open(b.path.c_str(), O_RDONLY) : -1;
+        uintptr_t cur = b.start;
+        for (const auto & r : merged) {
+            if (r.first > cur && r.first - cur >= page_sz) {
+                const size_t gap = r.first - cur;
+                (void) madvise(reinterpret_cast<void *>(cur), gap, MADV_DONTNEED);
+                if (fd >= 0) {
+                    (void) posix_fadvise(fd, b.off + static_cast<off_t>(cur - b.start), static_cast<off_t>(gap), POSIX_FADV_DONTNEED);
+                }
+                reclaimed_bytes += gap;
+            }
+            cur = std::max(cur, r.second);
+        }
+        if (b.end > cur && b.end - cur >= page_sz) {
+            const size_t gap = b.end - cur;
             (void) madvise(reinterpret_cast<void *>(cur), gap, MADV_DONTNEED);
             if (fd >= 0) {
-                (void) posix_fadvise(fd, vma_off + static_cast<off_t>(cur - vma_start), static_cast<off_t>(gap), POSIX_FADV_DONTNEED);
+                (void) posix_fadvise(fd, b.off + static_cast<off_t>(cur - b.start), static_cast<off_t>(gap), POSIX_FADV_DONTNEED);
             }
             reclaimed_bytes += gap;
         }
-        cur = std::max(cur, r.second);
+        if (fd >= 0) { close(fd); }
     }
-    if (vma_end > cur && vma_end - cur >= page_sz) {
-        const size_t gap = vma_end - cur;
-        (void) madvise(reinterpret_cast<void *>(cur), gap, MADV_DONTNEED);
-        if (fd >= 0) {
-            (void) posix_fadvise(fd, vma_off + static_cast<off_t>(cur - vma_start), static_cast<off_t>(gap), POSIX_FADV_DONTNEED);
-        }
-        reclaimed_bytes += gap;
-    }
-    if (fd >= 0) { close(fd); }
     argus_telemetry_state().ram_reclaimed_bytes.store(reclaimed_bytes, std::memory_order_relaxed);
     if (reclaimed_bytes > 0) {
-        std::fprintf(stderr, "ARGUS Hetero Mem: reclaimed %.1f MiB of non-active GGUF pages\n", reclaimed_bytes / 1048576.0);
+        std::fprintf(stderr, "ARGUS Hetero Mem: reclaimed %.1f MiB of non-active GGUF pages across %zu shard(s)\n",
+                     reclaimed_bytes / 1048576.0, vmas.size());
     }
 #else
     (void) model_tensors; (void) n_layer; (void) sample_host_ptr;
@@ -560,7 +595,9 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
             }
             return;
         }
-        if (sample_host_ptr && moe_is_file_mapped) { reclaim_non_host_gguf_pages(model_tensors, max_il, sample_host_ptr); }
+        if (sample_host_ptr && moe_is_file_mapped && cfg.dynamic_ram) {
+            reclaim_non_host_gguf_pages(model_tensors, max_il, sample_host_ptr);
+        }
         if (!cfg.madv_random) {
             const bool use_seq = (cfg.mmap_policy == 2);
             size_t count = 0, total_bytes = 0;

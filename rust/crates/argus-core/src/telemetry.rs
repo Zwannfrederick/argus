@@ -451,16 +451,16 @@ pub fn collect_gpu_telemetry_with_paths(
     // No usable profile from NVML/amdgpu/Vulkan ICD. Check NVIDIA D3cold or nvidia-smi fallback.
     if !nv_pci_devs.is_empty() {
         let any_suspended = nv_pci_devs.iter().any(|d| d.runtime_status == "suspended");
-        let queryable = nv_pci_devs.iter().any(|d| {
-            d.runtime_status == "active" || (allow_wake && d.runtime_status != "suspended")
-        });
+        let queryable = nv_pci_devs
+            .iter()
+            .any(|d| d.runtime_status == "active" || allow_wake);
         if !queryable {
             debug!(
                 "all discovered NVIDIA GPUs are suspended (D3cold); skipping NVML and nvidia-smi"
             );
             return GpuTelemetry::suspended(&nv_pci_devs);
         }
-        if !any_suspended {
+        if !any_suspended || allow_wake {
             if let Some(smi_devs) = query_nvidia_smi_fallback() {
                 let metrics: Vec<GpuDeviceMetrics> = smi_devs
                     .iter()

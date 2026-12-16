@@ -239,9 +239,7 @@ pub fn discover_gpus_with_paths(
             .unwrap_or_else(|_| "unknown".into());
         let (max_speed, max_width, cur_speed, cur_width) = read_pcie_link(&dev);
 
-        if vendor_id == "0x10de"
-            && (runtime_status == "active" || (allow_wake && runtime_status != "suspended"))
-        {
+        if vendor_id == "0x10de" && (runtime_status == "active" || allow_wake) {
             queryable_nv_buses.push(bus_id.clone());
         }
         raw_gpus.push(RawPciGpu {

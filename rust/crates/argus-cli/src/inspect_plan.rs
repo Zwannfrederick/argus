@@ -196,7 +196,8 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
                 .unwrap_or(argus_core::hw_discovery::GpuBackendKind::Cuda);
         GpuTelemetry::simulated(fv, sim_backend, false)
     } else {
-        collect_host_telemetry(false).gpu
+        let allow_wake = !cfg.device_mode.eq_ignore_ascii_case("cpu");
+        collect_host_telemetry(allow_wake).gpu
     };
     let ram_mib = args
         .free_ram_mib

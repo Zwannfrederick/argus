@@ -420,7 +420,20 @@ pub fn validate_memory_admission(
         } else {
             0.0
         };
-        validate_host_ram_admission(avail_ram, plan.host_weights_mib, host_kv_mib, uma_vram_mib)?;
+        // Clean file-backed `mmap` weights on discrete/CPU hosts are demand-paged and reclaimable
+        // by the OS page cache, unlike anonymous `CPU_REPACK` (`load_mode=none`), KV cache, or UMA
+        // buffers. Requiring 85% weight working-set residency + full non-reclaimable KV/runtime
+        // preserves hard OOM rejection while letting 17 GiB mmap models boot on 32 GiB desktops
+        // with ~18 GiB MemAvailable.
+        let is_file_backed_mmap = plan.load_mode.as_deref() == Some("mmap")
+            && plan.memory_regime != MemoryRegime::R4UnifiedUma
+            && plan.host_weights_mib > 0.0;
+        let effective_weights_mib = if is_file_backed_mmap {
+            plan.host_weights_mib * 0.85
+        } else {
+            plan.host_weights_mib
+        };
+        validate_host_ram_admission(avail_ram, effective_weights_mib, host_kv_mib, uma_vram_mib)?;
     }
     Ok(())
 }
