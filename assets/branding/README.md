@@ -1,41 +1,32 @@
 # Zwaan Labs Branding Assets
 
-> **Status (`VERIFIED`):** The canonical user-selected white swan mascot source asset is **not present in this repository** yet.
-> Per Zwaan Labs branding standards, no fabricated swan illustration was invented, and no raster image was embedded inside an SVG.
-> [`zwaan-placeholder.svg`](zwaan-placeholder.svg) is a clearly labeled temporary geometric placeholder (`Z` monogram + brand palette) used until the canonical mascot source is committed.
+## Brand Identity
 
-## Brand Identity Specification
+- **Mascot**: Friendly white swan with deep navy outlines (`#0A1633`), white primary body (`#FFFFFF`), soft periwinkle blue accents (`#A8BDF0`), warm cheek blush, and bright orange beak (`#F7932E`).
+- **Design rules**:
+  - Preserve the original swan mascot illustration cleanly without replacing it with monogram placeholders.
+  - Never wrap a raster PNG inside an `<svg>` `<image>` tag and present it as a vector asset.
+  - Ensure clear readability on both GitHub Light (`#FFFFFF`) and GitHub Dark (`#0D1117`) themes.
 
-- **Mascot:** Friendly white swan
-- **Palette:**
-  - Deep navy outlines: `#0F2942`
-  - Primary body: `#FFFFFF` / `#F8FAFC`
-  - Soft blue accents: `#60A5FA`
-  - Orange beak: `#F97316`
-- **Style:** Minimal, recognizable, approachable, legible at both `32×32` favicon size and `1280×640` GitHub social preview size on light and dark GitHub themes.
+## Asset Inventory
 
-## Target Asset Inventory
+| File | Dimensions / Format | Status | Notes |
+| --- | --- | --- | --- |
+| `zwaan.png` | 1254x1254 RGBA PNG | **Present (VERIFIED)** | Canonical user-provided swan mascot with transparent background |
+| `icon-32.png` | 32x32 RGBA PNG | **Present (VERIFIED)** | Generated via `tools/branding/generate_variants.py` |
+| `icon-64.png` | 64x64 RGBA PNG | **Present (VERIFIED)** | Generated via `tools/branding/generate_variants.py` |
+| `icon-128.png` | 128x128 RGBA PNG | **Present (VERIFIED)** | Generated via `tools/branding/generate_variants.py` |
+| `icon-256.png` | 256x256 RGBA PNG | **Present (VERIFIED)** | Generated via `tools/branding/generate_variants.py` |
+| `icon-512.png` | 512x512 RGBA PNG | **Present (VERIFIED)** | Generated via `tools/branding/generate_variants.py` |
+| `social-preview.png` | 1280x640 RGB PNG | **Present (VERIFIED)** | GitHub social preview card using canonical swan mascot |
+| `zwaan.svg` | True vector SVG | **Pending canonical vector source** | Intentionally omitted rather than embedding raster PNG in SVG |
+| `zwaan-light.svg` | True vector SVG (light bg) | **Pending canonical vector source** | Pending true vector illustration export |
+| `zwaan-dark.svg` | True vector SVG (dark bg) | **Pending canonical vector source** | Pending true vector illustration export |
 
-| File | Format / Dimensions | Status | Notes |
-|---|---|---|---|
-| `assets/branding/zwaan-placeholder.svg` | True vector SVG (`128×128`) | **Present (Placeholder)** | Temporary geometric placeholder until canonical mascot arrives |
-| `assets/branding/zwaan.svg` | True vector SVG | **Missing (Awaiting canonical source)** | Must be genuine vector paths—never a base64-embedded raster PNG |
-| `assets/branding/zwaan-light.svg` | True vector SVG (light GitHub theme) | **Missing (Awaiting canonical source)** | Verified contrast against `#FFFFFF` |
-| `assets/branding/zwaan-dark.svg` | True vector SVG (dark GitHub theme) | **Missing (Awaiting canonical source)** | Verified contrast against `#0D1117` |
-| `assets/branding/zwaan.png` | Raster PNG (`512×512` or master) | **Missing (Awaiting canonical source)** | High-res transparent PNG |
-| `assets/branding/icon-32.png` | Raster PNG (`32×32`) | **Missing (Generated from master)** | Generated via `tools/branding/generate_variants.py` |
-| `assets/branding/icon-64.png` | Raster PNG (`64×64`) | **Missing (Generated from master)** | Generated via `tools/branding/generate_variants.py` |
-| `assets/branding/icon-128.png` | Raster PNG (`128×128`) | **Missing (Generated from master)** | Generated via `tools/branding/generate_variants.py` |
-| `assets/branding/icon-256.png` | Raster PNG (`256×256`) | **Missing (Generated from master)** | Generated via `tools/branding/generate_variants.py` |
-| `assets/branding/icon-512.png` | Raster PNG (`512×512`) | **Missing (Generated from master)** | Generated via `tools/branding/generate_variants.py` |
-| `assets/branding/social-preview.png` | Raster PNG (`1280×640`) | **Missing (Generated from master)** | GitHub repository social preview card (Settings → Social preview) |
-
-## Generating Raster Variants from the Canonical Mascot
-
-Once the canonical high-resolution PNG (`assets/branding/zwaan.png`, ideally `>= 1024×1024` transparent RGBA) is added:
+## Regenerating Raster Variants
 
 ```bash
-python3 tools/branding/generate_variants.py --source assets/branding/zwaan.png --out-dir assets/branding
+python3 tools/branding/generate_variants.py \
+  --source assets/branding/zwaan.png \
+  --out-dir assets/branding
 ```
-
-If you also supply a true vector SVG master (`assets/branding/zwaan.svg`), add light/dark variants (`zwaan-light.svg`, `zwaan-dark.svg`) and update the image paths in `README.md`, `README_TR.md`, and `zwaan-labs/.github/profile/README.md`.
