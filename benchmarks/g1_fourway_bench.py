@@ -295,6 +295,7 @@ def main() -> int:
     ap.add_argument("--instrumented", action="store_true")
     ap.add_argument("--measure-d2h", action="store_true")
     ap.add_argument("--measure-cancel", action="store_true")
+    ap.add_argument("--balanced-order", action="store_true", help="Reverse arm execution order on odd repeats (ABBA) to cancel thermal drift")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
@@ -313,7 +314,8 @@ def main() -> int:
 
     try:
         for rep in range(args.repeats):
-            for arm in arms:
+            rep_arms = list(reversed(arms)) if (args.balanced_order and rep % 2 == 1) else list(arms)
+            for arm in rep_arms:
                 common_flags = [
                     "--model", str(args.model),
                     "--prompt-file", prompt_path,

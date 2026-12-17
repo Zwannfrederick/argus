@@ -1,0 +1,218 @@
+// Type-safe GGUF KV extractors & architecture-neutral ModelMetadata population (G2.1).
+// Checks gguf_get_kv_type() before every gguf_get_val_* call (zero GGML_ABORT possible).
+// Links ONLY against libggml-base (ZERO libllama dependency).
+
+#include "argus_gguf_internal.h"
+
+#include <limits>
+#include <utility>
+
+namespace argus::native {
+namespace detail {
+
+std::optional<std::string> safe_kv_str(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0 || gguf_get_kv_type(ctx, id) != GGUF_TYPE_STRING) { return std::nullopt; }
+    const char * s = gguf_get_val_str(ctx, id);
+    return s ? std::optional<std::string>(s) : std::nullopt;
+}
+
+std::optional<int64_t> safe_kv_i64(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0) { return std::nullopt; }
+    switch (gguf_get_kv_type(ctx, id)) {
+        case GGUF_TYPE_UINT8:  return static_cast<int64_t>(gguf_get_val_u8(ctx, id));
+        case GGUF_TYPE_INT8:   return static_cast<int64_t>(gguf_get_val_i8(ctx, id));
+        case GGUF_TYPE_UINT16: return static_cast<int64_t>(gguf_get_val_u16(ctx, id));
+        case GGUF_TYPE_INT16:  return static_cast<int64_t>(gguf_get_val_i16(ctx, id));
+        case GGUF_TYPE_UINT32: return static_cast<int64_t>(gguf_get_val_u32(ctx, id));
+        case GGUF_TYPE_INT32:  return static_cast<int64_t>(gguf_get_val_i32(ctx, id));
+        case GGUF_TYPE_INT64:  return gguf_get_val_i64(ctx, id);
+        case GGUF_TYPE_UINT64: {
+            const uint64_t v = gguf_get_val_u64(ctx, id);
+            if (v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) { return std::nullopt; }
+            return static_cast<int64_t>(v);
+        }
+        case GGUF_TYPE_BOOL:   return gguf_get_val_bool(ctx, id) ? 1 : 0;
+        default:               return std::nullopt;
+    }
+}
+
+std::optional<uint64_t> safe_kv_u64(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0) { return std::nullopt; }
+    switch (gguf_get_kv_type(ctx, id)) {
+        case GGUF_TYPE_UINT8:  return gguf_get_val_u8(ctx, id);
+        case GGUF_TYPE_UINT16: return gguf_get_val_u16(ctx, id);
+        case GGUF_TYPE_UINT32: return gguf_get_val_u32(ctx, id);
+        case GGUF_TYPE_UINT64: return gguf_get_val_u64(ctx, id);
+        case GGUF_TYPE_INT8:   { const auto v = gguf_get_val_i8(ctx, id);  return v >= 0 ? std::optional<uint64_t>(v) : std::nullopt; }
+        case GGUF_TYPE_INT16:  { const auto v = gguf_get_val_i16(ctx, id); return v >= 0 ? std::optional<uint64_t>(v) : std::nullopt; }
+        case GGUF_TYPE_INT32:  { const auto v = gguf_get_val_i32(ctx, id); return v >= 0 ? std::optional<uint64_t>(v) : std::nullopt; }
+        case GGUF_TYPE_INT64:  { const auto v = gguf_get_val_i64(ctx, id); return v >= 0 ? std::optional<uint64_t>(v) : std::nullopt; }
+        default:               return std::nullopt;
+    }
+}
+
+std::optional<double> safe_kv_f64(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0) { return std::nullopt; }
+    switch (gguf_get_kv_type(ctx, id)) {
+        case GGUF_TYPE_FLOAT32: return static_cast<double>(gguf_get_val_f32(ctx, id));
+        case GGUF_TYPE_FLOAT64: return gguf_get_val_f64(ctx, id);
+        default: {
+            if (auto iv = safe_kv_i64(ctx, key)) { return static_cast<double>(*iv); }
+            return std::nullopt;
+        }
+    }
+}
+
+std::optional<bool> safe_kv_bool(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0) { return std::nullopt; }
+    if (gguf_get_kv_type(ctx, id) == GGUF_TYPE_BOOL) {
+        return gguf_get_val_bool(ctx, id);
+    }
+    if (auto iv = safe_kv_i64(ctx, key)) {
+        return *iv != 0;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::vector<int64_t>> safe_kv_i64_array(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0 || gguf_get_kv_type(ctx, id) != GGUF_TYPE_ARRAY) { return std::nullopt; }
+    const enum gguf_type et = gguf_get_arr_type(ctx, id);
+    const size_t n = gguf_get_arr_n(ctx, id);
+    if (n > 1'000'000u) { return std::nullopt; }
+    const void * raw = gguf_get_arr_data(ctx, id);
+    if (!raw && n > 0) { return std::nullopt; }
+    std::vector<int64_t> out;
+    out.reserve(n);
+    switch (et) {
+        case GGUF_TYPE_UINT8:  { const auto * p = static_cast<const uint8_t  *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_INT8:   { const auto * p = static_cast<const int8_t   *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_UINT16: { const auto * p = static_cast<const uint16_t *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_INT16:  { const auto * p = static_cast<const int16_t  *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_UINT32: { const auto * p = static_cast<const uint32_t *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_INT32:  { const auto * p = static_cast<const int32_t  *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_INT64:  { const auto * p = static_cast<const int64_t  *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i]); break; }
+        case GGUF_TYPE_UINT64: {
+            const auto * p = static_cast<const uint64_t *>(raw);
+            for (size_t i = 0; i < n; ++i) {
+                if (p[i] > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) { return std::nullopt; }
+                out.push_back(static_cast<int64_t>(p[i]));
+            }
+            break;
+        }
+        case GGUF_TYPE_BOOL: { const auto * p = static_cast<const int8_t *>(raw); for (size_t i = 0; i < n; ++i) out.push_back(p[i] != 0 ? 1 : 0); break; }
+        default: return std::nullopt;
+    }
+    return out;
+}
+
+void populate_model_metadata(const gguf_context * gctx, uint32_t split_count, ModelMetadata & m) {
+    m.gguf_version   = gguf_get_version(gctx);
+    m.alignment      = gguf_get_alignment(gctx);
+    m.split_count    = split_count;
+    m.total_kv_pairs = static_cast<uint64_t>(gguf_get_n_kv(gctx));
+
+    if (auto s = safe_kv_str(gctx, "general.architecture"))       { m.architecture = *s; }
+    if (auto s = safe_kv_str(gctx, "general.name"))               { m.general_name = *s; }
+    if (auto s = safe_kv_str(gctx, "general.type"))               { m.general_type = *s; }
+    if (auto s = safe_kv_str(gctx, "tokenizer.chat_template"))    { m.chat_template = *s; }
+    if (auto u = safe_kv_u64(gctx, "general.file_type"))          { m.file_type = static_cast<uint32_t>(*u); }
+    if (auto u = safe_kv_u64(gctx, "general.quantization_version")) { m.quant_version = static_cast<uint32_t>(*u); }
+    if (auto i = safe_kv_i64(gctx, "tokenizer.ggml.bos_token_id"))  { m.bos_token_id = *i; }
+    if (auto i = safe_kv_i64(gctx, "tokenizer.ggml.eos_token_id"))  { m.eos_token_id = *i; }
+
+    const std::string & arch = m.architecture;
+    auto arch_key = [&](const char * suffix) -> std::string {
+        return arch.empty() ? std::string(suffix) : (arch + "." + suffix);
+    };
+    if (auto v = safe_kv_i64(gctx, arch_key("vocab_size").c_str())) {
+        m.vocab_size = *v;
+    } else {
+        const int64_t tok_id = gguf_find_key(gctx, "tokenizer.ggml.tokens");
+        if (tok_id >= 0 && gguf_get_kv_type(gctx, tok_id) == GGUF_TYPE_ARRAY) {
+            m.vocab_size = static_cast<int64_t>(gguf_get_arr_n(gctx, tok_id));
+        }
+    }
+
+    if (auto v = safe_kv_i64(gctx, arch_key("block_count").c_str()))          { m.block_count = *v; }
+    if (auto v = safe_kv_i64(gctx, arch_key("embedding_length").c_str()))     { m.embedding_length = *v; }
+    if (auto v = safe_kv_i64(gctx, arch_key("feed_forward_length").c_str()))  { m.feed_forward_length = *v; }
+    if (auto v = safe_kv_i64(gctx, arch_key("context_length").c_str()))       { m.context_length = *v; }
+    if (auto v = safe_kv_i64(gctx, arch_key("attention.head_count").c_str())) { m.head_count = *v; }
+
+    const std::string hkv_key = arch_key("attention.head_count_kv");
+    if (auto arr = safe_kv_i64_array(gctx, hkv_key.c_str())) {
+        m.head_count_kv_per_layer = std::move(*arr);
+        if (!m.head_count_kv_per_layer.empty()) {
+            m.head_count_kv = m.head_count_kv_per_layer.front();
+        }
+    } else if (auto v = safe_kv_i64(gctx, hkv_key.c_str())) {
+        m.head_count_kv = *v;
+    } else if (m.head_count > 0) {
+        m.head_count_kv = m.head_count;
+    }
+
+    const int64_t default_hd = (m.embedding_length > 0 && m.head_count > 0) ? (m.embedding_length / m.head_count) : 0;
+    m.key_length   = safe_kv_i64(gctx, arch_key("attention.key_length").c_str()).value_or(default_hd);
+    m.value_length = safe_kv_i64(gctx, arch_key("attention.value_length").c_str()).value_or(m.key_length);
+    m.sliding_window    = safe_kv_i64(gctx, arch_key("attention.sliding_window").c_str()).value_or(0);
+    m.expert_count      = safe_kv_i64(gctx, arch_key("expert_count").c_str()).value_or(0);
+    m.expert_used_count = safe_kv_i64(gctx, arch_key("expert_used_count").c_str()).value_or(0);
+    m.rms_norm_eps      = static_cast<float>(safe_kv_f64(gctx, arch_key("attention.layer_norm_rms_epsilon").c_str()).value_or(0.0));
+    m.rope_freq_base    = static_cast<float>(safe_kv_f64(gctx, arch_key("rope.freq_base").c_str()).value_or(0.0));
+    m.rope_dim_count    = safe_kv_i64(gctx, arch_key("rope.dimension_count").c_str()).value_or(m.key_length);
+
+    const bool has_ssm = safe_kv_i64(gctx, arch_key("ssm.state_size").c_str()).value_or(0) > 0
+                      || safe_kv_i64(gctx, arch_key("ssm.inner_size").c_str()).value_or(0) > 0
+                      || safe_kv_i64(gctx, arch_key("wkv.head_size").c_str()).value_or(0) > 0
+                      || safe_kv_i64(gctx, arch_key("shortconv.l_cache").c_str()).value_or(0) > 0
+                      || safe_kv_i64_array(gctx, arch_key("attention.recurrent_layers").c_str()).has_value();
+    m.has_recurrent      = has_ssm;
+    m.has_sparse_indexer = safe_kv_i64(gctx, arch_key("attention.indexer.head_count").c_str()).value_or(0) > 0
+                        || safe_kv_i64(gctx, arch_key("attention.indexer.key_length").c_str()).value_or(0) > 0;
+    m.has_per_layer_embd = safe_kv_i64(gctx, arch_key("embedding_length_per_layer").c_str()).value_or(0) > 0
+                        || safe_kv_i64(gctx, arch_key("embedding_length_per_layer_input").c_str()).value_or(0) > 0;
+}
+
+} // namespace detail
+
+bool NativeGgufModel::has_kv(const std::string & key) const {
+    return kv_store_ && kv_store_->primary && gguf_find_key(kv_store_->primary.get(), key.c_str()) >= 0;
+}
+
+std::optional<std::string> NativeGgufModel::kv_string(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_str(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+std::optional<int64_t> NativeGgufModel::kv_i64(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_i64(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+std::optional<uint64_t> NativeGgufModel::kv_u64(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_u64(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+std::optional<double> NativeGgufModel::kv_f64(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_f64(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+std::optional<bool> NativeGgufModel::kv_bool(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_bool(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+std::optional<std::vector<int64_t>> NativeGgufModel::kv_i64_array(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_i64_array(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+} // namespace argus::native

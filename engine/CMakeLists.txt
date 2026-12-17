@@ -16,6 +16,7 @@ endif()
 # G2 independent ARGUS native core: ZERO libllama include path or link dependency.
 add_library(argus_native_core SHARED
     src/argus_gguf_loader.cpp
+    src/argus_gguf_kv.cpp
     src/argus_buffer_pool.cpp
     src/argus_residency.cpp
 )
