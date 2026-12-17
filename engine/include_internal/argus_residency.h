@@ -100,9 +100,10 @@ public:
     // Strictly skips AnonRepacked / MutableRuntime / DeviceOffloaded tensors for file-reclaim operations.
     size_t apply_advice_policy(const ArgusHostMemorySnapshot & host_mem);
 
-    // Immediately reclaim clean OS page-cache pages backing DeviceOffloaded tensors (e.g. weights
-    // already copied to VRAM) using page-aligned interior MADV_DONTNEED + POSIX_FADV_DONTNEED.
-    uint64_t reclaim_offloaded_file_pages();
+    // Release process PTEs (MADV_DONTNEED) for DeviceOffloaded tensors already copied to VRAM.
+    // Only evicts global OS page cache (POSIX_FADV_DONTNEED) when `evict_os_page_cache` is true
+    // (e.g., under elevated/critical RAM pressure), preserving warm page-cache reloads otherwise.
+    uint64_t reclaim_offloaded_file_pages(bool evict_os_page_cache = false);
 
     // Under elevated/critical host RAM, PSI, or swap pressure, shed clean file-backed streaming
     // (MoE) layers starting from highest layer index until `target_reclaim_bytes` are yielded.

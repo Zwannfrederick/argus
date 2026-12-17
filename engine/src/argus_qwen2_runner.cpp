@@ -604,9 +604,12 @@ ExecResult Qwen2Runner::eval_ubatch(
         } else {
             for (int32_t i = 0; i < n_tokens; ++i) {
                 uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-                const int32_t q_pos = pos_start + i;
-                for (int32_t j = 0; j < n_kv; ++j) {
-                    row[j] = (j <= q_pos) ? h_zero : h_ninf;
+                const int32_t n_zero = std::min<int32_t>(pos_start + i + 1, n_kv);
+                if (n_zero > 0) {
+                    std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(uint16_t));
+                }
+                if (n_zero < n_kv) {
+                    std::fill_n(row + n_zero, static_cast<size_t>(n_kv - n_zero), h_ninf);
                 }
             }
             if (can_cache_decode && n_tokens == 1) {
@@ -623,9 +626,12 @@ ExecResult Qwen2Runner::eval_ubatch(
         float * mptr = pinned_mask_.as<float>();
         for (int32_t i = 0; i < n_tokens; ++i) {
             float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-            const int32_t q_pos = pos_start + i;
-            for (int32_t j = 0; j < n_kv; ++j) {
-                row[j] = (j <= q_pos) ? 0.0f : -INFINITY;
+            const int32_t n_zero = std::min<int32_t>(pos_start + i + 1, n_kv);
+            if (n_zero > 0) {
+                std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(float));
+            }
+            if (n_zero < n_kv) {
+                std::fill_n(row + n_zero, static_cast<size_t>(n_kv - n_zero), -INFINITY);
             }
         }
         cached_mask_pos_ = -2;
@@ -746,6 +752,7 @@ ExecResult Qwen2Runner::eval_tokens(
     const int32_t saved_watermark = kv_.n_used();
     const bool whole_is_overwrite = (pos_start < saved_watermark);
 
+    uint64_t sum_build = 0, sum_alloc = 0, sum_comp = 0, sum_d2h = 0;
     size_t offset = 0;
     while (offset < n_tokens) {
         const int32_t chunk = static_cast<int32_t>(
@@ -765,8 +772,16 @@ ExecResult Qwen2Runner::eval_tokens(
             }
             return r;
         }
+        sum_build += stats_.last_graph_build_us;
+        sum_alloc += stats_.last_graph_alloc_us;
+        sum_comp  += stats_.last_compute_us;
+        sum_d2h   += stats_.last_logits_d2h_us;
         offset += static_cast<size_t>(chunk);
     }
+    stats_.last_graph_build_us = sum_build;
+    stats_.last_graph_alloc_us = sum_alloc;
+    stats_.last_compute_us     = sum_comp;
+    stats_.last_logits_d2h_us  = sum_d2h;
 
     if (n_tokens == 1) {
         stats_.eval_decode_calls++;

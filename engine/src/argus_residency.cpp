@@ -51,7 +51,7 @@ size_t host_page_size() {
 
 // Reclaim strictly interior whole pages of a file-backed mmap range (never spills onto neighboring
 // tensors sharing a partial boundary page, and never touches anonymous memory).
-uint64_t reclaim_mapped_file_range(const uint8_t * ptr, uint64_t len, int fd, uint64_t file_offset) {
+uint64_t reclaim_mapped_file_range(const uint8_t * ptr, uint64_t len, int fd, uint64_t file_offset, bool evict_os_page_cache) {
 #ifdef __linux__
     if (!ptr || len == 0) { return 0; }
     const size_t ps = host_page_size();
@@ -61,14 +61,14 @@ uint64_t reclaim_mapped_file_range(const uint8_t * ptr, uint64_t len, int fd, ui
     if (end <= beg) { return 0; }
     const size_t bytes = static_cast<size_t>(end - beg);
     (void) madvise(reinterpret_cast<void *>(beg), bytes, MADV_DONTNEED);
-    if (fd >= 0) {
+    if (evict_os_page_cache && fd >= 0) {
         const uint64_t delta = static_cast<uint64_t>(beg - raw);
         (void) posix_fadvise(fd, static_cast<off_t>(file_offset + delta),
                              static_cast<off_t>(bytes), POSIX_FADV_DONTNEED);
     }
     return static_cast<uint64_t>(bytes);
 #else
-    (void) ptr; (void) len; (void) fd; (void) file_offset;
+    (void) ptr; (void) len; (void) fd; (void) file_offset; (void) evict_os_page_cache;
     return 0;
 #endif
 }
@@ -250,7 +250,7 @@ size_t ResidencyController::apply_advice_policy(const ArgusHostMemorySnapshot & 
     return advised;
 }
 
-uint64_t ResidencyController::reclaim_offloaded_file_pages() {
+uint64_t ResidencyController::reclaim_offloaded_file_pages(bool evict_os_page_cache) {
     if (!model_.is_mapped()) { return 0; }
     uint64_t reclaimed = 0;
     const auto & tensors = model_.tensors();
@@ -259,7 +259,8 @@ uint64_t ResidencyController::reclaim_offloaded_file_pages() {
         if (pol.domain != TensorMemoryDomain::DeviceOffloaded) { continue; }
         const TensorDesc & td = tensors[pol.tensor_index];
         if (const uint8_t * ptr = model_.tensor_data(td)) {
-            reclaimed += reclaim_mapped_file_range(ptr, td.nbytes, model_.shard_fd(td.shard_index), td.file_offset);
+            reclaimed += reclaim_mapped_file_range(
+                ptr, td.nbytes, model_.shard_fd(td.shard_index), td.file_offset, evict_os_page_cache);
         }
     }
     reclaimed_file_bytes_ += reclaimed;
@@ -284,7 +285,8 @@ uint64_t ResidencyController::reclaim_streaming_under_pressure(uint64_t target_r
         for (size_t idx : idxs) {
             const TensorDesc & td = tensors[idx];
             if (const uint8_t * ptr = model_.tensor_data(td)) {
-                reclaimed += reclaim_mapped_file_range(ptr, td.nbytes, model_.shard_fd(td.shard_index), td.file_offset);
+                reclaimed += reclaim_mapped_file_range(
+                    ptr, td.nbytes, model_.shard_fd(td.shard_index), td.file_offset, /*evict_os_page_cache=*/true);
             }
         }
         if (reclaimed >= target_reclaim_bytes) { break; }

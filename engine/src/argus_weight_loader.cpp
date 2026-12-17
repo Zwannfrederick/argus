@@ -374,11 +374,15 @@ MaterializeResult NativeWeightModel::materialize(
         }
     }
 
-    // ---- 3. Configure ResidencyController & reclaim offloaded file-backed host pages ----
+    // ---- 3. Configure ResidencyController & reclaim offloaded process PTEs (evict OS page cache ONLY under RAM pressure) ----
     model->residency_ = std::make_unique<ResidencyController>(*model->gguf_);
     model->residency_->configure_placement(gpu_names, anon_host_names, 0, false);
     if (options.reclaim_offloaded && !gpu_names.empty() && model->gguf_->is_mapped()) {
-        model->stats_.host_reclaimed_bytes = model->residency_->reclaim_offloaded_file_pages();
+        const ArgusHostMemorySnapshot host = argus_probe_host_memory();
+        const bool evict_page_cache =
+            (host.pressure_level() != ARGUS_PRESSURE_NORMAL) ||
+            (host.mem_available_bytes > 0 && model->stats_.gpu_alloc_bytes * 2u > host.mem_available_bytes);
+        model->stats_.host_reclaimed_bytes = model->residency_->reclaim_offloaded_file_pages(evict_page_cache);
     }
 
     model->stats_.offloaded_layers = static_cast<uint32_t>(gpu_layers);
