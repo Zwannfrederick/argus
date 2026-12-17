@@ -603,13 +603,11 @@ fn g3_native_engine_end_to_end_zero_libllama() {
     let ctx_back = thread::spawn(move || {
         let mut c = ctx;
         let mut cur = tok0;
-        let mut pos = toks.len() as i32;
-        for _ in 0..5 {
+        for pos in (toks.len() as i32..).take(5) {
             c.eval_decode(0, cur, pos, true).expect("migrated native decode");
             cur = c
                 .sample_next(-1, &SamplingParams::default(), &[])
                 .expect("migrated native sample");
-            pos += 1;
         }
         assert_eq!(c.kv_seq_pos_max(0).expect("pos_max"), (toks.len() as i32) + 4);
         c.kv_rollback(0, toks.len() as i32, -1).expect("tail rollback");
