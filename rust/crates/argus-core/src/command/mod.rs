@@ -234,9 +234,11 @@ fn plan_launch_once(
     let model_p = Path::new(model_path);
     // Resolve target backend from explicit `device_mode` (`cuda|rocm|vulkan|cpu`) or live telemetry.
     let explicit_backend = GpuBackendKind::parse_device_mode(&cfg.device_mode);
-    let selected_gpu = explicit_backend
-        .filter(|&b| b != GpuBackendKind::CpuOnly)
-        .and_then(|b| gpu.gpu_for_backend(b));
+    let selected_gpu = if explicit_backend == Some(GpuBackendKind::CpuOnly) {
+        None
+    } else {
+        gpu.select_gpu(cfg.gpu_device.as_deref(), explicit_backend)
+    };
     let active_backend = match explicit_backend {
         Some(GpuBackendKind::CpuOnly) => GpuBackendKind::CpuOnly,
         Some(b) => b,
@@ -454,7 +456,9 @@ fn plan_launch_once(
             device_mode: &cfg.device_mode,
             backend_kind: active_backend,
             is_unified_memory: effective_uma,
-            pcie_max_bw_gbs: None,
+            pcie_max_bw_gbs: selected_gpu
+                .map(|g| g.pcie_max_bw_gbs)
+                .filter(|&bw| bw > 0.0),
             explicit_n_gpu_layers: eff_ngl_override,
             free_ram_mib: effective_free_ram_mib,
             num_ctx: cfg.num_ctx,
@@ -686,6 +690,16 @@ fn plan_launch_once(
         }
     }
     if has_libargus {
+        if let Some(dev) = selected_gpu {
+            if !dev.bus_id.is_empty() && dev.bus_id != "0000:00:00.0" && dev.bus_id != "unknown" {
+                env.insert("ARGUS_DEVICE_PCI_BUS_ID".into(), dev.bus_id.clone());
+            }
+            if let Some(ref uuid) = dev.uuid {
+                if !uuid.trim().is_empty() {
+                    env.insert("ARGUS_DEVICE_UUID".into(), uuid.trim().to_string());
+                }
+            }
+        }
         if placement.use_libargus_auto {
             env.insert("ARGUS_AUTO".into(), "1".into());
             if let Some(explicit_reserve_mib) = cfg.vram_reserve_mib {

@@ -466,9 +466,9 @@ pub fn simulate_replay_suite(inp: ReplaySuiteInput<'_>) -> Result<Value, String>
         }
 
         let opp = if gross_mib > 512 {
-            "displaces_kv_mirror_and_p3_arena_on_4gb"
+            "high_vram_pressure"
         } else if gross_mib >= 256 {
-            "tight_on_4gb_reduces_kv_mirror_headroom"
+            "moderate_vram_pressure"
         } else {
             "minimal"
         };
@@ -481,7 +481,7 @@ pub fn simulate_replay_suite(inp: ReplaySuiteInput<'_>) -> Result<Value, String>
             "expert_mib": r3(inp.expert_mib),
             "cached_experts_capacity": cap,
             "cached_fraction_of_model": r4(cap as f64 / total_experts_all.max(1) as f64),
-            "fits_on_4gb_rtx3050ti": gross_mib <= 1500,
+            "fits_constrained_budget": gross_mib <= 1500,
             "vram_opportunity_cost": opp,
             "policies": policies,
         }));

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::providers::{
-    detect_vulkan_icds_from, estimate_uma_vram_from_meminfo, query_nvml_by_bus_ids,
-    read_amd_sysfs_info, read_pci_hwmon_metrics,
+    detect_vulkan_icds_from, estimate_uma_vram_from_meminfo, normalize_pci_bus_id,
+    query_nvml_by_bus_ids, read_amd_sysfs_info, read_pci_hwmon_metrics,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -79,6 +79,8 @@ impl GpuBackendKind {
 pub struct GpuProfile {
     pub index: usize,
     pub bus_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
     pub vendor_id: String,
     pub device_id: String,
     pub vendor_name: String,
@@ -265,7 +267,8 @@ pub fn discover_gpus_with_paths(
         let is_integrated = g.bus_id.starts_with("0000:00:");
         let profile = match g.vendor_id.as_str() {
             "0x10de" => {
-                if let Some(nv) = nvml_map.get(&g.bus_id.to_ascii_lowercase()) {
+                let canon_bus = normalize_pci_bus_id(&g.bus_id);
+                if let Some(nv) = nvml_map.get(&canon_bus) {
                     let cuda_ok = nv.total_mib > 0.0;
                     let mut backends = Vec::new();
                     if cuda_ok {
@@ -276,7 +279,8 @@ pub fn discover_gpus_with_paths(
                     }
                     GpuProfile {
                         index: idx,
-                        bus_id: g.bus_id,
+                        bus_id: canon_bus,
+                        uuid: nv.uuid.clone(),
                         vendor_id: g.vendor_id,
                         device_id: g.device_id,
                         vendor_name: "NVIDIA".into(),
@@ -308,7 +312,8 @@ pub fn discover_gpus_with_paths(
                     };
                     GpuProfile {
                         index: idx,
-                        bus_id: g.bus_id.clone(),
+                        bus_id: canon_bus,
+                        uuid: None,
                         vendor_id: g.vendor_id,
                         device_id: g.device_id,
                         vendor_name: "NVIDIA".into(),
@@ -361,7 +366,8 @@ pub fn discover_gpus_with_paths(
                 let primary = backends.first().copied().unwrap_or(GpuBackendKind::Rocm);
                 GpuProfile {
                     index: idx,
-                    bus_id: g.bus_id,
+                    bus_id: normalize_pci_bus_id(&g.bus_id),
+                    uuid: None,
                     vendor_id: g.vendor_id,
                     device_id: g.device_id,
                     vendor_name: "AMD".into(),
@@ -408,7 +414,8 @@ pub fn discover_gpus_with_paths(
                 };
                 GpuProfile {
                     index: idx,
-                    bus_id: g.bus_id.clone(),
+                    bus_id: normalize_pci_bus_id(&g.bus_id),
+                    uuid: None,
                     vendor_id: g.vendor_id,
                     device_id: g.device_id.clone(),
                     vendor_name: "Intel".into(),
@@ -440,7 +447,8 @@ pub fn discover_gpus_with_paths(
             }
             _ => GpuProfile {
                 index: idx,
-                bus_id: g.bus_id.clone(),
+                bus_id: normalize_pci_bus_id(&g.bus_id),
+                uuid: None,
                 vendor_id: g.vendor_id,
                 device_id: g.device_id,
                 vendor_name: "Other".into(),

@@ -43,6 +43,7 @@ const NVML_TEMPERATURE_GPU: c_uint = 0;
 #[derive(Debug, Clone, Default)]
 pub struct NvmlDeviceInfo {
     pub bus_id: String,
+    pub uuid: Option<String>,
     pub name: String,
     pub total_mib: f64,
     pub free_mib: f64,
@@ -77,6 +78,32 @@ pub struct VulkanIcdPresence {
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+/// Normalize PCI bus IDs (`00000000:01:00.0`, `0000:01:00.0`, `01:00.0`) to canonical lowercase `dddd:bb:dd.f`.
+pub fn normalize_pci_bus_id(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if s.is_empty() {
+        return s;
+    }
+    let parts: Vec<&str> = s.split(':').collect();
+    match parts.as_slice() {
+        [bus, devfn] => format!("0000:{bus}:{devfn}"),
+        [dom, bus, devfn] => {
+            let trimmed = dom.trim_start_matches('0');
+            let dom4 = if trimmed.len() <= 4 {
+                format!("{trimmed:0>4}")
+            } else {
+                trimmed.to_string()
+            };
+            format!("{dom4}:{bus}:{devfn}")
+        }
+        _ => s,
+    }
 }
 
 /// Inspect standard Linux Vulkan ICD directories without waking any GPU or loading Vulkan drivers.
@@ -342,6 +369,11 @@ pub fn query_nvml_by_bus_ids(active_bus_ids: &[String]) -> BTreeMap<String, Nvml
                 b"nvmlDeviceGetEnforcedPowerLimit",
             )
             .ok();
+        let get_uuid = lib
+            .get::<unsafe extern "C" fn(NvmlDevice, *mut c_char, c_uint) -> NvmlReturn>(
+                b"nvmlDeviceGetUUID",
+            )
+            .ok();
 
         if init() != NVML_SUCCESS {
             return map;
@@ -407,10 +439,21 @@ pub fn query_nvml_by_bus_ids(active_bus_ids: &[String]) -> BTreeMap<String, Nvml
                 let mut mw: c_uint = 0;
                 (f(handle, &mut mw) == NVML_SUCCESS).then(|| round1(f64::from(mw) / 1000.0))
             });
+            let uuid = get_uuid.as_ref().and_then(|f| {
+                let mut ubuf = [0 as c_char; 96];
+                (f(handle, ubuf.as_mut_ptr(), ubuf.len() as c_uint) == NVML_SUCCESS).then(|| {
+                    CStr::from_ptr(ubuf.as_ptr())
+                        .to_string_lossy()
+                        .trim()
+                        .to_string()
+                })
+            });
+            let canonical_bus = normalize_pci_bus_id(bus_id);
             map.insert(
-                bus_id.to_ascii_lowercase(),
+                canonical_bus.clone(),
                 NvmlDeviceInfo {
-                    bus_id: bus_id.clone(),
+                    bus_id: canonical_bus,
+                    uuid: uuid.filter(|s| !s.is_empty()),
                     name,
                     total_mib: round1(total_mib),
                     free_mib: round1(free_mib),
@@ -432,7 +475,7 @@ pub fn query_nvml_by_bus_ids(active_bus_ids: &[String]) -> BTreeMap<String, Nvml
 pub fn query_nvidia_smi_fallback() -> Option<Vec<NvmlDeviceInfo>> {
     let mut child = Command::new("nvidia-smi")
         .args([
-            "--query-gpu=pci.bus_id,name,memory.used,memory.free,memory.total,temperature.gpu,utilization.gpu",
+            "--query-gpu=pci.bus_id,name,memory.used,memory.free,memory.total,temperature.gpu,utilization.gpu,uuid",
             "--format=csv,noheader,nounits",
         ])
         .stdin(Stdio::null())
@@ -469,8 +512,13 @@ pub fn query_nvidia_smi_fallback() -> Option<Vec<NvmlDeviceInfo>> {
                             0.0
                         }
                     });
+                let uuid = parts
+                    .get(7)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("[N/A]"));
                 devices.push(NvmlDeviceInfo {
-                    bus_id: parts[0].to_string(),
+                    bus_id: normalize_pci_bus_id(parts[0]),
+                    uuid,
                     name: parts[1].to_string(),
                     used_mib: round1(used),
                     free_mib: round1(free),

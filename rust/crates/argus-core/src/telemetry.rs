@@ -16,7 +16,7 @@ use tracing::debug;
 
 use crate::hw_discovery::gpu::{discover_gpus_with_paths, GpuBackendKind, GpuProfile};
 use crate::hw_discovery::providers::{
-    query_nvidia_smi_fallback, query_nvml_by_bus_ids, NvmlDeviceInfo,
+    normalize_pci_bus_id, query_nvidia_smi_fallback, query_nvml_by_bus_ids, NvmlDeviceInfo,
 };
 
 const DEFAULT_PCI_DEVICES_DIR: &str = "/sys/bus/pci/devices";
@@ -75,6 +75,8 @@ pub struct PciNvidiaDevice {
 pub struct GpuDeviceMetrics {
     pub index: usize,
     pub bus_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
     pub name: String,
     #[serde(default)]
     pub backend: GpuBackendKind,
@@ -89,6 +91,8 @@ pub struct GpuDeviceMetrics {
     pub utilization_pct: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_c: Option<u32>,
+    #[serde(default)]
+    pub pcie_max_bw_gbs: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -126,6 +130,7 @@ impl GpuTelemetry {
         let dev = GpuDeviceMetrics {
             index: 0,
             bus_id: "0000:00:00.0".into(),
+            uuid: None,
             name: format!("Simulated {} GPU", backend.display_label()),
             backend,
             supported_backends: vec![backend],
@@ -136,6 +141,7 @@ impl GpuTelemetry {
             total_mib: round1(free_mib),
             utilization_pct: 0.0,
             temperature_c: None,
+            pcie_max_bw_gbs: 0.0,
         };
         Self {
             available: true,
@@ -156,7 +162,8 @@ impl GpuTelemetry {
             .enumerate()
             .map(|(idx, d)| GpuDeviceMetrics {
                 index: idx,
-                bus_id: d.bus_id.clone(),
+                bus_id: normalize_pci_bus_id(&d.bus_id),
+                uuid: None,
                 name: format!("NVIDIA GPU ({}) [D3cold]", d.bus_id),
                 backend: GpuBackendKind::Cuda,
                 supported_backends: Vec::new(),
@@ -167,6 +174,7 @@ impl GpuTelemetry {
                 total_mib: 0.0,
                 utilization_pct: 0.0,
                 temperature_c: None,
+                pcie_max_bw_gbs: 0.0,
             })
             .collect();
         Self {
@@ -206,10 +214,99 @@ impl GpuTelemetry {
     }
 
     pub fn gpu_for_backend(&self, kind: GpuBackendKind) -> Option<&GpuDeviceMetrics> {
-        self.gpus.iter().find(|g| {
-            g.total_mib > 0.0 && (g.backend == kind || g.supported_backends.contains(&kind))
-        })
+        self.gpus
+            .iter()
+            .filter(|g| {
+                g.total_mib > 0.0 && (g.backend == kind || g.supported_backends.contains(&kind))
+            })
+            .max_by(|a, b| {
+                (!a.is_unified_memory)
+                    .cmp(&(!b.is_unified_memory))
+                    .then_with(|| a.free_mib.total_cmp(&b.free_mib))
+            })
     }
+
+    /// Select a physical GPU by hardware identity (UUID or canonical PCI bus ID) first,
+    /// then by backend capability and free VRAM — never by fixed index 0.
+    pub fn select_gpu(
+        &self,
+        identity_hint: Option<&str>,
+        backend: Option<GpuBackendKind>,
+    ) -> Option<&GpuDeviceMetrics> {
+        if let Some(raw) = identity_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            let norm_bus = normalize_pci_bus_id(raw);
+            if let Some(found) = self.gpus.iter().find(|g| {
+                g.uuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(raw))
+                    || normalize_pci_bus_id(&g.bus_id) == norm_bus
+            }) {
+                return Some(found);
+            }
+        }
+        if let Some(kind) = backend {
+            return self.gpu_for_backend(kind);
+        }
+        self.gpus
+            .iter()
+            .filter(|g| g.total_mib > 0.0 && g.backend != GpuBackendKind::CpuOnly)
+            .max_by(|a, b| {
+                (!a.is_unified_memory)
+                    .cmp(&(!b.is_unified_memory))
+                    .then_with(|| b.backend.cmp(&a.backend))
+                    .then_with(|| a.free_mib.total_cmp(&b.free_mib))
+            })
+    }
+}
+
+/// Deduplicate multi-backend views of the same physical GPU (matched by hardware UUID or canonical
+/// PCI bus ID) so VRAM is never double-budgeted across CUDA/ROCm/Vulkan aliases.
+pub fn deduplicate_gpu_devices(devices: Vec<GpuDeviceMetrics>) -> Vec<GpuDeviceMetrics> {
+    let mut out: Vec<GpuDeviceMetrics> = Vec::with_capacity(devices.len());
+    for mut dev in devices {
+        dev.bus_id = normalize_pci_bus_id(&dev.bus_id);
+        let existing = out.iter_mut().find(|prev| {
+            let uuid_match = match (&prev.uuid, &dev.uuid) {
+                (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => a.eq_ignore_ascii_case(b),
+                _ => false,
+            };
+            let bus_match = !prev.bus_id.is_empty()
+                && !dev.bus_id.is_empty()
+                && prev.bus_id != "unknown"
+                && prev.bus_id == dev.bus_id;
+            uuid_match || bus_match
+        });
+        if let Some(prev) = existing {
+            for b in dev.supported_backends {
+                if !prev.supported_backends.contains(&b) {
+                    prev.supported_backends.push(b);
+                }
+            }
+            if dev.backend != GpuBackendKind::CpuOnly && !prev.supported_backends.contains(&dev.backend) {
+                prev.supported_backends.push(dev.backend);
+            }
+            // Prefer the richer backend (Cuda < Rocm < Vulkan in enum order) and live VRAM numbers.
+            if dev.backend < prev.backend && dev.total_mib > 0.0 {
+                prev.backend = dev.backend;
+            }
+            if prev.uuid.is_none() {
+                prev.uuid = dev.uuid;
+            }
+            if dev.total_mib > prev.total_mib {
+                prev.total_mib = dev.total_mib;
+                prev.free_mib = dev.free_mib;
+                prev.used_mib = dev.used_mib;
+            }
+            if dev.pcie_max_bw_gbs > prev.pcie_max_bw_gbs {
+                prev.pcie_max_bw_gbs = dev.pcie_max_bw_gbs;
+            }
+            prev.is_unified_memory = prev.is_unified_memory && dev.is_unified_memory;
+        } else {
+            out.push(dev);
+        }
+    }
+    for (idx, g) in out.iter_mut().enumerate() {
+        g.index = idx;
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -418,7 +515,8 @@ pub fn discover_nvidia_pci_devices(pci_root: &Path) -> Vec<PciNvidiaDevice> {
 fn metrics_from_nvml(idx: usize, d: &NvmlDeviceInfo) -> GpuDeviceMetrics {
     GpuDeviceMetrics {
         index: idx,
-        bus_id: d.bus_id.clone(),
+        bus_id: normalize_pci_bus_id(&d.bus_id),
+        uuid: d.uuid.clone(),
         name: d.name.clone(),
         backend: GpuBackendKind::Cuda,
         supported_backends: vec![GpuBackendKind::Cuda],
@@ -429,6 +527,7 @@ fn metrics_from_nvml(idx: usize, d: &NvmlDeviceInfo) -> GpuDeviceMetrics {
         total_mib: d.total_mib,
         utilization_pct: d.utilization_pct,
         temperature_c: d.temperature_c,
+        pcie_max_bw_gbs: 0.0,
     }
 }
 
@@ -446,7 +545,8 @@ fn metrics_from_profile(
     });
     GpuDeviceMetrics {
         index: idx,
-        bus_id: g.bus_id.clone(),
+        bus_id: normalize_pci_bus_id(&g.bus_id),
+        uuid: g.uuid.clone(),
         name: g.name.clone(),
         backend: g.backend,
         supported_backends: g.supported_backends.clone(),
@@ -457,6 +557,7 @@ fn metrics_from_profile(
         total_mib: g.total_vram_mib,
         utilization_pct: util,
         temperature_c: g.temperature_c,
+        pcie_max_bw_gbs: g.pcie_max_bw_gbs,
     }
 }
 
@@ -466,15 +567,17 @@ fn summarize_gpu_devices(
     pci_devs: &[PciNvidiaDevice],
 ) -> GpuTelemetry {
     for d in pci_devs {
+        let canon_bus = normalize_pci_bus_id(&d.bus_id);
         if d.runtime_status != "active"
             && !active
                 .iter()
-                .any(|g| g.bus_id.eq_ignore_ascii_case(&d.bus_id))
+                .any(|g| normalize_pci_bus_id(&g.bus_id) == canon_bus)
         {
             let idx = active.len();
             active.push(GpuDeviceMetrics {
                 index: idx,
-                bus_id: d.bus_id.clone(),
+                bus_id: canon_bus,
+                uuid: None,
                 name: format!("NVIDIA GPU ({}) [D3cold]", d.bus_id),
                 backend: GpuBackendKind::Cuda,
                 supported_backends: Vec::new(),
@@ -485,9 +588,11 @@ fn summarize_gpu_devices(
                 total_mib: 0.0,
                 utilization_pct: 0.0,
                 temperature_c: None,
+                pcie_max_bw_gbs: 0.0,
             });
         }
     }
+    let active = deduplicate_gpu_devices(active);
     let primary = active.first();
     GpuTelemetry {
         available: primary.map(|p| p.total_mib > 0.0).unwrap_or(false),
@@ -541,9 +646,10 @@ pub fn collect_gpu_telemetry_with_paths(
         for g in &usable_profiles {
             let idx = devices.len();
             if g.cuda_usable {
-                if let Some(nv) = nvml_map.get(&g.bus_id.to_ascii_lowercase()) {
+                if let Some(nv) = nvml_map.get(&normalize_pci_bus_id(&g.bus_id)) {
                     let mut m = metrics_from_nvml(idx, nv);
                     m.supported_backends = g.supported_backends.clone();
+                    m.pcie_max_bw_gbs = g.pcie_max_bw_gbs;
                     devices.push(m);
                     continue;
                 }
@@ -800,5 +906,87 @@ mod tests {
         assert_eq!(lim, Some(8192.0));
         // 8192 - 6144 + 1024 inactive_file = 3072 MiB
         assert_eq!(avail, Some(3072.0));
+    }
+
+    #[test]
+    fn deduplicates_multi_backend_views_of_same_physical_gpu_and_selects_by_identity() {
+        let cuda_view = GpuDeviceMetrics {
+            index: 0,
+            bus_id: "00000000:01:00.0".into(),
+            uuid: Some("GPU-1111-2222".into()),
+            name: "Discrete GPU".into(),
+            backend: GpuBackendKind::Cuda,
+            supported_backends: vec![GpuBackendKind::Cuda],
+            is_unified_memory: false,
+            runtime_status: "active".into(),
+            used_mib: 200.0,
+            free_mib: 3896.0,
+            total_mib: 4096.0,
+            utilization_pct: 5.0,
+            temperature_c: Some(45),
+            pcie_max_bw_gbs: 3.2,
+        };
+        let vulkan_dup = GpuDeviceMetrics {
+            index: 1,
+            bus_id: "0000:01:00.0".into(),
+            uuid: None,
+            name: "Discrete GPU (Vulkan)".into(),
+            backend: GpuBackendKind::Vulkan,
+            supported_backends: vec![GpuBackendKind::Vulkan],
+            is_unified_memory: false,
+            runtime_status: "active".into(),
+            used_mib: 200.0,
+            free_mib: 3896.0,
+            total_mib: 4096.0,
+            utilization_pct: 5.0,
+            temperature_c: None,
+            pcie_max_bw_gbs: 0.0,
+        };
+        let igpu = GpuDeviceMetrics {
+            index: 2,
+            bus_id: "0000:00:02.0".into(),
+            uuid: None,
+            name: "Integrated GPU".into(),
+            backend: GpuBackendKind::Vulkan,
+            supported_backends: vec![GpuBackendKind::Vulkan],
+            is_unified_memory: true,
+            runtime_status: "active".into(),
+            used_mib: 0.0,
+            free_mib: 8192.0,
+            total_mib: 16384.0,
+            utilization_pct: 0.0,
+            temperature_c: None,
+            pcie_max_bw_gbs: 0.0,
+        };
+        // Put iGPU first to prove selection never depends on enumeration order index 0.
+        let dedup = deduplicate_gpu_devices(vec![igpu, vulkan_dup, cuda_view]);
+        assert_eq!(dedup.len(), 2, "CUDA+Vulkan views of 0000:01:00.0 must merge into 1 physical GPU");
+        let dgpu = dedup.iter().find(|g| g.bus_id == "0000:01:00.0").unwrap();
+        assert_eq!(dgpu.backend, GpuBackendKind::Cuda);
+        assert!(dgpu.supported_backends.contains(&GpuBackendKind::Cuda));
+        assert!(dgpu.supported_backends.contains(&GpuBackendKind::Vulkan));
+        assert_eq!(dgpu.uuid.as_deref(), Some("GPU-1111-2222"));
+        assert!((dgpu.total_mib - 4096.0).abs() < 0.1, "VRAM must never be double-counted");
+
+        let tel = GpuTelemetry {
+            available: true,
+            all_suspended: false,
+            source: "nvml".into(),
+            gpus: dedup,
+            used_mib: 200.0,
+            free_mib: 3896.0,
+            total_mib: 4096.0,
+            utilization_pct: 5.0,
+            gpu_name: "Discrete GPU".into(),
+        };
+        assert_eq!(tel.select_gpu(None, None).unwrap().bus_id, "0000:01:00.0");
+        assert_eq!(
+            tel.select_gpu(Some("GPU-1111-2222"), None).unwrap().bus_id,
+            "0000:01:00.0"
+        );
+        assert_eq!(
+            tel.select_gpu(Some("0000:00:02.0"), None).unwrap().bus_id,
+            "0000:00:02.0"
+        );
     }
 }

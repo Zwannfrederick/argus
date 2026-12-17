@@ -1286,7 +1286,7 @@ index 426c487..e69c4b5 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed..0625da1 100644
+index 8de28ed..6985c95 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,4 +1,19 @@
@@ -1320,19 +1320,19 @@ index 8de28ed..0625da1 100644
 +};
 +
 +#ifdef LLAMA_ARGUS_HOST
++// Query whether the model's graph builder implements `argus_pass` layer-slicing hooks.
++static bool argus_builder_supports_layer_slicing(const llama_model & model) {
++    return model.arch == LLM_ARCH_QWEN35MOE ||
++           (model.arch == LLM_ARCH_GEMMA4 && !model.per_layer_tok_embd) ||
++           model.arch == LLM_ARCH_QWEN4EXP;
++}
++
 +static bool argus_model_supports_p3(const llama_model & model) {
-+    if (model.hparams.n_expert == 0) {
++    if (model.hparams.n_expert == 0 || !argus_builder_supports_layer_slicing(model)) {
 +        return false;
 +    }
-+    const bool has_slicer =
-+        model.arch == LLM_ARCH_QWEN35MOE ||
-+        (model.arch == LLM_ARCH_GEMMA4 && !model.per_layer_tok_embd) ||
-+        model.arch == LLM_ARCH_QWEN4EXP;
-+    if (!has_slicer) {
-+        return false;
-+    }
-+    // Models with wide hyper-connection residuals, PLE n-gram hashing, or QSA k-pool indexers
-+    // require explicit ARGUS_PREFILL=layers opt-in until auto integration gates pass.
++    // Structural capability gate: wide hyper-connection residuals, PLE n-gram hashing, or QSA
++    // k-pool indexers require explicit ARGUS_PREFILL=layers opt-in until auto integration gates pass.
 +    const bool needs_explicit_opt_in =
 +        model.hparams.dsv4_hc_mult > 1 ||
 +        model.hparams.ple_n_heads > 0 ||

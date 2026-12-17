@@ -1027,6 +1027,7 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
             GpuDeviceMetrics {
                 index: 0,
                 bus_id: "0000:00:02.0".into(),
+                uuid: None,
                 name: "Intel iGPU".into(),
                 backend: GpuBackendKind::Vulkan,
                 supported_backends: vec![GpuBackendKind::Vulkan],
@@ -1037,10 +1038,12 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
                 total_mib: 16_100.0,
                 utilization_pct: 50.0,
                 temperature_c: None,
+                pcie_max_bw_gbs: 0.0,
             },
             GpuDeviceMetrics {
                 index: 1,
                 bus_id: "0000:01:00.0".into(),
+                uuid: None,
                 name: "NVIDIA GPU (0000:01:00.0) [D3cold]".into(),
                 backend: GpuBackendKind::Cuda,
                 supported_backends: Vec::new(),
@@ -1051,6 +1054,7 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
                 total_mib: 0.0,
                 utilization_pct: 0.0,
                 temperature_c: None,
+                pcie_max_bw_gbs: 0.0,
             },
         ],
         used_mib: 8_000.0,

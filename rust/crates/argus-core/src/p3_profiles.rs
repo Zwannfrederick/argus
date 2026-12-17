@@ -70,24 +70,9 @@ pub fn default_p3_profiles_path() -> PathBuf {
 }
 
 pub fn ggml_type_name(id: u32) -> String {
-    match id {
-        0 => "F32".into(),
-        1 => "F16".into(),
-        2 => "Q4_0".into(),
-        3 => "Q4_1".into(),
-        6 => "Q5_0".into(),
-        7 => "Q5_1".into(),
-        8 => "Q8_0".into(),
-        10 => "Q2_K".into(),
-        11 => "Q3_K".into(),
-        12 => "Q4_K".into(),
-        13 => "Q5_K".into(),
-        14 => "Q6_K".into(),
-        20 => "IQ4_NL".into(),
-        23 => "IQ4_XS".into(),
-        30 => "BF16".into(),
-        39 => "MXFP4".into(),
-        other => format!("T{other}"),
+    match crate::capabilities::ggml_type_name(id) {
+        "OTHER" => format!("T{id}"),
+        known => known.to_string(),
     }
 }
 

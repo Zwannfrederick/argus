@@ -548,6 +548,7 @@ mod tests {
                 GpuProfile {
                     index: 0,
                     bus_id: "0000:01:00.0".into(),
+                    uuid: None,
                     vendor_id: "0x10de".into(),
                     device_id: "0x25a0".into(),
                     vendor_name: "NVIDIA".into(),
@@ -574,6 +575,7 @@ mod tests {
                 GpuProfile {
                     index: 1,
                     bus_id: "0000:00:02.0".into(),
+                    uuid: None,
                     vendor_id: "0x8086".into(),
                     device_id: "0x9a49".into(),
                     vendor_name: "Intel".into(),
