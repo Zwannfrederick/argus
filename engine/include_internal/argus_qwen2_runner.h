@@ -83,6 +83,7 @@ struct RunnerStats {
     int32_t  last_sched_splits     = 0;
     bool     using_flash_attn      = false;
     bool     using_pinned_host     = false;
+    bool     using_gpu_argmax      = false;
     bool     context_invalid       = false;
 };
 
@@ -205,20 +206,25 @@ private:
         ggml_context * gctx          = nullptr;
         ggml_cgraph *  gf            = nullptr;
         ggml_tensor *  inp_tokens    = nullptr;
-        ggml_tensor *  inp_embd      = nullptr; // used when host_embd_input == true (zero CPU split!)
+        ggml_tensor *  inp_embd      = nullptr; // used when host_embd == true (zero CPU split!)
         ggml_tensor *  inp_pos       = nullptr;
         ggml_tensor *  inp_kv_idxs   = nullptr;
         ggml_tensor *  inp_mask      = nullptr;
         ggml_tensor *  inp_out_id    = nullptr;
         ggml_tensor *  logits        = nullptr;
+        ggml_tensor *  argmax        = nullptr; // GPU greedy argmax [1] I32
+        ggml_tensor *  logits_sum    = nullptr; // GPU finite guard [1] F32 (catches NaN/Inf)
         int32_t        n_tokens      = 0;
         int32_t        n_kv          = 0;
         int32_t        n_outputs     = 0;
         bool           host_embd     = false;
+        bool           gpu_argmax    = false;
         bool           valid         = false;
     };
 
     void invalidate_cached_graph();
+    void release_last_temp_graph();
+    void ensure_host_logits() const;
     bool resolve_attention_dispatch(std::string & err_out);
     bool can_use_host_embd(bool need_eval_cb) const;
     bool dequant_tokens_to_host(const int32_t * tokens, int32_t n_tokens, float * dst) const;
@@ -227,6 +233,7 @@ private:
         int32_t                      n_kv,
         const std::vector<int32_t> & out_ids,
         bool                         use_host_embd,
+        bool                         use_gpu_argmax,
         GraphHandles &               out_h);
     void pin_graph_inputs_to_gpu(const GraphHandles & gh);
     ExecResult eval_ubatch(
@@ -244,6 +251,7 @@ private:
     Qwen2ContextConfig        cfg_{};
     bool                      use_flash_attn_  = true;
     bool                      host_embd_cap_   = false;
+    bool                      gpu_argmax_cap_  = false;
 
     ggml_backend_t            gpu_backend_     = nullptr;
     ggml_backend_t            cpu_backend_     = nullptr;
@@ -256,17 +264,26 @@ private:
     NativeKvCache             kv_;
     std::vector<uint8_t>      graph_meta_buf_;
     GraphHandles              cached_decode_{};
+    GraphHandles              last_temp_gh_{};
 
     // Pinned host staging buffers (CUDA_Host when GPU present; pageable fallback on CPU-only).
-    PinnedHostBuf             pinned_logits_;
+    mutable PinnedHostBuf     pinned_logits_;
     PinnedHostBuf             pinned_embd_;
     PinnedHostBuf             pinned_tokens_;
     PinnedHostBuf             pinned_pos_;
     PinnedHostBuf             pinned_kv_idxs_;
     PinnedHostBuf             pinned_out_ids_;
     PinnedHostBuf             pinned_mask_;
+    PinnedHostBuf             pinned_scalars_; // [0..3]=int32 argmax, [4..7]=float logits_sum
     int32_t                   cached_mask_pos_ = -2;
     int32_t                   cached_mask_nkv_ = 0;
+
+    // Lazy full-logits / GPU greedy argmax state (zero 608 KB D2H unless caller asks for logits!)
+    mutable bool              logits_host_valid_  = false;
+    ggml_tensor *             last_logits_tensor_ = nullptr;
+    bool                      gpu_argmax_ready_   = false;
+    int32_t                   gpu_argmax_token_   = -1;
+    float                     gpu_logits_sum_     = 0.0f;
 
     int32_t                   n_outputs_         = 0;
     uint64_t                  logits_generation_ = 0;

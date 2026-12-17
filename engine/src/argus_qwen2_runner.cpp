@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -34,6 +35,7 @@ inline uint16_t f32_to_f16_mask(float v) {
 
 Qwen2Runner::~Qwen2Runner() {
     set_abort_callback(nullptr, nullptr);
+    release_last_temp_graph();
     invalidate_cached_graph();
     if (sched_) {
         ggml_backend_sched_free(sched_);
@@ -46,6 +48,7 @@ Qwen2Runner::~Qwen2Runner() {
     pinned_kv_idxs_.release();
     pinned_out_ids_.release();
     pinned_mask_.release();
+    pinned_scalars_.release();
     kv_.destroy();
     pool_.destroy_all();
     if (gpu_backend_) {
@@ -118,6 +121,30 @@ void Qwen2Runner::invalidate_cached_graph() {
     cached_decode_ = GraphHandles{};
     cached_mask_pos_ = -2;
     cached_mask_nkv_ = 0;
+    last_logits_tensor_ = nullptr;
+    logits_host_valid_  = false;
+    gpu_argmax_ready_   = false;
+}
+
+void Qwen2Runner::release_last_temp_graph() {
+    if (last_temp_gh_.gctx) {
+        ggml_free(last_temp_gh_.gctx);
+    }
+    last_temp_gh_ = GraphHandles{};
+    last_logits_tensor_ = nullptr;
+    logits_host_valid_  = false;
+    gpu_argmax_ready_   = false;
+}
+
+void Qwen2Runner::ensure_host_logits() const {
+    if (logits_host_valid_ || !last_logits_tensor_ || n_outputs_ <= 0) {
+        return;
+    }
+    const size_t bytes = static_cast<size_t>(n_outputs_) *
+                         static_cast<size_t>(model_->arch().n_vocab) * sizeof(float);
+    pinned_logits_.ensure_bytes(bytes);
+    ggml_backend_tensor_get(last_logits_tensor_, pinned_logits_.data(), 0, bytes);
+    logits_host_valid_ = true;
 }
 
 void Qwen2Runner::set_cpu_threads(int32_t n_threads) {
@@ -315,6 +342,23 @@ ExecResult Qwen2Runner::create(
                      && (ms.offloaded_layers == static_cast<uint32_t>(arch.n_layers))
                      && te_dequant_ok;
 
+    // Capability check for GPU-side greedy argmax + finite guard (eliminates 608 KB D2H + CPU scan).
+    if (r->gpu_backend_ && ms.output_on_gpu) {
+        const char * env_ga = std::getenv("ARGUS_NATIVE_GPU_ARGMAX");
+        if (!env_ga || std::strcmp(env_ga, "0") != 0) {
+            std::vector<uint8_t> tmp(ggml_tensor_overhead() * 8 + 1024);
+            ggml_init_params gp{tmp.size(), tmp.data(), true};
+            if (ggml_context * pctx = ggml_init(gp)) {
+                ggml_tensor * lg = ggml_new_tensor_2d(pctx, GGML_TYPE_F32, arch.n_vocab, 1);
+                ggml_tensor * am = ggml_argmax(pctx, lg);
+                ggml_tensor * sm = ggml_sum_rows(pctx, lg);
+                r->gpu_argmax_cap_ = ggml_backend_supports_op(r->gpu_backend_, am) &&
+                                     ggml_backend_supports_op(r->gpu_backend_, sm);
+                ggml_free(pctx);
+            }
+        }
+    }
+
     // Configure pinned host staging buffers (CUDA_Host when GPU active; pageable fallback on CPU).
     ggml_backend_buffer_type_t host_buft = gpu_dev ? ggml_backend_dev_host_buffer_type(gpu_dev) : nullptr;
     r->pinned_logits_.set_host_buft(host_buft);
@@ -324,6 +368,7 @@ ExecResult Qwen2Runner::create(
     r->pinned_kv_idxs_.set_host_buft(host_buft);
     r->pinned_out_ids_.set_host_buft(host_buft);
     r->pinned_mask_.set_host_buft(host_buft);
+    r->pinned_scalars_.set_host_buft(host_buft);
 
     const size_t ubatch_sz = static_cast<size_t>(r->cfg_.n_ubatch);
     r->pinned_logits_.ensure_bytes(static_cast<size_t>(arch.n_vocab) * sizeof(float));
@@ -336,7 +381,9 @@ ExecResult Qwen2Runner::create(
     r->pinned_out_ids_.ensure_bytes(ubatch_sz * sizeof(int32_t));
     const size_t mask_elem_bytes = r->use_flash_attn_ ? sizeof(uint16_t) : sizeof(float);
     r->pinned_mask_.ensure_bytes(ubatch_sz * static_cast<size_t>(r->kv_.kv_size_padded()) * mask_elem_bytes);
+    r->pinned_scalars_.ensure_bytes(16);
     r->stats_.using_pinned_host = r->pinned_logits_.is_pinned();
+    r->stats_.using_gpu_argmax  = r->gpu_argmax_cap_;
 
     std::vector<ggml_backend_t> backends;
     std::vector<ggml_backend_buffer_type_t> bufts;
@@ -363,7 +410,8 @@ ExecResult Qwen2Runner::create(
     // Pre-reserve compute workspace from worst-case measure graph (n_ubatch tokens, full kv_size_padded).
     GraphHandles measure{};
     std::vector<int32_t> measure_out = { r->cfg_.n_ubatch - 1 };
-    if (!r->build_graph(r->cfg_.n_ubatch, r->kv_.kv_size_padded(), measure_out, r->host_embd_cap_, measure)) {
+    if (!r->build_graph(r->cfg_.n_ubatch, r->kv_.kv_size_padded(), measure_out,
+                        r->host_embd_cap_, r->gpu_argmax_cap_, measure)) {
         return {ExecStatus::InternalError, "failed to construct worst-case measure graph"};
     }
     r->pin_graph_inputs_to_gpu(measure);
@@ -428,26 +476,32 @@ ExecResult Qwen2Runner::eval_ubatch(
         last_eval_cb_ = need_eval_cb;
     }
 
-    const bool use_host_embd = can_use_host_embd(need_eval_cb);
+    const bool use_host_embd  = can_use_host_embd(need_eval_cb);
+    const bool use_gpu_argmax = gpu_argmax_cap_ && (out_ids.size() == 1) && !need_eval_cb;
     const bool can_cache_decode = (n_tokens == 1 && out_ids.size() == 1 && !need_eval_cb);
     const bool reusing_cached = can_cache_decode && cached_decode_.valid &&
                                 cached_decode_.n_tokens == 1 &&
                                 cached_decode_.n_kv == n_kv &&
-                                cached_decode_.host_embd == use_host_embd;
+                                cached_decode_.host_embd == use_host_embd &&
+                                cached_decode_.gpu_argmax == use_gpu_argmax;
 
     GraphHandles local_gh{};
     GraphHandles * gh_ptr = nullptr;
 
     if (reusing_cached) {
         gh_ptr = &cached_decode_;
+        logits_host_valid_  = false;
+        gpu_argmax_ready_   = false;
+        last_logits_tensor_ = nullptr;
         stats_.graph_reuses++;
         stats_.last_graph_build_us = 0;
         stats_.last_graph_alloc_us = 0;
     } else {
+        release_last_temp_graph();
         invalidate_cached_graph();
         const auto t_build0 = std::chrono::steady_clock::now();
         GraphHandles & target = can_cache_decode ? cached_decode_ : local_gh;
-        if (!build_graph(n_tokens, n_kv, out_ids, use_host_embd, target)) {
+        if (!build_graph(n_tokens, n_kv, out_ids, use_host_embd, use_gpu_argmax, target)) {
             return {ExecStatus::InternalError, "failed to build Qwen2 compute graph"};
         }
         const auto t_build1 = std::chrono::steady_clock::now();
@@ -471,7 +525,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         gh_ptr = &target;
     }
     GraphHandles & gh = *gh_ptr;
-    auto release_temp_graph = [&]() {
+    auto release_temp_graph_now = [&]() {
         if (!can_cache_decode && local_gh.gctx) {
             ggml_free(local_gh.gctx);
             local_gh.gctx = nullptr;
@@ -495,7 +549,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         pinned_embd_.ensure_bytes(embd_bytes);
         float * embd_dst = pinned_embd_.as<float>();
         if (!dequant_tokens_to_host(tokens, n_tokens, embd_dst)) {
-            release_temp_graph();
+            release_temp_graph_now();
             return {ExecStatus::InternalError, "host token embedding dequantization failed"};
         }
         set_input_pinned(gh.inp_embd, embd_dst, 0, embd_bytes);
@@ -575,20 +629,32 @@ ExecResult Qwen2Runner::eval_ubatch(
         set_input_pinned(gh.inp_mask, mptr, 0, mask_elems * sizeof(float));
     }
 
-    // 4. Launch compute graph + queue async D2H logits into pinned host buffer BEFORE single synchronize!
+    // 4. Launch compute graph + queue async pinned output D2H BEFORE single synchronize!
+    // On GPU greedy path (gh.gpu_argmax), transfer ONLY 8 bytes (argmax int32 + finite-guard float)
+    // and keep gh.logits resident on GPU for lazy on-demand full logits_data() reads!
     const auto t_comp0 = std::chrono::steady_clock::now();
     const enum ggml_status st = ggml_backend_sched_graph_compute_async(sched_, gh.gf);
 
+    bool async_scalar_queued = false;
     bool async_logits_queued = false;
     size_t logits_bytes = 0;
-    ggml_backend_t logits_be = nullptr;
     if (st == GGML_STATUS_SUCCESS && gh.logits && gh.n_outputs > 0) {
-        logits_bytes = static_cast<size_t>(gh.n_outputs) * static_cast<size_t>(arch.n_vocab) * sizeof(float);
-        pinned_logits_.ensure_bytes(logits_bytes);
-        logits_be = ggml_backend_sched_get_tensor_backend(sched_, gh.logits);
-        if (logits_be) {
-            ggml_backend_tensor_get_async(logits_be, gh.logits, pinned_logits_.data(), 0, logits_bytes);
-            async_logits_queued = true;
+        if (gh.gpu_argmax && gh.argmax && gh.logits_sum) {
+            ggml_backend_t be_am = ggml_backend_sched_get_tensor_backend(sched_, gh.argmax);
+            ggml_backend_t be_sm = ggml_backend_sched_get_tensor_backend(sched_, gh.logits_sum);
+            if (be_am && be_sm) {
+                ggml_backend_tensor_get_async(be_am, gh.argmax, pinned_scalars_.data(), 0, sizeof(int32_t));
+                ggml_backend_tensor_get_async(be_sm, gh.logits_sum, pinned_scalars_.data() + 4, 0, sizeof(float));
+                async_scalar_queued = true;
+            }
+        } else {
+            logits_bytes = static_cast<size_t>(gh.n_outputs) * static_cast<size_t>(arch.n_vocab) * sizeof(float);
+            pinned_logits_.ensure_bytes(logits_bytes);
+            ggml_backend_t logits_be = ggml_backend_sched_get_tensor_backend(sched_, gh.logits);
+            if (logits_be) {
+                ggml_backend_tensor_get_async(logits_be, gh.logits, pinned_logits_.data(), 0, logits_bytes);
+                async_logits_queued = true;
+            }
         }
     }
 
@@ -598,7 +664,7 @@ ExecResult Qwen2Runner::eval_ubatch(
 
     const bool aborted = (st == GGML_STATUS_ABORTED) || eval_aborted_.load(std::memory_order_acquire) || check_aborted();
     if (aborted || st != GGML_STATUS_SUCCESS) {
-        release_temp_graph();
+        release_temp_graph_now();
         if (can_cache_decode) { invalidate_cached_graph(); }
         logits_generation_++;
         n_outputs_ = 0;
@@ -618,20 +684,44 @@ ExecResult Qwen2Runner::eval_ubatch(
     }
 
     if (gh.logits && gh.n_outputs > 0) {
-        if (!async_logits_queued) {
+        if (async_scalar_queued) {
+            std::memcpy(&gpu_argmax_token_, pinned_scalars_.data(), sizeof(int32_t));
+            std::memcpy(&gpu_logits_sum_, pinned_scalars_.data() + 4, sizeof(float));
+            gpu_argmax_ready_   = true;
+            last_logits_tensor_ = gh.logits;
+            logits_host_valid_  = false;
+            stats_.last_logits_d2h_us = 0;
+            // Keep temp graph metadata alive so lazy logits_data() stays valid until next eval/reset!
+            if (!can_cache_decode) {
+                last_temp_gh_ = local_gh;
+                local_gh.gctx = nullptr;
+            }
+        } else if (async_logits_queued) {
+            gpu_argmax_ready_   = false;
+            last_logits_tensor_ = nullptr;
+            logits_host_valid_  = true;
+            stats_.last_logits_d2h_us = 0;
+            release_temp_graph_now();
+        } else {
             const auto t_d2h0 = std::chrono::steady_clock::now();
+            logits_bytes = static_cast<size_t>(gh.n_outputs) * static_cast<size_t>(arch.n_vocab) * sizeof(float);
+            pinned_logits_.ensure_bytes(logits_bytes);
             ggml_backend_tensor_get(gh.logits, pinned_logits_.data(), 0, logits_bytes);
             stats_.last_logits_d2h_us = elapsed_us(t_d2h0, std::chrono::steady_clock::now());
-        } else {
-            // Async pinned D2H completed inside the single unified stream synchronize above.
-            stats_.last_logits_d2h_us = 0;
+            gpu_argmax_ready_   = false;
+            last_logits_tensor_ = nullptr;
+            logits_host_valid_  = true;
+            release_temp_graph_now();
         }
         n_outputs_ = gh.n_outputs;
     } else {
+        gpu_argmax_ready_   = false;
+        last_logits_tensor_ = nullptr;
+        logits_host_valid_  = false;
         n_outputs_ = 0;
+        release_temp_graph_now();
     }
 
-    release_temp_graph();
     kv_.commit_write(pos_start, n_tokens);
     logits_generation_++;
     return {ExecStatus::Ok, {}};
@@ -739,18 +829,35 @@ ExecResult Qwen2Runner::eval_tokens_masked(
 }
 
 const float * Qwen2Runner::logits_data(int32_t output_index) const {
-    if (n_outputs_ <= 0 || !pinned_logits_.data()) { return nullptr; }
+    if (n_outputs_ <= 0) { return nullptr; }
     const int32_t idx = (output_index < 0) ? (n_outputs_ - 1) : output_index;
     if (idx < 0 || idx >= n_outputs_) { return nullptr; }
+    ensure_host_logits();
+    if (!logits_host_valid_ || !pinned_logits_.data()) { return nullptr; }
     return pinned_logits_.as<float>() + static_cast<size_t>(idx) * static_cast<size_t>(model_->arch().n_vocab);
 }
 
 ExecResult Qwen2Runner::sample_greedy(int32_t output_index, int32_t & out_token) const {
+    if (n_outputs_ <= 0) {
+        return {ExecStatus::InvalidArgument, "no computed logits available at requested output_index"};
+    }
+    const int32_t idx = (output_index < 0) ? (n_outputs_ - 1) : output_index;
+    if (idx < 0 || idx >= n_outputs_) {
+        return {ExecStatus::InvalidArgument, "no computed logits available at requested output_index"};
+    }
+    const int64_t n_vocab = model_->arch().n_vocab;
+    // GPU-side greedy fast path: 0 B extra D2H, 0 CPU scan when all logits are finite!
+    if (gpu_argmax_ready_ && idx == n_outputs_ - 1 &&
+        gpu_argmax_token_ >= 0 && gpu_argmax_token_ < n_vocab &&
+        std::isfinite(gpu_logits_sum_)) {
+        out_token = gpu_argmax_token_;
+        return {ExecStatus::Ok, {}};
+    }
+    // Fallback (CPU-only, multi-output, non-finite guard triggered, or ARGUS_NATIVE_GPU_ARGMAX=0):
     const float * logits = logits_data(output_index);
     if (!logits) {
         return {ExecStatus::InvalidArgument, "no computed logits available at requested output_index"};
     }
-    const int64_t n_vocab = model_->arch().n_vocab;
     int32_t best_id = 0;
     float   best_v  = -std::numeric_limits<float>::infinity();
     for (int64_t i = 0; i < n_vocab; ++i) {
@@ -771,6 +878,7 @@ ExecResult Qwen2Runner::reset() {
     if (invalidated_.load(std::memory_order_acquire)) {
         return {ExecStatus::ContextInvalid, "invalidated context cannot be reset; recreate"};
     }
+    release_last_temp_graph();
     invalidate_cached_graph();
     kv_.clear();
     n_outputs_ = 0;
@@ -784,6 +892,7 @@ ExecResult Qwen2Runner::kv_rollback(int32_t pos_min, int32_t pos_max) {
         return {ExecStatus::ContextInvalid, "invalidated context cannot roll back KV"};
     }
     const KvRollbackStatus st = kv_.rollback_range(pos_min, pos_max);
+    release_last_temp_graph();
     invalidate_cached_graph();
     logits_generation_++;
     n_outputs_ = 0;

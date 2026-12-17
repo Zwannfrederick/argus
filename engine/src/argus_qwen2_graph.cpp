@@ -38,6 +38,7 @@ bool Qwen2Runner::build_graph(
         int32_t                      n_kv,
         const std::vector<int32_t> & out_ids,
         bool                         use_host_embd,
+        bool                         use_gpu_argmax,
         GraphHandles &               out_h) {
     out_h = GraphHandles{};
     const auto & arch = model_->arch();
@@ -202,8 +203,10 @@ bool Qwen2Runner::build_graph(
         set_indexed_name(inpL, "l_out", layer_idx);
     }
 
-    // 4. Final RMSNorm + LM Head (skip when n_outputs == 0 on intermediate prefill chunks!)
-    ggml_tensor * logits = nullptr;
+    // 4. Final RMSNorm + LM Head + optional GPU-side greedy argmax + finite guard
+    ggml_tensor * logits     = nullptr;
+    ggml_tensor * argmax     = nullptr;
+    ggml_tensor * logits_sum = nullptr;
     if (n_outputs > 0) {
         ggml_tensor * cur = ggml_rms_norm(ctx, inpL, arch.rms_norm_eps);
         cur = ggml_mul(ctx, cur, model_->output_norm());
@@ -216,6 +219,20 @@ bool Qwen2Runner::build_graph(
         ggml_set_name(logits, "result_output");
         ggml_set_output(logits);
         ggml_build_forward_expand(gf, logits);
+
+        if (use_gpu_argmax && n_outputs == 1) {
+            argmax = ggml_argmax(ctx, logits);
+            ggml_set_name(argmax, "result_argmax");
+            ggml_set_output(argmax);
+            ggml_build_forward_expand(gf, argmax);
+
+            // 4-byte finite guard: if ANY logit is NaN or +/-Inf, sum_rows produces NaN/+/-Inf
+            // and host transparently falls back to full-logits finite verification (zero OOB risk!).
+            logits_sum = ggml_sum_rows(ctx, logits);
+            ggml_set_name(logits_sum, "result_logits_sum");
+            ggml_set_output(logits_sum);
+            ggml_build_forward_expand(gf, logits_sum);
+        }
     } else {
         ggml_build_forward_expand(gf, inpL);
     }
@@ -229,10 +246,13 @@ bool Qwen2Runner::build_graph(
     out_h.inp_mask    = inp_mask;
     out_h.inp_out_id  = inp_out_id;
     out_h.logits      = logits;
+    out_h.argmax      = argmax;
+    out_h.logits_sum  = logits_sum;
     out_h.n_tokens    = n_tokens;
     out_h.n_kv        = n_kv;
     out_h.n_outputs   = n_outputs;
     out_h.host_embd   = use_host_embd;
+    out_h.gpu_argmax  = (argmax != nullptr);
     out_h.valid       = true;
     return true;
 }
