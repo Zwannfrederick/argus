@@ -78,10 +78,10 @@ for ev in client.chat_stream([{"role": "user", "content": "KV önbellek sayfalam
 
 | Mimari / Aile | Yerel Motor (`libzwaan_native_engine`) | Referans Adaptör (`llama.cpp` geçiş) | Notlar |
 | --- | --- | --- | --- |
-| **Qwen2 Dense** (`F16`, `Q4_0`, `Q4_K_M`) | **Destekleniyor (`VERIFIED`)** | Destekleniyor | İlk yerel dikey dilim; `Qwen2.5-0.5B-Instruct` üzerinde bit-birebir doğrulandı |
-| **Gemma 4 Dense / MoE** (`26B`, `E4B`) | Planlandı (G4+) | **Destekleniyor (`VERIFIED`)** | P3 katman öncelikli prefill ve S1/K1 KV kademeleri dahil |
-| **Qwen4 Hibrit MoE** (`35B-A3B`, DeltaNet + QSA + PLE) | Planlandı (G4+) | **Destekleniyor (`VERIFIED`)** | Tembel PLE tabloları + QSA GPU indeksleyici; Qwen4 oto-P3 isteğe bağlı |
-| **Genel Dense / MoE / SSM / Embedding GGUF** | Planlandı (G4+) | Destekleniyor | Geçiş süresince referans adaptör üzerinden geniş GGUF kapsamı |
+| **Qwen2 Dense** (`F16`, `Q4_0`, `Q4_K_M`) | **Destekleniyor (`VERIFIED`)** | Destekleniyor | İlk yerel dikey dilim; `Qwen2.5-0.5B-Instruct` üzerinde `801/801` bit-birebir (`F16`/`Q8_0` KV doğrulandı; `Q4_0` KV **deneysel**, varsayılan değil) |
+| **Gemma 4 Dense / MoE** (`26B`, `E4B`) | **Desteklenmiyor** (Planlandı G4+) | **Destekleniyor (`VERIFIED`)** | Referans backend üzerinde P3 katman öncelikli prefill ve S1/K1 KV kademeleri |
+| **Qwen4 Hibrit MoE** (`35B-A3B`, DeltaNet + QSA + PLE) | **Desteklenmiyor** (Planlandı G4+) | **Destekleniyor (`VERIFIED`)** | Tembel PLE tabloları + QSA GPU indeksleyici; Qwen4 oto-P3 isteğe bağlı |
+| **Llama / Mistral / Phi / DeepSeek / SSM / Embedding GGUF** | **Desteklenmiyor** (Planlandı G4+) | Destekleniyor | Geçiş süresince referans adaptör üzerinden geniş GGUF kapsamı |
 
 > Yerel yürütme hiçbir zaman sessizce referans backend'e düşmez. Desteklenmeyen mimariler açık hata mesajıyla `ZWAAN_STATUS_UNSUPPORTED` döndürür.
 
@@ -105,21 +105,32 @@ Zwaan; **Yerel Motor**, **Yamalı Referans Motor** ve **Ham Upstream `llama.cpp`
 
 ### 1. Yerel Motor vs. Ham Upstream `llama.cpp` (`1579b02`) — `Qwen2.5-0.5B-Instruct` (`VERIFIED`)
 
-Eşleştirilmiş 3 kollu karşılaştırma (`ngl=99`, `F16` KV, `256` prompt / `64` decode token, kol başına 3 tekrar). Ham veri: [`p0_baseline_matched.json`](docs/measurements/g3p-perf-sprint/p0_baseline_matched.json).
+Eşleştirilmiş karşılaştırma: **RTX 3050 Ti Laptop GPU (4 GB VRAM, SM 8.6), Intel i5-11300H (4 iş parçacığı), 32 GiB RAM, Linux x86_64**, `ngl=99`, `FlashAttention` AÇIK, kuantize KV'de simetrik Walsh-Hadamard rotasyonu, iş yükü başına `n=5` döndürülmüş ayna tekrar, sıcak ve soğuk page cache kesin olarak ayrı. Ham veriler: [`v3_integration_perf_gate.json`](docs/measurements/v3-integration/v3_integration_perf_gate.json) (`zwaan_engine.h` üzerinden entegre `libzwaan_native_engine.so`), [`c1_final_three_arm_matched.json`](docs/measurements/g3p-perf-sprint/c1_final_three_arm_matched.json) (tam 19 iş yüklü G3-P C1 matrisi) ve [`G3P_FINAL_REPORT.md`](docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md).
 
-| İş Yükü (Önbellek Durumu) | Metrik | Ham `llama.cpp` | Yamalı Referans | Zwaan Yerel (`0` `libllama`) |
-| --- | --- | ---: | ---: | ---: |
-| `Q4_0` `256p/64d` (sıcak) | Model yükleme (medyan) | `1.509,7 ms` | `1.474,4 ms` | **`255,6 ms`** (`5,9×`) |
-| `Q4_0` `256p/64d` (sıcak) | Prefill / Decode | `6.563,9` / `279,6 tok/s` | `6.374,4` / `289,7 tok/s` | **`6.609,5`** / **`284,5 tok/s`** |
-| `Q4_K_M` `256p/64d` (sıcak) | Model yükleme (medyan) | `1.453,3 ms` | `586,7 ms` | **`310,9 ms`** (`4,7×`) |
-| `Q4_K_M` `256p/64d` (sıcak) | Prefill / Decode | `3.652,7` / `256,8 tok/s` | `3.103,3` / `251,4 tok/s` | `3.192,3` / `247,8 tok/s` |
-| `Q4_K_M` `256p/64d` (**soğuk** disk) | Yükleme / Prefill | `1.610,3 ms` / `3.001,3 tok/s` | `1.501,6 ms` / `2.393,8 tok/s` | `1.461,7 ms` / `1.188,4 tok/s` |
+- **Doğrulanmış bulgular (yalnızca RTX 3050 Ti 4 GB üzerinde `Qwen2.5-0.5B-Instruct` vs. ham `llama.cpp` `1579b02` kapsamındadır):**
+  - **`332,7 tok/s`**'ye kadar (`Q4_0` `15p` G3-P C1 medyanı; entegre `libzwaan_native_engine.so` `256p` medyanı **`331,8 tok/s`**) — GPU-tarafı greedy argmax ile ham `llama.cpp` `1579b02`'ye göre **`+%11,2` – `+%11,5`** daha hızlı decode; her token'da tüm `608 KiB` kelime dağarcığı logitleri CPU'ya kopyalansa bile **`+%2,2` – `+%5,4`** daha hızlı (`Q4_0` `312,4` vs. `296,4`; `Q4_K_M` `275,5` vs. `264,0`; `F16` `140,6` vs. `137,5 tok/s`).
+  - Test edilen `Q4_0` / `Q4_K_M` (`n_ctx=2048`, `n_ubatch=512`) yapılandırmalarında **`~268 MiB` daha düşük tepe VRAM** (`408 / 450 MiB` vs. `676 / 718 MiB`). Ayırma düzeyinde kök neden: ham `llama.cpp` `sched_reserve` fonksiyonu `n_outputs = n_ubatch = 512` logit tamponu ayırırken (`305,77 MiB` compute buffer, 151.936 kelime dağarcıklı Qwen2.5), Zwaan Yerel `n_outputs = 1` ayırır (`34,01 MiB`, yalnızca çoklu çıktı `logits_mask` istendiğinde dinamik büyütür). Bu kazanç `~(n_ubatch - 1) × n_vocab × 4 B` ile ölçeklenir ve daha küçük kelime dağarcıklı modellere sabit bir kazanç olarak **genellenemez**.
+  - **`1,30–1,55×` daha hızlı sıcak model yükleme** (`Q4_0` / `Q4_K_M` üzerinde `208–223 ms` vs. `310–324 ms`, B5 basınç-kapılı page-cache düzeltmesi sonrası) ve **`-%4,0` daha hızlı soğuk yükleme + TTFT** (`1.508,2 ms` vs. `1.571,1 ms` `Q4_K_M`).
+  - G3-P C1'de **`19/19` eşleştirilmiş iş yükünde birebir greedy çıktı hash eşliği** (`7/7` entegre `zwaan_engine.h` kapısı + `801/801` bit-birebir ara tensör + `72/72` KV tensörü + `22/22` tokenizer eşliği + `10/10` dikkat/KV matrisi) ve **sıfır `libllama` bağımlılığı**.
 
-*Kapsam açıklaması:* Bu yerel sonuçlar **yalnızca `Qwen2.5-0.5B-Instruct`** için geçerlidir (`801/801` ara aşama ve `72/72` KV katmanı `0.00e+00` bit-birebir, `22/22` tokenizer eşliği; bkz. [`g3-final-report.md`](docs/measurements/g3-native-inference/g3-final-report.md)). Sıcak yükleme hızlanması soğuk disk okumasına birebir yansımaz; soğuk prefill ve `Q4_K_M` iyileştirmeleri G3-P sprintinde sürmektedir.
+| İş Yükü (`Qwen2.5-0.5B-Instruct`, `n=5` medyan) | Ham `llama.cpp` (`1579b02`) Decode / Prefill | Zwaan Yerel (`libzwaan_native_engine`, `0` `libllama`) Decode / Prefill | Ham'a Göre Decode | Sıcak/Soğuk Yükleme (Ham → Zwaan) | Tepe VRAM (Ham → Zwaan) | Eşlik |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `F16` + `F16` KV, `256p/64d` (sıcak) | `138,1` / `3.287,9 tok/s` | **`144,2`** / `3.123,5 tok/s` | **`+%4,3`** (`+%2,2` tam logit) | `553,6` → **`427,0 ms`** | `1.304` → **`1.034 MiB`** | Birebir hash |
+| `Q4_0` + `F16` KV, `256p/64d` (sıcak) | `297,5` / `7.965,3 tok/s` | **`331,8`** / `7.013,7 tok/s` | **`+%11,5`** (`+%5,4` tam logit) | `309,7` → **`208,5 ms`** | `676` → **`408 MiB`** | Birebir hash |
+| `Q4_K_M` + `F16` KV, `256p/64d` (sıcak) | `266,4` / `4.892,8 tok/s` | **`291,9`** / `4.448,9 tok/s` | **`+%9,5`** (`+%4,3` tam logit) | `323,2` → **`222,2 ms`** | `718` → **`450 MiB`** | Birebir hash |
+| `Q4_K_M` + `Q8_0` KV (rot), `256p/64d` (sıcak) | `256,7` / `4.608,1 tok/s` | **`280,6`** / `4.258,1 tok/s` | **`+%9,3`** | `322,6` → **`220,8 ms`** | `712` → **`444 MiB`** | Birebir hash |
+| `Q4_0` + `F16` KV, `2048p/64d` (sıcak) | `280,4` / `12.656,6 tok/s` | **`311,4`** / `12.175,7 tok/s` | **`+%11,0`** | `312,8` → **`207,8 ms`** | `684` → **`414 MiB`** | Birebir hash |
+| `Q4_K_M` + `F16` KV, `4096p/64d` (sıcak) | `242,6` / `10.910,0 tok/s` | **`264,4`** / `10.507,1 tok/s` | **`+%9,0`** | `324,2` → **`222,8 ms`** | `752` → **`482 MiB`** | Birebir hash |
+| `Q4_K_M` + `F16` KV, `256p/64d` (**soğuk** disk) | `254,0` / `3.307,5 tok/s` | **`263,6`** / `1.860,3 tok/s`\* | **`+%3,8`** | `1.493,7` → **`1.370,6 ms`** | `718` → **`450 MiB`** | Birebir hash |
 
-### 2. Düşük VRAM Heterojen MoE Prefill (Yamalı Referans Motor — Aynı İkili A/B, `VERIFIED`)
+*\*Dürüst kapsam ve sınırlar:*
+- **Genel olarak `llama.cpp`'den hızlı olma iddiası değildir:** Bu yerel ölçümler yalnızca RTX 3050 Ti 4 GB üzerinde `Qwen2.5-0.5B-Instruct` ve `llama.cpp` `1579b02` revizyonu için geçerlidir; daha büyük modellere, test edilmemiş GPU'lara veya daha yeni upstream sürümlere genellenemez.
+- **Soğuk prefill vs. soğuk yükleme+TTFT:** Zwaan `token_embd` tensörünü CPU'da tembel `mmap` bıraktığından soğuk diskte ilk prefill sırasında sayfa hatası oluşur (`137,6 ms` vs. `77,4 ms` TTFT); toplam soğuk `yükleme + TTFT` **`1.508,2 ms` vs. `1.571,1 ms` (`-%4,0`)** ile daha kısadır. Kararlı durum sıcak `Q4_0` `256p` prefill hızı `13.868–14.146 tok/s`'dir.
+- **`Q4_0` KV önbelleği deneyseldir (varsayılan değildir):** Yerel motor `F16` KV ile başlar; Walsh-Hadamard rotasyonlu `Q8_0` KV 0.5B modelde `%97,7` teacher-forced greedy eşliği verirken, `Q4_0` KV küçük model kalite kaybı nedeniyle deneysel kalır.
 
-Bu ölçümler **aynı yamalı referans ikilisi üzerinde P3 KAPALI (batch-major) vs. P3 AÇIK (layer-major)** karşılaştırmasıdır; ham upstream `llama.cpp` karşılaştırması **değildir**. Ham rapor: [`g0-paired-verification.md`](docs/measurements/g0-correctness-and-safety/g0-paired-verification.md).
+### 2. Düşük VRAM Heterojen MoE Prefill (Eski Yamalı Referans Motor — Yerel Motor DEĞİLDİR, `VERIFIED`)
+
+> **Ayrım Notu:** Aşağıdaki MoE sonuçları **geçici yamalı `llama.cpp` referans backend'i** üzerinde alınmıştır; `libllama`'sız yerel Zwaan motoru sonuçları **değildir** (yerel MoE desteği G4+ için planlanmıştır). Ölçümler **aynı yamalı referans ikilisinde P3 KAPALI vs. P3 AÇIK** karşılaştırmasıdır; ham upstream `llama.cpp` karşılaştırması değildir. Ham rapor: [`g0-paired-verification.md`](docs/measurements/g0-correctness-and-safety/g0-paired-verification.md).
 
 | Model ve Yapılandırma (4 GB VRAM) | Önbellek | P3 KAPALI (Batch-Major) | P3 AÇIK (Layer-Major Oto) | Sıcak Decode | Tepe VRAM | Doğruluk |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -208,14 +219,14 @@ Yürütme **taşıma biçimi** (`--engine subprocess|inprocess`) ile motor **imp
 - [C99 ABI Referansı](docs/api/c-abi.md)
 - [Donanım Uyumluluğu](docs/hardware/compatibility.md)
 - [Benchmark Metodolojisi](docs/benchmarks/methodology.md)
-- [ARGUS'tan Geçiş](docs/development/migration-from-argus.md) · [v3.0.0 Sürüm Stratejisi](docs/roadmap/release-strategy-v3.md)
+- [ARGUS'tan Geçiş](docs/development/migration-from-argus.md) · [v3.0.0-alpha.1 Sürüm Adayı Notları](docs/releases/v3.0.0-alpha.1.md) · [v3.0.0 Sürüm Stratejisi](docs/roadmap/release-strategy-v3.md)
 - [RFC Şablonu](docs/rfc/0000-template.md)
 
 ## Yol Haritası
 
 - **G0–G3 (Tamamlandı):** Doğruluk/güvenlik kapıları, backend-bağımsız C99 ABI, yerel GGUF yükleyici ve buffer pool, Qwen2 dense (`F16`/`Q4_0`/`Q4_K_M`) üzerinde ilk `libllama`-bağımsız yerel çıkarım.
-- **G3-P (Devam Ediyor):** Yerel prefill/decode performansını ham upstream `llama.cpp` düzeyine çekme ve kuantize KV kalitesi (Walsh-Hadamard rotasyonu).
-- **G4 (Planlandı):** Yerel MoE ve hibrit mimari desteği (Gemma 4, Qwen4) ve yerel P3 katman öncelikli aktarım.
+- **G3-P (Tamamlandı):** Tek-bölümlü saf-GPU decode, sabitlenmiş asenkron aktarım, GPU-tarafı greedy argmax + tembel logitler, Walsh-Hadamard kuantize KV rotasyonu ve basınç-kapılı page-cache yönetimi (`Qwen2.5-0.5B-Instruct` üzerinde ham `1579b02`'ye göre `+%4,3` – `+%11,5` decode, `19/19` eşlik; bkz. [`G3P_FINAL_REPORT.md`](docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md)).
+- **G4 (Planlandı):** Yerel MoE ve hibrit mimari desteği (Gemma 4, Qwen4), stokastik örnekleme ve yerel P3 katman öncelikli aktarım.
 - **G5 (Planlandı):** Üretim derlemelerinden `llama.cpp` bağımlılığının tamamen çıkarılması.
 
 *Gelecek Zwaan Labs ekosistem fikirleri* (henüz aktif repo değildir): `Feather` (quantization), `Wing` (donanım kernelleri), `Beak` (tokenization/sampling), `Nest` (model depolama), `Flock` (dağıtık çıkarım), `Pond` (benchmark), `Glide` (hafif sunum), `Cygnet` (uç cihazlar). Bileşenler yalnızca yeniden kullanım ve bakım maliyeti gerekçelendirdiğinde ayrılacaktır.

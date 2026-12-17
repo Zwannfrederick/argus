@@ -6,9 +6,9 @@
 
 ## Harness & Entry Point
 
-- Headless SSH/local harness: [rocm_headless_bench.sh](file:///home/zwannfrederick/Masaüstü/Sektor/Coding/mamba%20fix/scripts/rocm_headless_bench.sh)
-- Remote build script: [build_backend.sh](file:///home/zwannfrederick/Masaüstü/Sektor/Coding/mamba%20fix/scripts/build_backend.sh)
-- Container reference: [Dockerfile.rocm](file:///home/zwannfrederick/Masaüstü/Sektor/Coding/mamba%20fix/docker/Dockerfile.rocm)
+- Headless SSH/local harness: [`scripts/rocm_headless_bench.sh`](../../scripts/rocm_headless_bench.sh)
+- Remote build script: [`scripts/build_backend.sh`](../../scripts/build_backend.sh)
+- Container reference: [`docker/Dockerfile.rocm`](../../docker/Dockerfile.rocm)
 - Invocation (once free AMD Developer Cloud credits or SSH MI300X host are active):
   ```bash
   ./scripts/rocm_headless_bench.sh \

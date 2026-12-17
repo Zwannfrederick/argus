@@ -78,10 +78,10 @@ for ev in client.chat_stream([{"role": "user", "content": "Explain KV cache pagi
 
 | Architecture / Family | Native Engine (`libzwaan_native_engine`) | Reference Adapter (`llama.cpp` transition) | Notes |
 | --- | --- | --- | --- |
-| **Qwen2 Dense** (`F16`, `Q4_0`, `Q4_K_M`) | **Supported (`VERIFIED`)** | Supported | First native vertical slice; bit-exact verified on `Qwen2.5-0.5B-Instruct` |
-| **Gemma 4 Dense / MoE** (`26B`, `E4B`) | Planned (G4+) | **Supported (`VERIFIED`)** | Includes P3 layer-major prefill and S1/K1 KV tiers |
-| **Qwen4 Hybrid MoE** (`35B-A3B`, DeltaNet + QSA + PLE) | Planned (G4+) | **Supported (`VERIFIED`)** | Lazy PLE tables + QSA GPU indexer; Qwen4 auto-P3 opt-in |
-| **Dense / MoE / SSM / Embedding GGUFs** | Planned (G4+) | Supported | Broad GGUF coverage via temporary reference backend |
+| **Qwen2 Dense** (`F16`, `Q4_0`, `Q4_K_M`) | **Supported (`VERIFIED`)** | Supported | First native vertical slice; `801/801` bit-exact stages on `Qwen2.5-0.5B-Instruct` (`F16`/`Q8_0` KV verified; `Q4_0` KV **experimental**, not default) |
+| **Gemma 4 Dense / MoE** (`26B`, `E4B`) | **Unsupported** (Planned G4+) | **Supported (`VERIFIED`)** | Includes P3 layer-major prefill and S1/K1 KV tiers on reference backend |
+| **Qwen4 Hybrid MoE** (`35B-A3B`, DeltaNet + QSA + PLE) | **Unsupported** (Planned G4+) | **Supported (`VERIFIED`)** | Lazy PLE tables + QSA GPU indexer; Qwen4 auto-P3 opt-in |
+| **Llama / Mistral / Phi / DeepSeek / SSM / Embedding GGUFs** | **Unsupported** (Planned G4+) | Supported | Broad GGUF coverage via temporary reference backend |
 
 > Native execution never silently falls back to the reference backend. Unsupported architectures return `ZWAAN_STATUS_UNSUPPORTED` with an explicit diagnostic message.
 
@@ -105,21 +105,32 @@ Zwaan reports **Native Engine**, **Patched Reference Engine**, and **Vanilla Ups
 
 ### 1. Native Engine vs. Vanilla Upstream `llama.cpp` (`1579b02`) — `Qwen2.5-0.5B-Instruct` (`VERIFIED`)
 
-Matched 3-arm comparison (`ngl=99`, `F16` KV, `256` prompt / `64` decode tokens, 3 trials/arm). Raw data: [`p0_baseline_matched.json`](docs/measurements/g3p-perf-sprint/p0_baseline_matched.json).
+Matched comparison on **RTX 3050 Ti Laptop GPU (4 GB VRAM, SM 8.6), Intel i5-11300H (4 threads), 32 GiB RAM, Linux x86_64**, `ngl=99`, `FlashAttention` ON, symmetric Walsh-Hadamard KV rotation on quantized KV, `n=5` rotated mirror trials per workload, warm vs. cold page cache strictly separated. Raw data: [`v3_integration_perf_gate.json`](docs/measurements/v3-integration/v3_integration_perf_gate.json) (integrated `libzwaan_native_engine.so` via `zwaan_engine.h`), [`c1_final_three_arm_matched.json`](docs/measurements/g3p-perf-sprint/c1_final_three_arm_matched.json) (full 19-workload G3-P C1 matrix), and [`G3P_FINAL_REPORT.md`](docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md).
 
-| Workload (Cache State) | Metric | Vanilla `llama.cpp` | Patched Reference | Zwaan Native (`0` `libllama`) |
-| --- | --- | ---: | ---: | ---: |
-| `Q4_0` `256p/64d` (warm) | Model load (median) | `1,509.7 ms` | `1,474.4 ms` | **`255.6 ms`** (`5.9×`) |
-| `Q4_0` `256p/64d` (warm) | Prefill / Decode | `6,563.9` / `279.6 tok/s` | `6,374.4` / `289.7 tok/s` | **`6,609.5`** / **`284.5 tok/s`** |
-| `Q4_K_M` `256p/64d` (warm) | Model load (median) | `1,453.3 ms` | `586.7 ms` | **`310.9 ms`** (`4.7×`) |
-| `Q4_K_M` `256p/64d` (warm) | Prefill / Decode | `3,652.7` / `256.8 tok/s` | `3,103.3` / `251.4 tok/s` | `3,192.3` / `247.8 tok/s` |
-| `Q4_K_M` `256p/64d` (**cold** disk) | Model load / Prefill | `1,610.3 ms` / `3,001.3 tok/s` | `1,501.6 ms` / `2,393.8 tok/s` | `1,461.7 ms` / `1,188.4 tok/s` |
+- **Verified highlights (strictly scoped to `Qwen2.5-0.5B-Instruct` on RTX 3050 Ti 4 GB vs. vanilla `llama.cpp` `1579b02`):**
+  - Up to **`332.7 tok/s`** (`Q4_0` `15p`, G3-P C1 median; **`331.8 tok/s`** at `256p` on integrated `libzwaan_native_engine.so`) — **`+11.2%` to `+11.5%`** faster decode than vanilla `llama.cpp` `1579b02` with GPU-side greedy argmax, and **`+2.2%` to `+5.4%`** faster even when copying full `608 KiB` vocabulary logits to host every token (`312.4` vs. `296.4 tok/s` `Q4_0`; `275.5` vs. `264.0 tok/s` `Q4_K_M`; `140.6` vs. `137.5 tok/s` `F16`).
+  - **`~268 MiB` lower peak VRAM** in tested `Q4_0` / `Q4_K_M` (`n_ctx=2048`, `n_ubatch=512`) configurations (`408 / 450 MiB` vs. `676 / 718 MiB`). Allocation-level cause: vanilla `sched_reserve` reserves `n_outputs = n_ubatch = 512` logits (`305.77 MiB` compute buffer on 151,936-vocab Qwen2.5), whereas Zwaan Native reserves `n_outputs = 1` (`34.01 MiB`, expanding dynamically only when multi-output `logits_mask` is requested). This saving scales as `~(n_ubatch - 1) × n_vocab × 4 B` and does **not** generalize as a fixed constant to smaller-vocabulary models.
+  - **`1.30–1.55×` faster warm model load** (`208–223 ms` vs. `310–324 ms` on `Q4_0` / `Q4_K_M`, after the pressure-gated B5 page-cache reclaim fix) and **`-4.0%` faster cold load + TTFT** (`1,508.2 ms` vs. `1,571.1 ms` `Q4_K_M`).
+  - **`19/19` matched-workload greedy output hash parity** in G3-P C1 (`7/7` integrated `zwaan_engine.h` gate + `801/801` bit-exact intermediate tensors + `72/72` KV tensors + `22/22` tokenizer parity + `10/10` attention/KV dispatch parity) with **zero `libllama` linkage or runtime load**.
 
-*Scope disclosure:* These native results apply **only to `Qwen2.5-0.5B-Instruct`** (`801/801` stages and `72/72` KV layers `0.00e+00` bit-exact, `22/22` tokenizer parity; see [`g3-final-report.md`](docs/measurements/g3-native-inference/g3-final-report.md)). Warm load speedups do not transfer 1:1 to cold disk reads, and cold prefill / Q4_K_M optimization is actively under investigation.
+| Workload (`Qwen2.5-0.5B-Instruct`, `n=5` median) | Vanilla `llama.cpp` (`1579b02`) Decode / Prefill | Zwaan Native (`libzwaan_native_engine`, `0` `libllama`) Decode / Prefill | Decode Delta vs. Vanilla | Warm/Cold Load (Van → Zwaan) | Peak VRAM (Van → Zwaan) | Parity |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `F16` + `F16` KV, `256p/64d` (warm) | `138.1` / `3,287.9 tok/s` | **`144.2`** / `3,123.5 tok/s` | **`+4.3%`** (`+2.2%` full logits) | `553.6` → **`427.0 ms`** | `1,304` → **`1,034 MiB`** | Exact hash |
+| `Q4_0` + `F16` KV, `256p/64d` (warm) | `297.5` / `7,965.3 tok/s` | **`331.8`** / `7,013.7 tok/s` | **`+11.5%`** (`+5.4%` full logits) | `309.7` → **`208.5 ms`** | `676` → **`408 MiB`** | Exact hash |
+| `Q4_K_M` + `F16` KV, `256p/64d` (warm) | `266.4` / `4,892.8 tok/s` | **`291.9`** / `4,448.9 tok/s` | **`+9.5%`** (`+4.3%` full logits) | `323.2` → **`222.2 ms`** | `718` → **`450 MiB`** | Exact hash |
+| `Q4_K_M` + `Q8_0` KV (rot), `256p/64d` (warm) | `256.7` / `4,608.1 tok/s` | **`280.6`** / `4,258.1 tok/s` | **`+9.3%`** | `322.6` → **`220.8 ms`** | `712` → **`444 MiB`** | Exact hash |
+| `Q4_0` + `F16` KV, `2048p/64d` (warm) | `280.4` / `12,656.6 tok/s` | **`311.4`** / `12,175.7 tok/s` | **`+11.0%`** | `312.8` → **`207.8 ms`** | `684` → **`414 MiB`** | Exact hash |
+| `Q4_K_M` + `F16` KV, `4096p/64d` (warm) | `242.6` / `10,910.0 tok/s` | **`264.4`** / `10,507.1 tok/s` | **`+9.0%`** | `324.2` → **`222.8 ms`** | `752` → **`482 MiB`** | Exact hash |
+| `Q4_K_M` + `F16` KV, `256p/64d` (**cold** disk) | `254.0` / `3,307.5 tok/s` | **`263.6`** / `1,860.3 tok/s`\* | **`+3.8%`** | `1,493.7` → **`1,370.6 ms`** | `718` → **`450 MiB`** | Exact hash |
 
-### 2. Low-VRAM Heterogeneous MoE Prefill (Patched Reference Engine — Paired Same-Binary A/B, `VERIFIED`)
+*\*Honest scope & caveats:*
+- **Not a general claim over `llama.cpp`:** These native benchmarks cover **only `Qwen2.5-0.5B-Instruct`** on RTX 3050 Ti 4 GB vs. `llama.cpp` revision `1579b02`. Do not extrapolate them to larger models, untested GPUs, or newer upstream revisions.
+- **Cold prefill vs. cold load+TTFT:** Zwaan leaves `token_embd` lazily mmap-ed on CPU, so on a cold page cache those embedding pages fault on first prefill (`137.6 ms` vs. `77.4 ms` TTFT) instead of during model load (`1,370.6 ms` vs. `1,493.7 ms`); combined cold `load + TTFT` is **`1,508.2 ms` vs. `1,571.1 ms` (`-4.0%`)**. First-call warm prefill includes `~4 ms` cuBLAS/VMM warmup (`13,868–14,146 tok/s` steady-state `Q4_0` `256p` prefill).
+- **`Q4_0` KV cache is experimental (not default):** Native defaults to `F16` KV; `Q8_0` KV with Walsh-Hadamard rotation achieves `97.7%` teacher-forced greedy parity on 0.5B, while `Q4_0` KV remains experimental due to unresolved small-model quantization drift even with rotation.
 
-These results compare **P3 OFF (batch-major) vs. P3 ON (layer-major)** on the **same patched reference binary** — they are **not** a comparison against vanilla upstream `llama.cpp`. Raw ledger: [`g0-paired-verification.md`](docs/measurements/g0-correctness-and-safety/g0-paired-verification.md).
+### 2. Low-VRAM Heterogeneous MoE Prefill (Legacy Patched Reference Engine — NOT Native Engine, `VERIFIED`)
+
+> **Strict Separation Notice:** The MoE results below run on the **temporary patched `llama.cpp` reference backend**, NOT on Zwaan's zero-`libllama` native engine (MoE native support is planned for G4+). They compare **P3 OFF (batch-major) vs. P3 ON (layer-major)** on the **same patched reference binary**, and are **not** a comparison against vanilla upstream `llama.cpp`. Raw ledger: [`g0-paired-verification.md`](docs/measurements/g0-correctness-and-safety/g0-paired-verification.md).
 
 | Model & Config (4 GB VRAM) | Cache State | P3 OFF (Batch-Major) | P3 ON (Layer-Major Auto) | Warm Decode | Peak VRAM | Parity |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -208,14 +219,14 @@ See [Building from Source](docs/installation/building-from-source.md) for:
 - [Public C99 ABI Reference](docs/api/c-abi.md)
 - [Hardware Compatibility Matrix](docs/hardware/compatibility.md)
 - [Benchmark Methodology](docs/benchmarks/methodology.md)
-- [Migration from ARGUS](docs/development/migration-from-argus.md) · [v3.0.0 Release Strategy](docs/roadmap/release-strategy-v3.md)
+- [Migration from ARGUS](docs/development/migration-from-argus.md) · [v3.0.0-alpha.1 RC Notes](docs/releases/v3.0.0-alpha.1.md) · [v3.0.0 Release Strategy](docs/roadmap/release-strategy-v3.md)
 - [RFC Template](docs/rfc/0000-template.md)
 
 ## Roadmap
 
 - **G0–G3 (Completed):** Correctness/safety gates, backend-independent C99 ABI, native GGUF loader & buffer pool, first zero-`libllama` native inference on Qwen2 dense (`F16`/`Q4_0`/`Q4_K_M`).
-- **G3-P (In Progress):** Native prefill/decode performance parity against vanilla upstream `llama.cpp` and quantized KV quality (Walsh-Hadamard rotation).
-- **G4 (Planned):** Native MoE & hybrid architecture support (Gemma 4, Qwen4) and native P3 layer-major streaming.
+- **G3-P (Completed):** Single-split pure-GPU decode, pinned async staging, GPU-side greedy argmax + lazy logits, Walsh-Hadamard quantized KV rotation, and pressure-gated page-cache reclaim (`+4.3%` to `+11.5%` decode vs. vanilla `1579b02`, `19/19` parity on `Qwen2.5-0.5B-Instruct`; see [`G3P_FINAL_REPORT.md`](docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md)).
+- **G4 (Planned):** Native MoE & hybrid architecture support (Gemma 4, Qwen4), stochastic sampling, and native P3 layer-major streaming.
 - **G5 (Planned):** Full removal of `llama.cpp` from production builds.
 
 *Future Zwaan Labs ecosystem concepts* (not active repositories yet): `Feather` (quantization), `Wing` (hardware kernels), `Beak` (tokenization/sampling), `Nest` (model storage), `Flock` (distributed), `Pond` (benchmarking), `Glide` (serving), `Cygnet` (edge). Components will only be extracted if reuse and maintenance justify separation.

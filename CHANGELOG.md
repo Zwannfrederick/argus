@@ -1,16 +1,25 @@
 # Changelog
 
-## [Unreleased] — Zwaan Inference Foundation (`v3.0.0` Preparation)
+## [3.0.0-alpha.1] — Release Candidate Preparation (Unreleased — Not Yet Tagged)
 
-### Changed & Added
+See [`docs/releases/v3.0.0-alpha.1.md`](docs/releases/v3.0.0-alpha.1.md) for the full release candidate notes, supported model matrix, native vs. reference feature matrix, and reproducible benchmark commands.
+
+### Added & Changed
 - **Official Rebranding (`ARGUS` -> `Zwaan Inference`, under `zwaan-labs`):**
-  - Added backend-independent public C99 ABI header [`include/zwaan_engine.h`](include/zwaan_engine.h) (`35` `zwaan_*` symbols, ABI v1, zero third-party types) and native-only CMake targets (`libzwaan_native_core`, `libzwaan_native_runtime`, `libzwaan_native_engine` with `-DZWAAN_BUILD_REFERENCE=OFF` and zero `libllama` linkage).
-  - Added canonical `zwaan` CLI and `zwaand` daemon binaries alongside legacy `argus`/`argusd` transition aliases, `ZWAAN_*` > `ARGUS_*` environment precedence, non-destructive `~/.config/zwaan` -> `~/.argus_runtime` fallback, and `scripts/systemd/zwaand.service`.
-  - Introduced canonical zero-dependency `zwaan` Python SDK (`zwaan.ZwaanClient`) and converted `argus_cache` into a thin deprecation re-export shim (`pyproject.toml` distribution: `zwaan-inference`).
+  - Added backend-independent public C99 ABI header [`include/zwaan_engine.h`](include/zwaan_engine.h) (`35` `zwaan_*` symbols, ABI v1, zero third-party types) and native-only CMake targets (`libzwaan_native_core`, `libzwaan_native_runtime`, `libzwaan_native_engine` with `-DZWAAN_BUILD_REFERENCE=OFF`, `$ORIGIN` RPATH, and zero `libllama` linkage).
+  - Added canonical `zwaan` CLI and `zwaand` daemon binaries alongside legacy `argus`/`argusd` transition aliases, `ZWAAN_*` > `ARGUS_*` environment precedence (including `ZWAAN_KV_ROT_DISABLE`, `ZWAAN_NATIVE_GPU_ARGMAX`, `ZWAAN_NATIVE_ENGINE_LIB`), non-destructive `~/.config/zwaan` -> `~/.argus_runtime` fallback, and `scripts/systemd/zwaand.service`.
+  - Introduced canonical zero-dependency `zwaan` Python SDK (`zwaan.ZwaanClient`) distributed as `zwaan-inference`, with `argus_cache` preserved as a thin deprecation re-export shim.
   - Added canonical swan mascot branding assets (`assets/branding/zwaan.png`, `icon-{32..512}.png`, `social-preview.png`) and modular open-source documentation (`README.md`, `README_TR.md`, `docs/`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `GOVERNANCE.md`, `SUPPORT.md`).
-  - Modernized GitHub Actions CI with pinned immutable SHAs, native independence enforcement, safe PR policy automation, Issue Forms, and dry-run GitHub administration tooling (`tools/github/`).
-- **Native Engine Milestones (`G0–G3`, on `faz0/engine-pivot`):**
-  - Completed G0 correctness/cancellation/ownership/dynamic admission/hardware-dedup gates, G1 native C ABI & Rust RAII bridge, G2 independent GGUF loader & `ArgusBufferPool`, and G3 first zero-`libllama` end-to-end native inference on `Qwen2.5-0.5B-Instruct` (`F16`, `Q4_0`, `Q4_K_M`, `801/801` bit-exact stages, `22/22` tokenizer parity).
+  - Modernized GitHub Actions CI with SHA-pinned actions, Native Independence enforcement, safe effective-role PR policy automation, Issue Forms, and Discussion Forms.
+- **Native Engine Milestones (`G0–G3` + `G3-P` Performance Sprint):**
+  - Completed G0 correctness/cancellation/context-ownership/dynamic-admission/PCI-dedup gates, G1 native C ABI & Rust RAII bridge (`Send + !Sync`), G2 independent GGUF loader (`22/22` malformed-file security tests) & `ArgusBufferPool`, and G3 first zero-`libllama` end-to-end native inference on `Qwen2.5-0.5B-Instruct` (`F16`, `Q4_0`, `Q4_K_M`, `801/801` bit-exact stages, `72/72` KV tensors, `22/22` tokenizer parity, `10/10` attention/KV matrix, `60/60` safety tests, `85/85` weight tests).
+  - **G3-P Native Optimizations:** Single-split pure-GPU decode with host 1-row embedding dequant and pinned async staging (`B1`), GPU-side `ggml_argmax` + finite guard with lazy on-demand full logits (`B3`), native Sylvester Walsh-Hadamard KV rotation (`P8`), and pressure-gated OS page-cache reclaim (`B5`).
+  - **Verified Integrated Zwaan Native Performance (`Qwen2.5-0.5B-Instruct`, RTX 3050 Ti 4 GB vs. vanilla `llama.cpp` `1579b02`, `n=5`):** up to `331.8 tok/s` (`+11.5%` at `Q4_0` `256p`; `332.7 tok/s` at `15p` in G3-P C1), `+2.2%` to `+5.4%` even with full 608 KiB logits D2H every token, `~268 MiB` lower peak VRAM in tested `n_ubatch=512` `Qwen2.5-0.5B` runs (explained by `n_outputs=1` vs. `512` compute logits reservation), `1.30–1.55×` faster warm load, and `100%` greedy output hash parity ([`v3_integration_perf_gate.json`](docs/measurements/v3-integration/v3_integration_perf_gate.json)).
+
+### Known Limitations (`v3.0.0-alpha.1`)
+- Native zero-`libllama` execution currently supports **Qwen2 dense (`F16`, `Q4_0`, `Q4_K_M`)** with **greedy sampling only**; other architectures and stochastic sampling remain on the temporary reference adapter until G4.
+- **`Q4_0` KV cache is experimental** (not default) due to unresolved small-model quantization drift on 0.5B even with Walsh-Hadamard rotation.
+- AMD ROCm/HIP (`compile-only`), Apple Metal, NVIDIA Blackwell, and multi-GPU hosts are **untested** on physical hardware.
 
 ---
 
@@ -57,7 +66,7 @@
   - Auto context searches from `min(ctx_train, 32768)` downward by halving on typed RAM/VRAM budget rejections without modifying explicit numeric contexts; Auto KV uses `llama.cpp`'s unquantized `f16` baseline and never silently downgrades to lossy `q4_0`/`q8_0` or overwrites an incompatible explicit KV codec.
   - Models that cannot fit usable VRAM + host RAM (or unknown architectures without a validated streaming plan) are rejected with concrete budget rationale **before spawning `llama-server`** (`backend_spawned = false` verified with instrumented stub tests).
 - **Local Bounded Document Chat in Embedded WebUI (`888ed4f`, `d527f31`):**
-  - Added memory-only bounded preview support for local **PDF** (via piped Poppler `pdftotext`, max 24 pages / 128 KiB stdout, 4 s timeout, Linux CPU/AS limits, no OCR), **XLSX** (stored cell values, sheet names & cell ranges, no formula/macro execution), and **DOCX** (main document headings & real paragraph numbers) in the WebUI attachment control ([`docs/LOCAL_DOCUMENT_CHAT.md`](docs/LOCAL_DOCUMENT_CHAT.md)).
+  - Added memory-only bounded preview support for local **PDF** (via piped Poppler `pdftotext`, max 24 pages / 128 KiB stdout, 4 s timeout, Linux CPU/AS limits, no OCR), **XLSX** (stored cell values, sheet names & cell ranges, no formula/macro execution), and **DOCX** (main document headings & real paragraph numbers) in the WebUI attachment control (`docs/LOCAL_DOCUMENT_CHAT.md`, later removed with the legacy WebUI in Phase 0).
   - Hard 1 MiB file cap, ZIP part/expansion guards, `cache_prompt: false`, loopback-only no-proxy/no-redirect backend calls, zero `localStorage` persistence, zero chat-export inclusion, and automatic disabling of web tools for the document turn and subsequent turns in that chat.
 - **Native OpenAI Function-Calling Web Search & SSRF-Hardened Fetch (`a28fac0`):**
   - Upgraded WebUI `/api/chat` web search to native OpenAI function calling (`web_search` + `web_fetch` tool loop, up to 4 rounds / 3 calls per round) so the model decides when to search and formulates context-aware queries across general web (Bing RSS), GitHub repositories (REST API + README), news (Google News RSS), and reference (Wikipedia/DDG), with `<untrusted_web_data>` prompt-injection delimiter neutralization.
