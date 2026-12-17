@@ -368,8 +368,14 @@ impl ArgusEngineSymbols {
     ) -> Result<Self, String> {
         let candidates = candidate_library_paths_for(impl_kind, explicit_path);
         let (lib_label, env_hint) = match impl_kind {
-            EngineImplementation::Reference => ("libargus_engine", "ARGUS_ENGINE_LIB"),
-            EngineImplementation::Native => ("libargus_native_engine", "ARGUS_NATIVE_ENGINE_LIB"),
+            EngineImplementation::Reference => (
+                "libzwaan_engine/libargus_engine",
+                "ZWAAN_ENGINE_LIB or ARGUS_ENGINE_LIB",
+            ),
+            EngineImplementation::Native => (
+                "libzwaan_native_engine/libargus_native_engine",
+                "ZWAAN_NATIVE_ENGINE_LIB or ARGUS_NATIVE_ENGINE_LIB",
+            ),
         };
         let mut errors = Vec::new();
         for cand in candidates {
@@ -391,13 +397,21 @@ impl ArgusEngineSymbols {
 
     fn resolve(lib: Library, loaded_path: PathBuf) -> Result<Self, String> {
         macro_rules! sym {
-            ($name:literal) => {{
-                // SAFETY: symbol names and signatures are checked against ABI v1.
-                *unsafe { lib.get($name) }
-                    .map_err(|e| format!("missing symbol {}: {}", String::from_utf8_lossy($name), e))?
+            ($zwaan:literal, $legacy:literal) => {{
+                // SAFETY: canonical `zwaan_*` and legacy `argus_*` symbols share ABI v1 layout.
+                let found = unsafe { lib.get($zwaan) }.or_else(|_| unsafe { lib.get($legacy) });
+                *found.map_err(|e| {
+                    format!(
+                        "missing symbol {}/{}: {}",
+                        String::from_utf8_lossy($zwaan),
+                        String::from_utf8_lossy($legacy),
+                        e
+                    )
+                })?
             }};
         }
-        let engine_abi_version: unsafe extern "C" fn() -> u32 = sym!(b"argus_engine_abi_version\0");
+        let engine_abi_version: unsafe extern "C" fn() -> u32 =
+            sym!(b"zwaan_engine_abi_version\0", b"argus_engine_abi_version\0");
         let abi = unsafe { engine_abi_version() };
         if abi != ARGUS_ENGINE_ABI_VERSION {
             return Err(format!(
@@ -407,41 +421,74 @@ impl ArgusEngineSymbols {
         }
 
         Ok(Self {
-            engine_default_params: sym!(b"argus_engine_default_params\0"),
-            model_default_params: sym!(b"argus_model_default_params\0"),
-            context_default_params: sym!(b"argus_context_default_params\0"),
-            sampling_default_params: sym!(b"argus_sampling_default_params\0"),
+            engine_default_params: sym!(
+                b"zwaan_engine_default_params\0",
+                b"argus_engine_default_params\0"
+            ),
+            model_default_params: sym!(
+                b"zwaan_model_default_params\0",
+                b"argus_model_default_params\0"
+            ),
+            context_default_params: sym!(
+                b"zwaan_context_default_params\0",
+                b"argus_context_default_params\0"
+            ),
+            sampling_default_params: sym!(
+                b"zwaan_sampling_default_params\0",
+                b"argus_sampling_default_params\0"
+            ),
             engine_abi_version,
-            status_name: sym!(b"argus_status_name\0"),
-            last_error_message: sym!(b"argus_last_error_message\0"),
-            clear_last_error: sym!(b"argus_clear_last_error\0"),
-            engine_create: sym!(b"argus_engine_create\0"),
-            engine_free: sym!(b"argus_engine_free\0"),
-            engine_get_capabilities: sym!(b"argus_engine_get_capabilities\0"),
-            engine_discover_devices: sym!(b"argus_engine_discover_devices\0"),
-            model_load: sym!(b"argus_model_load\0"),
-            model_free: sym!(b"argus_model_free\0"),
-            model_get_info: sym!(b"argus_model_get_info\0"),
-            context_create: sym!(b"argus_context_create\0"),
-            context_free: sym!(b"argus_context_free\0"),
-            context_is_invalid: sym!(b"argus_context_is_invalid\0"),
-            context_reset: sym!(b"argus_context_reset\0"),
-            context_cancel: sym!(b"argus_context_cancel\0"),
-            context_reset_cancel: sym!(b"argus_context_reset_cancel\0"),
-            context_set_abort_callback: sym!(b"argus_context_set_abort_callback\0"),
-            kv_rollback: sym!(b"argus_kv_rollback\0"),
-            kv_seq_pos_max: sym!(b"argus_kv_seq_pos_max\0"),
-            eval_prefill: sym!(b"argus_eval_prefill\0"),
-            eval_decode: sym!(b"argus_eval_decode\0"),
-            eval_batch: sym!(b"argus_eval_batch\0"),
-            context_get_logits_view: sym!(b"argus_context_get_logits_view\0"),
-            sample_next: sym!(b"argus_sample_next\0"),
-            context_get_telemetry: sym!(b"argus_context_get_telemetry\0"),
-            tokenize: sym!(b"argus_tokenize\0"),
-            token_to_piece: sym!(b"argus_token_to_piece\0"),
-            detokenize: sym!(b"argus_detokenize\0"),
-            token_is_eog: sym!(b"argus_token_is_eog\0"),
-            apply_chat_template: sym!(b"argus_apply_chat_template\0"),
+            status_name: sym!(b"zwaan_status_name\0", b"argus_status_name\0"),
+            last_error_message: sym!(b"zwaan_last_error_message\0", b"argus_last_error_message\0"),
+            clear_last_error: sym!(b"zwaan_clear_last_error\0", b"argus_clear_last_error\0"),
+            engine_create: sym!(b"zwaan_engine_create\0", b"argus_engine_create\0"),
+            engine_free: sym!(b"zwaan_engine_free\0", b"argus_engine_free\0"),
+            engine_get_capabilities: sym!(
+                b"zwaan_engine_get_capabilities\0",
+                b"argus_engine_get_capabilities\0"
+            ),
+            engine_discover_devices: sym!(
+                b"zwaan_engine_discover_devices\0",
+                b"argus_engine_discover_devices\0"
+            ),
+            model_load: sym!(b"zwaan_model_load\0", b"argus_model_load\0"),
+            model_free: sym!(b"zwaan_model_free\0", b"argus_model_free\0"),
+            model_get_info: sym!(b"zwaan_model_get_info\0", b"argus_model_get_info\0"),
+            context_create: sym!(b"zwaan_context_create\0", b"argus_context_create\0"),
+            context_free: sym!(b"zwaan_context_free\0", b"argus_context_free\0"),
+            context_is_invalid: sym!(b"zwaan_context_is_invalid\0", b"argus_context_is_invalid\0"),
+            context_reset: sym!(b"zwaan_context_reset\0", b"argus_context_reset\0"),
+            context_cancel: sym!(b"zwaan_context_cancel\0", b"argus_context_cancel\0"),
+            context_reset_cancel: sym!(
+                b"zwaan_context_reset_cancel\0",
+                b"argus_context_reset_cancel\0"
+            ),
+            context_set_abort_callback: sym!(
+                b"zwaan_context_set_abort_callback\0",
+                b"argus_context_set_abort_callback\0"
+            ),
+            kv_rollback: sym!(b"zwaan_kv_rollback\0", b"argus_kv_rollback\0"),
+            kv_seq_pos_max: sym!(b"zwaan_kv_seq_pos_max\0", b"argus_kv_seq_pos_max\0"),
+            eval_prefill: sym!(b"zwaan_eval_prefill\0", b"argus_eval_prefill\0"),
+            eval_decode: sym!(b"zwaan_eval_decode\0", b"argus_eval_decode\0"),
+            eval_batch: sym!(b"zwaan_eval_batch\0", b"argus_eval_batch\0"),
+            context_get_logits_view: sym!(
+                b"zwaan_context_get_logits_view\0",
+                b"argus_context_get_logits_view\0"
+            ),
+            sample_next: sym!(b"zwaan_sample_next\0", b"argus_sample_next\0"),
+            context_get_telemetry: sym!(
+                b"zwaan_context_get_telemetry\0",
+                b"argus_context_get_telemetry\0"
+            ),
+            tokenize: sym!(b"zwaan_tokenize\0", b"argus_tokenize\0"),
+            token_to_piece: sym!(b"zwaan_token_to_piece\0", b"argus_token_to_piece\0"),
+            detokenize: sym!(b"zwaan_detokenize\0", b"argus_detokenize\0"),
+            token_is_eog: sym!(b"zwaan_token_is_eog\0", b"argus_token_is_eog\0"),
+            apply_chat_template: sym!(
+                b"zwaan_apply_chat_template\0",
+                b"argus_apply_chat_template\0"
+            ),
             loaded_path,
             _lib: lib,
         })
@@ -459,29 +506,40 @@ pub fn candidate_library_paths_for(
     if let Some(p) = explicit_path {
         return vec![p.to_path_buf()];
     }
-    let (so_name, so_ver, env_var) = match impl_kind {
+    let (so_names, env_vars): (&[&str], &[&str]) = match impl_kind {
         EngineImplementation::Reference => (
-            "libargus_engine.so",
-            "libargus_engine.so.1",
-            "ARGUS_ENGINE_LIB",
+            &[
+                "libzwaan_engine.so",
+                "libzwaan_engine.so.1",
+                "libargus_engine.so",
+                "libargus_engine.so.1",
+            ],
+            &["ZWAAN_ENGINE_LIB", "ARGUS_ENGINE_LIB"],
         ),
         EngineImplementation::Native => (
-            "libargus_native_engine.so",
-            "libargus_native_engine.so.1",
-            "ARGUS_NATIVE_ENGINE_LIB",
+            &[
+                "libzwaan_native_engine.so",
+                "libzwaan_native_engine.so.1",
+                "libargus_native_engine.so",
+                "libargus_native_engine.so.1",
+            ],
+            &["ZWAAN_NATIVE_ENGINE_LIB", "ARGUS_NATIVE_ENGINE_LIB"],
         ),
     };
     let mut out = Vec::new();
-    if let Ok(env_path) = std::env::var(env_var) {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            out.push(PathBuf::from(trimmed));
+    for env_var in env_vars {
+        if let Ok(env_path) = std::env::var(env_var) {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                out.push(PathBuf::from(trimmed));
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            out.push(dir.join(so_name));
-            out.push(dir.join(so_ver));
+            for name in so_names {
+                out.push(dir.join(name));
+            }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -491,15 +549,18 @@ pub fn candidate_library_paths_for(
                 "scratch/llama.cpp-v240/build/bin",
                 "build",
             ] {
-                let p = base.join(rel_dir).join(so_name);
-                if p.exists() && !out.contains(&p) {
-                    out.push(p);
+                for name in [so_names[0], so_names[2]] {
+                    let p = base.join(rel_dir).join(name);
+                    if p.exists() && !out.contains(&p) {
+                        out.push(p);
+                    }
                 }
             }
         }
     }
-    out.push(PathBuf::from(so_ver));
-    out.push(PathBuf::from(so_name));
+    for name in [so_names[1], so_names[0], so_names[3], so_names[2]] {
+        out.push(PathBuf::from(name));
+    }
     out
 }
 
