@@ -22,6 +22,17 @@ void set_indexed_name(ggml_tensor * t, const char * base, int32_t il) {
     }
 }
 
+// Apply orthogonal Sylvester Walsh-Hadamard transform via GGML FWHT hint (O(d log d) warp kernel on CUDA).
+ggml_tensor * apply_hadamard_rot(ggml_context * ctx, ggml_tensor * x, ggml_tensor * rot) {
+    const int64_t n = rot->ne[0];
+    ggml_tensor * r = ggml_is_contiguous(x)
+        ? ggml_reshape_2d(ctx, x, n, ggml_nelements(x) / n)
+        : ggml_cont_2d(ctx, x, n, ggml_nelements(x) / n);
+    r = ggml_mul_mat(ctx, rot, r);
+    ggml_mul_mat_set_hint(r, GGML_HINT_SRC0_IS_HADAMARD);
+    return ggml_reshape_4d(ctx, r, x->ne[0], x->ne[1], x->ne[2], x->ne[3]);
+}
+
 } // namespace
 
 void Qwen2Runner::pin_graph_inputs_to_gpu(const GraphHandles & gh) {
@@ -141,6 +152,15 @@ bool Qwen2Runner::build_graph(
         set_indexed_name(Kcur, "Kcur", layer_idx);
         set_indexed_name(Vcur, "Vcur", layer_idx);
 
+        // 3c-rot. Native Walsh-Hadamard KV rotation for quantized K/V (spreads channel outliers before Q8_0/Q4_0).
+        if (ggml_tensor * k_rot = kv_.k_rot()) {
+            Qcur = apply_hadamard_rot(ctx, Qcur, k_rot);
+            Kcur = apply_hadamard_rot(ctx, Kcur, k_rot);
+        }
+        if (ggml_tensor * v_rot = kv_.v_rot()) {
+            Vcur = apply_hadamard_rot(ctx, Vcur, v_rot);
+        }
+
         // 3d. Position-invariant KV cache write via ggml_set_rows (fuses ROPE + VIEW + SET_ROWS on F16 KV!)
         ggml_tensor * k_flat = ggml_view_2d(ctx, Kcur, arch.n_embd_k_gqa, n_tokens, Kcur->nb[2], 0);
         ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_.k_layer(layer_idx), k_flat, inp_kv_idxs));
@@ -159,6 +179,9 @@ bool Qwen2Runner::build_graph(
             ggml_flash_attn_ext_set_n_kv_max(cur, 0);
             ggml_prec_set_acc(cur, GGML_PREC_F32);
             set_indexed_name(cur, "__fattn__", layer_idx);
+            if (ggml_tensor * v_rot = kv_.v_rot()) {
+                cur = apply_hadamard_rot(ctx, cur, v_rot);
+            }
             cur = ggml_reshape_2d(ctx, cur, arch.head_dim_v * arch.n_head, n_tokens);
         } else {
             ggml_tensor * kq = ggml_mul_mat(ctx, k_perm, q_perm);

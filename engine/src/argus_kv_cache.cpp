@@ -4,6 +4,7 @@
 #include "argus_kv_cache.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <sstream>
 
@@ -29,6 +30,24 @@ bool is_supported_kv_dtype(ggml_type t) {
         || t == GGML_TYPE_F16
         || t == GGML_TYPE_Q8_0
         || t == GGML_TYPE_Q4_0;
+}
+
+// Generate normalized orthogonal Sylvester Walsh-Hadamard matrix H_n (H^T H = I, H^T = H).
+// Matches GGML's warp-register FWHT (GGML_HINT_SRC0_IS_HADAMARD) sign convention identically.
+std::vector<float> generate_sylvester_hadamard(int32_t n) {
+    std::vector<float> h(static_cast<size_t>(n) * static_cast<size_t>(n), 0.0f);
+    h[0] = 1.0f / std::sqrt(static_cast<float>(n));
+    for (int32_t s = 1; s < n; s *= 2) {
+        for (int32_t i = 0; i < s; ++i) {
+            for (int32_t j = 0; j < s; ++j) {
+                const float v = h[static_cast<size_t>(i) * n + j];
+                h[static_cast<size_t>(i) * n + (j + s)]     =  v;
+                h[static_cast<size_t>(i + s) * n + j]       =  v;
+                h[static_cast<size_t>(i + s) * n + (j + s)] = -v;
+            }
+        }
+    }
+    return h;
 }
 
 } // namespace
@@ -86,6 +105,10 @@ void NativeKvCache::destroy() {
     pool_handles_.clear();
     k_layers_.clear();
     v_layers_.clear();
+    k_rot_   = nullptr;
+    v_rot_   = nullptr;
+    n_rot_k_ = 0;
+    n_rot_v_ = 0;
     if (ggml_ctx_) {
         ggml_free(ggml_ctx_);
         ggml_ctx_ = nullptr;
@@ -122,7 +145,7 @@ bool NativeKvCache::allocate(
     on_gpu_      = use_gpu;
     pool_        = &pool;
 
-    const size_t n_tensors = static_cast<size_t>(cfg.n_layers) * 2u;
+    const size_t n_tensors = static_cast<size_t>(cfg.n_layers) * 2u + 2u;
     ggml_init_params gp{};
     gp.mem_size   = ggml_tensor_overhead() * (n_tensors + 4) + 2048;
     gp.mem_buffer = nullptr;
@@ -132,6 +155,40 @@ bool NativeKvCache::allocate(
         destroy();
         if (err_out) { *err_out = "ggml_init failed for KV metadata context"; }
         return false;
+    }
+
+    // Capability-based Walsh-Hadamard rotation sizing for quantized KV (P8).
+    // Rotates channel outliers across 64-dim (or power-of-2) blocks before Q8_0/Q4_0 block quantization.
+    if (cfg.enable_kv_rotation && ggml_is_quantized(cfg.type_k) && (cfg.head_dim_k % 64) == 0) {
+        n_rot_k_ = 64;
+        while ((cfg.head_dim_k % (2 * n_rot_k_)) == 0) {
+            n_rot_k_ *= 2;
+        }
+    }
+    if (cfg.enable_kv_rotation && ggml_is_quantized(cfg.type_v) && (cfg.head_dim_v % 64) == 0) {
+        n_rot_v_ = 64;
+    }
+
+    size_t rot_total = 0;
+    size_t k_rot_off = 0;
+    size_t v_rot_off = 0;
+    const size_t align_rot = std::max<size_t>(ggml_backend_buft_get_alignment(buft), 32);
+    if (n_rot_k_ > 0) {
+        k_rot_ = ggml_new_tensor_2d(ggml_ctx_, GGML_TYPE_F32, n_rot_k_, n_rot_k_);
+        ggml_set_name(k_rot_, "argus_kv_rot_k");
+        k_rot_off = 0;
+        rot_total = align_up(ggml_backend_buft_get_alloc_size(buft, k_rot_), align_rot);
+    }
+    if (n_rot_v_ > 0) {
+        if (k_rot_ && n_rot_v_ == n_rot_k_) {
+            // Share single 16 KiB orthogonal matrix tensor across both K and V and all layers!
+            v_rot_ = k_rot_;
+        } else {
+            v_rot_ = ggml_new_tensor_2d(ggml_ctx_, GGML_TYPE_F32, n_rot_v_, n_rot_v_);
+            ggml_set_name(v_rot_, "argus_kv_rot_v");
+            v_rot_off = align_up(rot_total, align_rot);
+            rot_total = align_up(v_rot_off + ggml_backend_buft_get_alloc_size(buft, v_rot_), align_rot);
+        }
     }
 
     const int64_t n_embd_k_gqa = cfg.n_head_kv * cfg.head_dim_k;
@@ -170,7 +227,7 @@ bool NativeKvCache::allocate(
     }
 
     const BufferClass cls = use_gpu ? BufferClass::ContextMutableGpu : BufferClass::ContextMutableHost;
-    std::vector<BatchAllocSpec> specs(2);
+    std::vector<BatchAllocSpec> specs(rot_total > 0 ? 3 : 2);
     specs[0].cls        = cls;
     specs[0].buft       = buft;
     specs[0].size_bytes = k_total;
@@ -179,6 +236,12 @@ bool NativeKvCache::allocate(
     specs[1].buft       = buft;
     specs[1].size_bytes = v_total;
     specs[1].label      = "kv_cache_v";
+    if (rot_total > 0) {
+        specs[2].cls        = cls;
+        specs[2].buft       = buft;
+        specs[2].size_bytes = rot_total;
+        specs[2].label      = "kv_rot_hadamard";
+    }
 
     std::string batch_err;
     if (!pool.acquire_batch(specs, pool_handles_, &batch_err)) {
@@ -203,7 +266,31 @@ bool NativeKvCache::allocate(
         }
     }
 
-    total_bytes_ = pool_handles_[0].capacity + pool_handles_[1].capacity;
+    if (rot_total > 0) {
+        ggml_backend_buffer_set_usage(pool_handles_[2].buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        uint8_t * rot_base = static_cast<uint8_t *>(pool_handles_[2].base);
+        if (k_rot_) {
+            if (ggml_backend_tensor_alloc(pool_handles_[2].buffer, k_rot_, rot_base + k_rot_off) != GGML_STATUS_SUCCESS) {
+                destroy();
+                if (err_out) { *err_out = "ggml_backend_tensor_alloc failed for k_rot"; }
+                return false;
+            }
+            const auto h = generate_sylvester_hadamard(n_rot_k_);
+            ggml_backend_tensor_set(k_rot_, h.data(), 0, h.size() * sizeof(float));
+        }
+        if (v_rot_ && v_rot_ != k_rot_) {
+            if (ggml_backend_tensor_alloc(pool_handles_[2].buffer, v_rot_, rot_base + v_rot_off) != GGML_STATUS_SUCCESS) {
+                destroy();
+                if (err_out) { *err_out = "ggml_backend_tensor_alloc failed for v_rot"; }
+                return false;
+            }
+            const auto h = generate_sylvester_hadamard(n_rot_v_);
+            ggml_backend_tensor_set(v_rot_, h.data(), 0, h.size() * sizeof(float));
+        }
+    }
+
+    total_bytes_ = pool_handles_[0].capacity + pool_handles_[1].capacity +
+                   (rot_total > 0 ? pool_handles_[2].capacity : 0);
     n_used_      = 0;
     allocated_   = true;
     return true;

@@ -32,8 +32,9 @@ struct KvCacheConfig {
     int32_t   n_ctx       = 0;
     ggml_type type_k      = GGML_TYPE_F16;
     ggml_type type_v      = GGML_TYPE_F16;
-    bool      kv_offload  = true;  // true = GPU buffer when gpu_dev != nullptr; false = CPU host
-    bool      flash_attn  = true;  // used to reject unsupported quant+attention combinations upfront
+    bool      kv_offload         = true;  // true = GPU buffer when gpu_dev != nullptr; false = CPU host
+    bool      flash_attn         = true;  // used to reject unsupported quant+attention combinations upfront
+    bool      enable_kv_rotation = true;  // Walsh-Hadamard orthogonal rotation for quantized KV (P8)
 };
 
 // Lightweight non-owning view exposed to graph builders (future G4+ paged layouts can set page_size > 0).
@@ -116,6 +117,12 @@ public:
     ggml_tensor * k_layer(int32_t il) const { return k_layers_[static_cast<size_t>(il)]; }
     ggml_tensor * v_layer(int32_t il) const { return v_layers_[static_cast<size_t>(il)]; }
 
+    // Shared orthogonal Walsh-Hadamard rotation matrices (non-null only when quantized KV rotation is active).
+    ggml_tensor * k_rot() const { return k_rot_; }
+    ggml_tensor * v_rot() const { return v_rot_; }
+    int32_t       n_rot_k() const { return n_rot_k_; }
+    int32_t       n_rot_v() const { return n_rot_v_; }
+
     // Build graph views for layer `il` (zero heap allocation).
     ggml_tensor * build_k_write_view(ggml_context * ctx, int32_t il, int32_t pos_start, int32_t n_tokens) const;
     ggml_tensor * build_v_write_view(ggml_context * ctx, int32_t il, int32_t pos_start, int32_t n_tokens) const;
@@ -138,6 +145,10 @@ private:
     std::vector<BufferHandle>  pool_handles_;
     std::vector<ggml_tensor *> k_layers_;
     std::vector<ggml_tensor *> v_layers_;
+    ggml_tensor *              k_rot_   = nullptr;
+    ggml_tensor *              v_rot_   = nullptr;
+    int32_t                    n_rot_k_ = 0;
+    int32_t                    n_rot_v_ = 0;
 };
 
 // Helper: validate whether a KV dtype combination is supported for the given head_dim and attention mode.

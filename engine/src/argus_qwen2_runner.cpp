@@ -318,6 +318,10 @@ ExecResult Qwen2Runner::create(
     kv_cfg.type_v     = cfg.kv_type_v;
     kv_cfg.kv_offload = cfg.kv_offload && (gpu_dev != nullptr);
     kv_cfg.flash_attn = r->use_flash_attn_;
+    {
+        const char * env_rd = std::getenv("ARGUS_KV_ROT_DISABLE");
+        kv_cfg.enable_kv_rotation = !(env_rd && std::strcmp(env_rd, "1") == 0);
+    }
 
     std::string kv_err;
     if (!r->kv_.allocate(r->pool_, gpu_dev, kv_cfg, &kv_err)) {
