@@ -1,0 +1,71 @@
+{
+  "hardware_roofline": {
+    "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+    "sm": "8.6",
+    "sms": 20,
+    "l2_kib": 2048,
+    "theoretical_peak_gbs": 192.03,
+    "sustained_read_gbs": 187.27,
+    "sustained_copy_gbs": 180.11,
+    "sustained_triad_gbs": 180.27,
+    "empty_kernel_launch_us": 2.642,
+    "cuda_graph_200_empty_us": 103.87,
+    "d2h_4b_pageable_us": 7.46,
+    "d2h_4b_pinned_us": 6.25,
+    "d2h_608k_pageable_us": 264.47,
+    "d2h_608k_pinned_us": 217.71
+  },
+  "model_roofline": [
+    {
+      "workload": "f16_kvf16_p256_d64",
+      "model": "qwen2.5-0.5b-instruct-fp16.gguf",
+      "total_model_mib": 1202.09,
+      "token_embd_cpu_mib": 259.66,
+      "active_streamed_weights_mib": 942.43,
+      "kv_read_288_mib": 3.38,
+      "effective_bytes_per_token_mb": 991.75,
+      "vanilla_decode_ts": 135.128,
+      "native_baseline_decode_ts": 132.945,
+      "achieved_dram_gbs": 131.85,
+      "sustained_dram_read_gbs": 187.27,
+      "dram_bw_utilization_pct": 70.4,
+      "pure_dram_roof_ts": 188.8,
+      "realistic_ceiling_ts": 159.5,
+      "regime": "memory_bandwidth_bound + host_sync_d2h_overhead"
+    },
+    {
+      "workload": "q4_0_kvf16_p256_d64",
+      "model": "qwen2.5-0.5b-instruct-q4_0.gguf",
+      "total_model_mib": 403.2,
+      "token_embd_cpu_mib": 73.03,
+      "active_streamed_weights_mib": 330.17,
+      "kv_read_288_mib": 3.38,
+      "effective_bytes_per_token_mb": 349.75,
+      "vanilla_decode_ts": 279.595,
+      "native_baseline_decode_ts": 284.468,
+      "achieved_dram_gbs": 99.49,
+      "sustained_dram_read_gbs": 187.27,
+      "dram_bw_utilization_pct": 53.1,
+      "pure_dram_roof_ts": 535.4,
+      "realistic_ceiling_ts": 421.5,
+      "regime": "memory_bandwidth_bound + host_sync_d2h_overhead"
+    },
+    {
+      "workload": "q4_k_m_kvf16_p256_d64",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "total_model_mib": 462.96,
+      "token_embd_cpu_mib": 137.94,
+      "active_streamed_weights_mib": 325.02,
+      "kv_read_288_mib": 3.38,
+      "effective_bytes_per_token_mb": 344.35,
+      "vanilla_decode_ts": 256.838,
+      "native_baseline_decode_ts": 247.804,
+      "achieved_dram_gbs": 85.33,
+      "sustained_dram_read_gbs": 187.27,
+      "dram_bw_utilization_pct": 45.6,
+      "pure_dram_roof_ts": 543.8,
+      "realistic_ceiling_ts": 427.4,
+      "regime": "memory_bandwidth_bound + host_sync_d2h_overhead"
+    }
+  ]
+}

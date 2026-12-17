@@ -1,0 +1,1 @@
+{"gpu":"NVIDIA GeForce RTX 3050 Ti Laptop GPU","sm":"8.6","sms":20,"l2_kib":2048,"theoretical_peak_gbs":192.03,"sustained_read_gbs":187.27,"sustained_copy_gbs":180.11,"sustained_triad_gbs":180.27,"empty_kernel_launch_us":2.642,"cuda_graph_200_empty_us":103.87,"d2h_4b_pageable_us":7.46,"d2h_4b_pinned_us":6.25,"d2h_608k_pageable_us":264.47,"d2h_608k_pinned_us":217.71}

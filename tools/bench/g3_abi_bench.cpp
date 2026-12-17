@@ -111,6 +111,14 @@ int main(int argc, char ** argv) {
     const int         n_decode   = std::atoi(argv[5]);
     const int         ngl        = std::atoi(argv[6]);
     const bool        cold_evict = (std::atoi(argv[7]) != 0);
+    int n_threads = 4;
+    int n_ubatch  = 512;
+    int n_ctx_req = 0;
+    for (int i = 8; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) { n_threads = std::atoi(argv[++i]); }
+        else if (std::strcmp(argv[i], "--ubatch") == 0 && i + 1 < argc) { n_ubatch = std::atoi(argv[++i]); }
+        else if (std::strcmp(argv[i], "--n-ctx") == 0 && i + 1 < argc) { n_ctx_req = std::atoi(argv[++i]); }
+    }
 
     if (cold_evict) {
         // Evict ONLY this single model file's page-cache (never system-wide drop_caches!).
@@ -125,7 +133,7 @@ int main(int argc, char ** argv) {
     if (!load_syms(so_path, s)) { return 1; }
 
     auto ep = s.engine_default_params();
-    ep.quiet_logs = true;
+    ep.quiet_logs = (std::getenv("ARGUS_BENCH_VERBOSE") == nullptr);
     ep.enable_timing = true;
     argus_engine_t * eng = nullptr;
     if (s.engine_create(&ep, &eng) != ARGUS_STATUS_OK) { std::cerr << "engine_create fail\n"; return 1; }
@@ -174,11 +182,12 @@ int main(int argc, char ** argv) {
 
     const auto t_ctx0 = std::chrono::steady_clock::now();
     auto cp = s.context_default_params();
-    cp.n_ctx           = static_cast<uint32_t>(std::max<int>(2048, n_prompt + n_decode + 128));
+    const int min_ctx = std::max<int>(2048, n_prompt + n_decode + 128);
+    cp.n_ctx           = static_cast<uint32_t>(n_ctx_req > 0 ? std::max(n_ctx_req, n_prompt + n_decode + 64) : min_ctx);
     cp.n_batch         = static_cast<uint32_t>(std::max<int>(512, n_prompt));
-    cp.n_ubatch        = 512;
-    cp.n_threads       = 4;
-    cp.n_threads_batch = 4;
+    cp.n_ubatch        = static_cast<uint32_t>(n_ubatch);
+    cp.n_threads       = static_cast<uint32_t>(n_threads);
+    cp.n_threads_batch = static_cast<uint32_t>(n_threads);
     cp.kv_offload      = (ngl > 0);
     cp.flash_attn      = true;
     cp.kv_type_k       = parse_kv(kv_str);
