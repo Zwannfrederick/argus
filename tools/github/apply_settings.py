@@ -62,15 +62,17 @@ def main() -> int:
     else:
         print(f"[{mode}] private-vulnerability-reporting: already {'enabled' if have_pvr else 'disabled'}.")
 
-    # 4. Dependabot automated security fixes
+    # 4. Dependabot vulnerability alerts + automated security fixes
     sec = current.get("security_and_analysis") or {}
     dep_status = (sec.get("dependabot_security_updates") or {}).get("status")
     if cfg["security"].get("automated_security_fixes") and dep_status != "enabled":
+        print(f"[{mode}] PUT repos/{args.repo}/vulnerability-alerts (prerequisite for automated security fixes)")
         print(f"[{mode}] PUT repos/{args.repo}/automated-security-fixes (enable Dependabot security updates)")
         if args.apply:
             try:
+                gh_api(f"repos/{args.repo}/vulnerability-alerts", method="PUT")
                 gh_api(f"repos/{args.repo}/automated-security-fixes", method="PUT")
-                print(f"[APPLY] Enabled automated security fixes on {args.repo}.")
+                print(f"[APPLY] Enabled vulnerability alerts and automated security fixes on {args.repo}.")
             except GhApiError as exc:
                 print(f"[WARN] Could not enable automated-security-fixes via API: {exc}")
     return 0
