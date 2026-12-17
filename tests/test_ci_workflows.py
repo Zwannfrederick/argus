@@ -1,0 +1,79 @@
+"""Verify GitHub Actions workflow invariants and exact ci-gate decision matrix."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+WORKFLOWS_DIR = REPO / ".github" / "workflows"
+
+
+def _load_ci_gate_script() -> str:
+    data = yaml.safe_load((WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    steps = data["jobs"]["ci-gate"]["steps"]
+    assert len(steps) == 1
+    return str(steps[0]["run"])
+
+
+def _run_ci_gate(**overrides: str) -> subprocess.CompletedProcess[str]:
+    script = _load_ci_gate_script()
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "RES_PY": "success",
+        "RES_ABI": "success",
+        "RES_RUST": "success",
+        "RES_NATIVE": "success",
+        "RES_PATCH": "success",
+        "RES_VULKAN": "success",
+        "RES_DEPREV": "success",
+    }
+    env.update(overrides)
+    return subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
+
+
+def test_ci_gate_passes_when_all_required_succeed_and_conditionals_succeed_or_skip():
+    assert _run_ci_gate().returncode == 0
+    assert _run_ci_gate(RES_PATCH="skipped", RES_VULKAN="skipped").returncode == 0
+    assert _run_ci_gate(RES_DEPREV="skipped").returncode == 0
+    assert _run_ci_gate(RES_PATCH="skipped", RES_VULKAN="skipped", RES_DEPREV="skipped").returncode == 0
+
+
+@pytest.mark.parametrize("req_var", ["RES_PY", "RES_ABI", "RES_RUST", "RES_NATIVE"])
+@pytest.mark.parametrize("bad_status", ["failure", "cancelled", "skipped"])
+def test_ci_gate_fails_on_any_required_job_failure_cancel_or_skip(req_var: str, bad_status: str):
+    res = _run_ci_gate(**{req_var: bad_status})
+    assert res.returncode != 0, f"Expected failure when {req_var}={bad_status}, got rc=0"
+
+
+@pytest.mark.parametrize("opt_var", ["RES_PATCH", "RES_VULKAN", "RES_DEPREV"])
+@pytest.mark.parametrize("bad_status", ["failure", "cancelled"])
+def test_ci_gate_fails_on_conditional_job_failure_or_cancel(opt_var: str, bad_status: str):
+    res = _run_ci_gate(**{opt_var: bad_status})
+    assert res.returncode != 0, f"Expected failure when {opt_var}={bad_status}, got rc=0"
+
+
+def test_workflows_sha_pinning_permissions_and_pr_target_safety():
+    for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        text = wf.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+        assert "permissions" in data, f"Missing permissions in {wf.name}"
+        for m in re.finditer(r"uses:\s*([^\s#]+)", text):
+            assert re.search(r"@[0-9a-f]{40}$", m.group(1)), f"Unpinned action in {wf.name}: {m.group(1)}"
+        if "pull_request_target" in text:
+            assert "persist-credentials: false" in text
+            assert "github.event.pull_request.head" not in text
+            assert "default_branch" in text
+        for bad in (
+            "pull_request.title",
+            "pull_request.body",
+            "pull_request.head.ref",
+            "pull_request.user.login",
+            "comment.body",
+        ):
+            assert bad not in text, f"Untrusted interpolation {bad} in {wf.name}"

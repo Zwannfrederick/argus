@@ -52,15 +52,18 @@ def test_returning_contributor_gets_limit_three():
     assert [res[n].over_limit for n in (1, 2, 3, 4)] == [False, False, False, True]
 
 
-def test_blocked_and_on_hold_prs_excluded_from_limit():
+def test_blocked_on_hold_and_maintainer_override_prs_excluded_from_limit():
     prs = [
         _pr(1, labels=("status: blocked",)),
         _pr(2, labels=("status: on hold",)),
-        _pr(3),
+        _pr(3, labels=("status: pr-limit-override",)),
         _pr(4),
+        _pr(5),
     ]
     res = MOD.evaluate_author_prs(prs, has_merged_pr=False)
-    assert all(not res[n].over_limit for n in (1, 2, 3, 4))
+    assert all(not res[n].over_limit for n in (1, 2, 3, 4, 5))
+    assert res[1].exempt and res[2].exempt and res[3].exempt
+    assert not res[4].exempt and not res[5].exempt
 
 
 def test_closing_earlier_pr_clears_newer_pr_on_reevaluation():

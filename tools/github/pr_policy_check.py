@@ -37,7 +37,7 @@ from typing import Any, Iterable
 
 COMMENT_MARKER = "<!-- zwaan-pr-policy:v1 -->"
 OVER_LIMIT_LABEL = "status: over-pr-limit"
-EXEMPT_STATUS_LABELS = frozenset({"status: blocked", "status: on hold"})
+EXEMPT_STATUS_LABELS = frozenset({"status: blocked", "status: on hold", "status: pr-limit-override"})
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 NEW_CONTRIBUTOR_LIMIT = 2
@@ -85,7 +85,7 @@ class PolicyDecision:
             sections.append(
                 f"### Concurrent PR Limit Notice\n\n"
                 f"To keep review turnaround healthy, contributors are limited to **{self.limit}** active open pull requests "
-                f"(active open PRs: {active_list}; drafts count, while `status: blocked` and `status: on hold` PRs are excluded).\n\n"
+                f"(active open PRs: {active_list}; drafts count, while `status: blocked`, `status: on hold`, and maintainer `status: pr-limit-override` PRs are excluded).\n\n"
                 f"This PR has been tagged `{OVER_LIMIT_LABEL}` and **will not be auto-closed**. "
                 f"Older open PRs remain unaffected. Once an earlier PR is merged, closed, or marked on hold, "
                 f"this notice will clear automatically."
