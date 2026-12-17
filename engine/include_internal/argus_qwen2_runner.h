@@ -1,11 +1,12 @@
 #pragma once
-// ARGUS Native Qwen2 Dense Graph Execution Context (G3.4 / G3.5 / G3.7 / G3.8 / G3.10).
+// ARGUS Native Qwen2 Dense Graph Execution Context (G3.4 / G3.5 / G3.7 / G3.8 / G3.10 / G3-P).
 //
 // Zero llama.cpp dependencies.
 // Owns per-context execution state:
 //   - GGML backend streams (optional GPU + CPU) and ggml_backend_sched_t with pre-reserved workspace
 //   - Context-scoped ArgusBufferPool + NativeKvCache
-//   - Reusable compute metadata arena (zero per-decode heap allocation)
+//   - Reusable compute metadata arena + pinned host staging/output buffers (zero per-decode heap alloc)
+//   - Single-split pure-GPU decode fast path (host-side 1-row embedding lookup into pinned staging)
 //   - Optional node observation hook for layer-level differential verification (zero overhead when null)
 //   - Atomic cancellation + abort callback teardown barrier + context invalidation contract
 
@@ -33,14 +34,14 @@ enum class AttentionDispatch : uint8_t {
 };
 
 struct Qwen2ContextConfig {
-    int32_t           n_ctx          = 2048;
-    int32_t           n_ubatch       = 512;
-    int32_t           n_threads      = 4;
-    int32_t           n_threads_batch = 4;
-    ggml_type         kv_type_k      = GGML_TYPE_F16;
-    ggml_type         kv_type_v      = GGML_TYPE_F16;
-    bool              kv_offload     = true;
-    AttentionDispatch attn_dispatch  = AttentionDispatch::Auto;
+    int32_t           n_ctx             = 2048;
+    int32_t           n_ubatch          = 512;
+    int32_t           n_threads         = 4;
+    int32_t           n_threads_batch   = 4;
+    ggml_type         kv_type_k         = GGML_TYPE_F16;
+    ggml_type         kv_type_v         = GGML_TYPE_F16;
+    bool              kv_offload        = true;
+    AttentionDispatch attn_dispatch     = AttentionDispatch::Auto;
     uint64_t          pool_budget_bytes = 0; // 0 = unlimited (governed by live VRAM admission)
 };
 
@@ -79,16 +80,76 @@ struct RunnerStats {
     uint64_t compute_workspace_gpu = 0;
     uint64_t compute_workspace_cpu = 0;
     uint64_t kv_cache_bytes        = 0;
+    int32_t  last_sched_splits     = 0;
     bool     using_flash_attn      = false;
+    bool     using_pinned_host     = false;
     bool     context_invalid       = false;
 };
 
-// Optional callback invoked for each named graph node during differential diagnostics.
-// Zero overhead when unset (ggml_backend_sched_set_eval_callback is NULL).
+// Lightweight RAII pinned host buffer backed by ggml_backend_dev_host_buffer_type (CUDA_Host etc.)
+// with transparent fallback to pageable std::vector<uint8_t> on CPU-only backends.
+class PinnedHostBuf {
+public:
+    PinnedHostBuf() = default;
+    ~PinnedHostBuf() { release(); }
+
+    PinnedHostBuf(const PinnedHostBuf &) = delete;
+    PinnedHostBuf & operator=(const PinnedHostBuf &) = delete;
+
+    void set_host_buft(ggml_backend_buffer_type_t buft) { host_buft_ = buft; }
+
+    bool ensure_bytes(size_t nbytes) {
+        if (nbytes <= cap_) { return true; }
+        release();
+        if (nbytes == 0) { return true; }
+        // Round up to 4 KiB pages for clean pinned allocation.
+        const size_t alloc_sz = ((nbytes + 4095u) / 4096u) * 4096u;
+        if (host_buft_) {
+            buf_ = ggml_backend_buft_alloc_buffer(host_buft_, alloc_sz);
+            if (buf_) {
+                ptr_ = static_cast<uint8_t *>(ggml_backend_buffer_get_base(buf_));
+                cap_ = alloc_sz;
+                pinned_ = true;
+                return true;
+            }
+        }
+        fallback_.resize(alloc_sz);
+        ptr_ = fallback_.data();
+        cap_ = alloc_sz;
+        pinned_ = false;
+        return true;
+    }
+
+    void release() {
+        if (buf_) {
+            ggml_backend_buffer_free(buf_);
+            buf_ = nullptr;
+        }
+        fallback_.clear();
+        fallback_.shrink_to_fit();
+        ptr_ = nullptr;
+        cap_ = 0;
+        pinned_ = false;
+    }
+
+    uint8_t * data() { return ptr_; }
+    const uint8_t * data() const { return ptr_; }
+    template <typename T> T * as() { return reinterpret_cast<T *>(ptr_); }
+    template <typename T> const T * as() const { return reinterpret_cast<const T *>(ptr_); }
+    size_t capacity() const { return cap_; }
+    bool is_pinned() const { return pinned_; }
+
+private:
+    ggml_backend_buffer_type_t host_buft_ = nullptr;
+    ggml_backend_buffer_t      buf_       = nullptr;
+    std::vector<uint8_t>       fallback_;
+    uint8_t *                  ptr_       = nullptr;
+    size_t                     cap_       = 0;
+    bool                       pinned_    = false;
+};
+
 using NodeObserverFn = std::function<void(const std::string & name, const ggml_tensor * t)>;
 using NodeFilterFn   = std::function<bool(const std::string & name)>;
-
-// Abort callback signature matching C ABI contract.
 using NativeAbortCallbackFn = bool (*)(void * user_data);
 
 class Qwen2Runner {
@@ -99,51 +160,39 @@ public:
     Qwen2Runner(const Qwen2Runner &) = delete;
     Qwen2Runner & operator=(const Qwen2Runner &) = delete;
 
-    // Create an execution context bound to immutable `model` (model MUST outlive this runner).
     static ExecResult create(
         const NativeWeightModel &      model,
         const Qwen2ContextConfig &     cfg,
         std::unique_ptr<Qwen2Runner> & out_runner);
 
-    // Evaluate a contiguous sequence of tokens starting at `pos_start` (chunks by n_ubatch automatically).
-    // When `compute_last_logits` is true, computes logits for the final token only (layer-23 FFN sliced).
     ExecResult eval_tokens(
         const int32_t * tokens,
         size_t          n_tokens,
         int32_t         pos_start,
         bool            compute_last_logits);
 
-    // Evaluate with explicit per-token output mask (for batch API / multi-output diagnostics).
     ExecResult eval_tokens_masked(
         const int32_t * tokens,
         size_t          n_tokens,
         int32_t         pos_start,
         const uint8_t * logits_mask);
 
-    // Borrowed host view of logits (output_index = -1 => last computed output row).
     const float * logits_data(int32_t output_index = -1) const;
     int32_t       n_outputs() const { return n_outputs_; }
     int32_t       vocab_size() const { return static_cast<int32_t>(model_->arch().n_vocab); }
     uint64_t      logits_generation() const { return logits_generation_; }
 
-    // Deterministic greedy argmax directly over borrowed logits (first max on exact tie).
     ExecResult sample_greedy(int32_t output_index, int32_t & out_token) const;
 
-    // Context lifecycle & KV controls
     bool       is_invalid() const { return invalidated_.load(std::memory_order_acquire); }
     ExecResult reset();
     ExecResult kv_rollback(int32_t pos_min, int32_t pos_max);
     int32_t    kv_pos_max() const { return kv_.pos_max(); }
     int32_t    kv_n_used() const { return kv_.n_used(); }
 
-    // Lock-free atomic cancellation (safe from any thread while eval runs).
     void cancel();
     void reset_cancel();
-
-    // Thread-safe abort callback registration with teardown barrier.
     void set_abort_callback(NativeAbortCallbackFn cb, void * user_data);
-
-    // Optional differential node observer (pass empty std::function to disable).
     void set_node_observer(NodeObserverFn observer, NodeFilterFn filter = {});
 
     const NativeKvCache &      kv_cache() const { return kv_; }
@@ -153,27 +202,33 @@ public:
 
 private:
     struct GraphHandles {
-        ggml_context * gctx        = nullptr;
-        ggml_cgraph *  gf          = nullptr;
-        ggml_tensor *  inp_tokens  = nullptr;
-        ggml_tensor *  inp_pos     = nullptr;
-        ggml_tensor *  inp_kv_idxs = nullptr;
-        ggml_tensor *  inp_mask    = nullptr;
-        ggml_tensor *  inp_out_id  = nullptr;
-        ggml_tensor *  logits      = nullptr;
-        int32_t        n_tokens    = 0;
-        int32_t        n_kv        = 0;
-        int32_t        n_outputs   = 0;
-        bool           valid       = false;
+        ggml_context * gctx          = nullptr;
+        ggml_cgraph *  gf            = nullptr;
+        ggml_tensor *  inp_tokens    = nullptr;
+        ggml_tensor *  inp_embd      = nullptr; // used when host_embd_input == true (zero CPU split!)
+        ggml_tensor *  inp_pos       = nullptr;
+        ggml_tensor *  inp_kv_idxs   = nullptr;
+        ggml_tensor *  inp_mask      = nullptr;
+        ggml_tensor *  inp_out_id    = nullptr;
+        ggml_tensor *  logits        = nullptr;
+        int32_t        n_tokens      = 0;
+        int32_t        n_kv          = 0;
+        int32_t        n_outputs     = 0;
+        bool           host_embd     = false;
+        bool           valid         = false;
     };
 
     void invalidate_cached_graph();
     bool resolve_attention_dispatch(std::string & err_out);
+    bool can_use_host_embd(bool need_eval_cb) const;
+    bool dequant_tokens_to_host(const int32_t * tokens, int32_t n_tokens, float * dst) const;
     bool build_graph(
         int32_t                      n_tokens,
         int32_t                      n_kv,
         const std::vector<int32_t> & out_ids,
+        bool                         use_host_embd,
         GraphHandles &               out_h);
+    void pin_graph_inputs_to_gpu(const GraphHandles & gh);
     ExecResult eval_ubatch(
         const int32_t *              tokens,
         int32_t                      n_tokens,
@@ -188,6 +243,7 @@ private:
     const NativeWeightModel * model_           = nullptr;
     Qwen2ContextConfig        cfg_{};
     bool                      use_flash_attn_  = true;
+    bool                      host_embd_cap_   = false;
 
     ggml_backend_t            gpu_backend_     = nullptr;
     ggml_backend_t            cpu_backend_     = nullptr;
@@ -200,13 +256,22 @@ private:
     NativeKvCache             kv_;
     std::vector<uint8_t>      graph_meta_buf_;
     GraphHandles              cached_decode_{};
-    std::vector<float>        logits_host_;
-    std::vector<uint16_t>     mask_f16_scratch_;
-    std::vector<float>        mask_f32_scratch_;
+
+    // Pinned host staging buffers (CUDA_Host when GPU present; pageable fallback on CPU-only).
+    PinnedHostBuf             pinned_logits_;
+    PinnedHostBuf             pinned_embd_;
+    PinnedHostBuf             pinned_tokens_;
+    PinnedHostBuf             pinned_pos_;
+    PinnedHostBuf             pinned_kv_idxs_;
+    PinnedHostBuf             pinned_out_ids_;
+    PinnedHostBuf             pinned_mask_;
+    int32_t                   cached_mask_pos_ = -2;
+    int32_t                   cached_mask_nkv_ = 0;
 
     int32_t                   n_outputs_         = 0;
     uint64_t                  logits_generation_ = 0;
     int32_t                   cur_threads_       = 0;
+    bool                      last_eval_cb_      = false;
 
     std::atomic<bool>         invalidated_{false};
     std::atomic<bool>         cancel_flag_{false};

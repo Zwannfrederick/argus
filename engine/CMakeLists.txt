@@ -44,6 +44,7 @@ add_library(argus_native_runtime SHARED
     src/argus_arch_desc.cpp
     src/argus_weight_loader.cpp
     src/argus_kv_cache.cpp
+    src/argus_qwen2_graph.cpp
     src/argus_qwen2_runner.cpp
     src/argus_tokenizer.cpp
 )
