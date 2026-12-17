@@ -1,12 +1,13 @@
-name: Architecture RFC
-description: Propose a major architectural change, C99 ABI update, memory subsystem change, or new dependency.
+name: Architecture RFC (Tracked Implementation)
+description: Track an accepted or implementation-ready architectural, C99 ABI, or dependency change.
 title: "[RFC]: "
 labels: ["type: rfc", "status: needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Use this form before opening large refactors, changing `include/zwaan_engine.h`, or introducing dependencies.
+        Start early design exploration in [Discussions — Architecture RFCs](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/architecture-rfcs).
+        Use this issue form once a proposal is ready for tracked implementation or C99 ABI review.
         See [`docs/rfc/0000-template.md`](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/rfc/0000-template.md) for full sections.
   - type: textarea
     id: motivation

@@ -77,3 +77,31 @@ def test_workflows_sha_pinning_permissions_and_pr_target_safety():
             "comment.body",
         ):
             assert bad not in text, f"Untrusted interpolation {bad} in {wf.name}"
+
+
+def test_discussion_and_issue_forms_valid_github_schema():
+    disc_dir = REPO / ".github" / "DISCUSSION_TEMPLATE"
+    disc_files = sorted(disc_dir.glob("*.yml"))
+    assert {f.stem for f in disc_files} == {
+        "hardware-reports",
+        "performance-research",
+        "architecture-rfcs",
+        "contributor-coordination",
+        "experimental-features",
+    }
+    allowed_top = {"title", "labels", "body"}
+    allowed_types = {"markdown", "input", "textarea", "dropdown", "checkboxes"}
+    for f in disc_files:
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+        assert isinstance(data, dict)
+        assert set(data.keys()) <= allowed_top, f"Disallowed top-level key in {f.name}: {set(data.keys()) - allowed_top}"
+        body = data.get("body")
+        assert isinstance(body, list) and body
+        non_md = [item for item in body if item.get("type") != "markdown"]
+        assert non_md, f"{f.name} must contain at least one non-markdown input"
+        for item in body:
+            assert item.get("type") in allowed_types, f"Invalid field type in {f.name}: {item.get('type')}"
+
+    for f in sorted((REPO / ".github" / "ISSUE_TEMPLATE").glob("*.yml")):
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+        assert isinstance(data, dict), f"Invalid issue template YAML: {f.name}"

@@ -1,0 +1,24 @@
+title: "[RFC]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Propose and gather early feedback on architectural, C99 ABI, or memory-management changes before opening a tracked implementation issue.
+        Full long-form reference template: [`docs/rfc/0000-template.md`](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/rfc/0000-template.md).
+  - type: textarea
+    id: problem_motivation
+    attributes:
+      label: Problem & Motivation
+      description: What concrete limitation or architectural gap does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: design_alternatives
+    attributes:
+      label: Proposed Design & Alternatives (Optional)
+      description: Core data structures, ownership/lifetime model, and simpler alternatives considered.
+  - type: textarea
+    id: impact_plan
+    attributes:
+      label: Compatibility, Performance, Risks & Implementation Plan (Optional)
+      description: C99 ABI/CLI compatibility, expected latency/memory impact, edge-case risks, and incremental rollout plan.

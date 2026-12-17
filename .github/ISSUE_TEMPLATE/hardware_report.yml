@@ -1,13 +1,14 @@
-name: Hardware Compatibility Report
-description: Share verified test or benchmark results on a GPU, APU, CPU, or OS configuration.
+name: Hardware Compatibility Issue
+description: Track a concrete hardware compatibility bug or missing backend support item.
 title: "[Hardware]: "
 labels: ["type: hardware", "status: needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Community hardware reports expand our verified hardware matrix!
-        Generate an anonymized report with `zwaan bench --hardware-only --markdown` (do not include private tokens, hostnames, or proprietary models).
+        Use this issue form for **actionable hardware compatibility bugs or support tracking**.
+        For general community hardware benchmark reports, post in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports).
+        Generate anonymized output with `zwaan bench --hardware-only --markdown` (strip private paths, tokens, or proprietary models).
   - type: input
     id: device
     attributes:

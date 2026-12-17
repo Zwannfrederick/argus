@@ -1,0 +1,23 @@
+title: "[Experiment]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Explore prototypes, unconventional inference optimizations, and early research results (including negative findings).
+  - type: textarea
+    id: experiment_hypothesis
+    attributes:
+      label: Experiment Description & Hypothesis
+      description: What did you prototype and what behavior or trade-off are you testing?
+    validations:
+      required: true
+  - type: textarea
+    id: implementation_results
+    attributes:
+      label: Implementation & Results (Optional)
+      description: Brief summary of the prototype and observed correctness/performance numbers.
+  - type: textarea
+    id: limitations_next
+    attributes:
+      label: Limitations & Next Steps (Optional)
+      description: Known constraints, failure modes, and what would justify graduating this into an RFC.
