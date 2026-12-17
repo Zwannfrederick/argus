@@ -1,0 +1,245 @@
+{
+  "schema": "argus_g3_m5_tokenizer_parity_v1",
+  "model_filename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "vocab_size": 151936,
+  "vocab_size_match": true,
+  "bos_match": true,
+  "eos_match": true,
+  "eog_parity_151643_to_151665": true,
+  "cases_total": 22,
+  "cases_exact_match": 22,
+  "parity_percent": 100.0,
+  "streaming_utf8_all_ok": true,
+  "rejected_unsupported_chat_override": true,
+  "chat_template_vs_llama_builtin": {
+    "user_only": false,
+    "sys_user": true,
+    "multi_turn": false
+  },
+  "native_load_ms": 115.5116,
+  "native_total_encode_us": 743.194,
+  "ref_total_encode_us": 1154.654,
+  "mismatches": [],
+  "cases": [
+    {
+      "name": "golden_en_prompt",
+      "parse_special": false,
+      "n_tokens": 15,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 61.372,
+      "ref_enc_us": 111.744
+    },
+    {
+      "name": "en_contractions",
+      "parse_special": false,
+      "n_tokens": 29,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 42.829,
+      "ref_enc_us": 65.234
+    },
+    {
+      "name": "turkish_full",
+      "parse_special": false,
+      "n_tokens": 39,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 61.491,
+      "ref_enc_us": 94.618
+    },
+    {
+      "name": "turkish_tech",
+      "parse_special": false,
+      "n_tokens": 28,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 47.554,
+      "ref_enc_us": 78.547
+    },
+    {
+      "name": "chinese_zh",
+      "parse_special": false,
+      "n_tokens": 31,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 80.404,
+      "ref_enc_us": 120.136
+    },
+    {
+      "name": "unicode_multilingual",
+      "parse_special": false,
+      "n_tokens": 40,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 65.354,
+      "ref_enc_us": 92.793
+    },
+    {
+      "name": "emoji_zwj_flags",
+      "parse_special": false,
+      "n_tokens": 37,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 42.751,
+      "ref_enc_us": 61.046
+    },
+    {
+      "name": "source_code_cpp_rs_py",
+      "parse_special": false,
+      "n_tokens": 45,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 58.653,
+      "ref_enc_us": 74.652
+    },
+    {
+      "name": "math_expressions",
+      "parse_special": false,
+      "n_tokens": 72,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 28.355,
+      "ref_enc_us": 38.009
+    },
+    {
+      "name": "whitespace_newlines",
+      "parse_special": false,
+      "n_tokens": 17,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 27.823,
+      "ref_enc_us": 48.622
+    },
+    {
+      "name": "whitespace_edge",
+      "parse_special": false,
+      "n_tokens": 11,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 7.732,
+      "ref_enc_us": 13.214
+    },
+    {
+      "name": "digits_and_punct",
+      "parse_special": false,
+      "n_tokens": 36,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 20.384,
+      "ref_enc_us": 26.217
+    },
+    {
+      "name": "special_literal_false",
+      "parse_special": false,
+      "n_tokens": 30,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 23.305,
+      "ref_enc_us": 32.142
+    },
+    {
+      "name": "special_parsed_true",
+      "parse_special": true,
+      "n_tokens": 22,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 22.124,
+      "ref_enc_us": 32.981
+    },
+    {
+      "name": "special_tool_and_fim",
+      "parse_special": true,
+      "n_tokens": 23,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 12.324,
+      "ref_enc_us": 18.621
+    },
+    {
+      "name": "chat_boundary_full",
+      "parse_special": true,
+      "n_tokens": 44,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 55.114,
+      "ref_enc_us": 88.052
+    },
+    {
+      "name": "empty_string",
+      "parse_special": false,
+      "n_tokens": 0,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 0.068,
+      "ref_enc_us": 0.228
+    },
+    {
+      "name": "single_space",
+      "parse_special": false,
+      "n_tokens": 1,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 0.577,
+      "ref_enc_us": 1.643
+    },
+    {
+      "name": "only_newlines",
+      "parse_special": false,
+      "n_tokens": 2,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 1.778,
+      "ref_enc_us": 3.496
+    },
+    {
+      "name": "turkish_dotted_i_edge",
+      "parse_special": false,
+      "n_tokens": 30,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 34.261,
+      "ref_enc_us": 59.642
+    },
+    {
+      "name": "json_nested_payload",
+      "parse_special": false,
+      "n_tokens": 42,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 23.044,
+      "ref_enc_us": 43.314
+    },
+    {
+      "name": "markdown_table",
+      "parse_special": false,
+      "n_tokens": 37,
+      "exact_id_parity": true,
+      "roundtrip_exact": true,
+      "streaming_utf8_exact": true,
+      "native_enc_us": 25.897,
+      "ref_enc_us": 49.703
+    }
+  ]
+}
