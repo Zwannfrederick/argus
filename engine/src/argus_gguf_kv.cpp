@@ -117,6 +117,22 @@ std::optional<std::vector<int64_t>> safe_kv_i64_array(const gguf_context * ctx, 
     return out;
 }
 
+std::optional<std::vector<std::string>> safe_kv_str_array(const gguf_context * ctx, const char * key) {
+    if (!ctx || !key) { return std::nullopt; }
+    const int64_t id = gguf_find_key(ctx, key);
+    if (id < 0 || gguf_get_kv_type(ctx, id) != GGUF_TYPE_ARRAY) { return std::nullopt; }
+    if (gguf_get_arr_type(ctx, id) != GGUF_TYPE_STRING) { return std::nullopt; }
+    const size_t n = gguf_get_arr_n(ctx, id);
+    if (n > 2'000'000u) { return std::nullopt; }
+    std::vector<std::string> out;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const char * s = gguf_get_arr_str(ctx, id, i);
+        out.emplace_back(s ? s : "");
+    }
+    return out;
+}
+
 void populate_model_metadata(const gguf_context * gctx, uint32_t split_count, ModelMetadata & m) {
     m.gguf_version   = gguf_get_version(gctx);
     m.alignment      = gguf_get_alignment(gctx);
@@ -213,6 +229,10 @@ std::optional<bool> NativeGgufModel::kv_bool(const std::string & key) const {
 
 std::optional<std::vector<int64_t>> NativeGgufModel::kv_i64_array(const std::string & key) const {
     return (kv_store_ && kv_store_->primary) ? detail::safe_kv_i64_array(kv_store_->primary.get(), key.c_str()) : std::nullopt;
+}
+
+std::optional<std::vector<std::string>> NativeGgufModel::kv_string_array(const std::string & key) const {
+    return (kv_store_ && kv_store_->primary) ? detail::safe_kv_str_array(kv_store_->primary.get(), key.c_str()) : std::nullopt;
 }
 
 } // namespace argus::native

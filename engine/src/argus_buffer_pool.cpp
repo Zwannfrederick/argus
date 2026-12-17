@@ -40,15 +40,23 @@ ModelWeightStore::~ModelWeightStore() {
     release_all();
 }
 
-BufferHandle ModelWeightStore::register_file_mapped_view(const void * base, size_t length, const std::string & label) {
+BufferHandle ModelWeightStore::register_file_mapped_view(
+        const void *          base,
+        size_t                length,
+        const std::string &   label,
+        ggml_backend_buffer_t ggml_wrapper) {
     if (!base || length == 0) {
+        if (ggml_wrapper) { ggml_backend_buffer_free(ggml_wrapper); }
         return {};
+    }
+    if (ggml_wrapper) {
+        ggml_backend_buffer_set_usage(ggml_wrapper, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     }
     std::lock_guard<std::mutex> lk(mu_);
     Entry e{};
     e.id     = next_id_++;
     e.cls    = BufferClass::FileMappedImmutable;
-    e.buffer = nullptr;
+    e.buffer = ggml_wrapper;
     e.base   = const_cast<void *>(base);
     e.size   = length;
     e.label  = label;
@@ -58,7 +66,7 @@ BufferHandle ModelWeightStore::register_file_mapped_view(const void * base, size
     BufferHandle h{};
     h.id           = entries_.back().id;
     h.cls          = BufferClass::FileMappedImmutable;
-    h.buffer       = nullptr;
+    h.buffer       = ggml_wrapper;
     h.base         = const_cast<void *>(base);
     h.requested    = length;
     h.capacity     = length;

@@ -106,7 +106,13 @@ public:
     ModelWeightStore & operator=(const ModelWeightStore &) = delete;
 
     // Register a read-only file-mapped shard from NativeGgufModel (non-owning view bound to model lifetime).
-    BufferHandle register_file_mapped_view(const void * base, size_t length, const std::string & label = {});
+    // If `ggml_wrapper` is non-null (e.g. from ggml_backend_cpu_buffer_from_ptr), ModelWeightStore
+    // frees the wrapper handle on release_all() without touching the underlying mmap memory.
+    BufferHandle register_file_mapped_view(
+        const void *          base,
+        size_t                length,
+        const std::string &   label        = {},
+        ggml_backend_buffer_t ggml_wrapper = nullptr);
 
     // Allocate an immutable GPU or host model weight buffer via GGML backend buffer type.
     // Returns invalid handle (and sets err_out) on OOM or budget overflow.

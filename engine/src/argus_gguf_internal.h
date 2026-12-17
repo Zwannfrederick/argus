@@ -31,7 +31,8 @@ std::optional<int64_t>              safe_kv_i64(const gguf_context * ctx, const 
 std::optional<uint64_t>             safe_kv_u64(const gguf_context * ctx, const char * key);
 std::optional<double>               safe_kv_f64(const gguf_context * ctx, const char * key);
 std::optional<bool>                 safe_kv_bool(const gguf_context * ctx, const char * key);
-std::optional<std::vector<int64_t>> safe_kv_i64_array(const gguf_context * ctx, const char * key);
+std::optional<std::vector<int64_t>>     safe_kv_i64_array(const gguf_context * ctx, const char * key);
+std::optional<std::vector<std::string>> safe_kv_str_array(const gguf_context * ctx, const char * key);
 void populate_model_metadata(const gguf_context * gctx, uint32_t split_count, ModelMetadata & m);
 
 } // namespace detail

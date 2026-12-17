@@ -39,6 +39,30 @@ set_target_properties(argus_native_core PROPERTIES
     INSTALL_RPATH "$ORIGIN"
 )
 
+# G3 independent ARGUS native runtime: ZERO libllama include path or link dependency.
+add_library(argus_native_runtime SHARED
+    src/argus_arch_desc.cpp
+    src/argus_weight_loader.cpp
+)
+
+target_compile_options(argus_native_runtime PRIVATE -Wall -Wextra)
+target_include_directories(argus_native_runtime
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include_internal"
+    PRIVATE
+        "${ARGUS_REPO_ROOT}/argus_cache/csrc"
+        "${ARGUS_LLAMA_SRC}/ggml/include"
+)
+target_link_directories(argus_native_runtime PRIVATE "${ARGUS_LLAMA_BIN}")
+target_link_libraries(argus_native_runtime PUBLIC argus_native_core PRIVATE ggml ggml-base)
+set_target_properties(argus_native_runtime PROPERTIES
+    VERSION 1.0.0
+    SOVERSION 1
+    LIBRARY_OUTPUT_DIRECTORY "${ARGUS_LLAMA_BIN}"
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
+
 add_library(argus_engine SHARED
     src/llama_ref_lifecycle.cpp
     src/llama_ref_exec.cpp

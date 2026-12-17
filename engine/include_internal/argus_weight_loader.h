@@ -1,0 +1,135 @@
+#pragma once
+// ARGUS Native Weight Materializer (G3.2).
+//
+// Zero llama.cpp dependencies.
+// Binds validated NativeGgufModel tensors directly onto GGML tensor headers owned by
+// ModelWeightStore (immutable shared model weights) + ResidencyController:
+//   - CPU weights: TRUE zero-copy pointer binding into NativeGgufModel's lazy mmap via
+//     ggml_backend_cpu_buffer_from_ptr (zero memcpy, verifiable pointer equality).
+//   - GPU weights: packed into ModelWeightStore::allocate_weight_buffer(ModelWeightGpu)
+//     respecting ggml_backend_buft_get_alloc_size() + alignment, with pre-alloc VRAM
+//     admission check, deterministic rollback on failure, and host page-cache reclaim.
+//   - Mixed quantization: preserves every tensor's exact GGUF dtype (never upcasts to F16).
+
+#include "argus_arch_desc.h"
+#include "argus_buffer_pool.h"
+#include "argus_gguf_loader.h"
+#include "argus_residency.h"
+#include "ggml.h"
+#include "ggml-backend.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace argus::native {
+
+struct Qwen2LayerWeights {
+    ggml_tensor * attn_norm = nullptr;
+    ggml_tensor * wq        = nullptr;
+    ggml_tensor * bq        = nullptr;
+    ggml_tensor * wk        = nullptr;
+    ggml_tensor * bk        = nullptr;
+    ggml_tensor * wv        = nullptr;
+    ggml_tensor * bv        = nullptr;
+    ggml_tensor * wo        = nullptr;
+    ggml_tensor * bo        = nullptr;
+    ggml_tensor * ffn_norm  = nullptr;
+    ggml_tensor * ffn_gate  = nullptr;
+    ggml_tensor * ffn_up    = nullptr;
+    ggml_tensor * ffn_down  = nullptr;
+    bool          on_gpu    = false;
+};
+
+struct WeightMaterializeOptions {
+    int32_t             n_gpu_layers       = 0;       // 0 = pure CPU mmap; >= n_layers offloads layers (+ output if > n_layers)
+    ggml_backend_dev_t  gpu_device         = nullptr; // nullptr = CPU only
+    uint64_t            vram_budget_bytes  = 0;       // 0 = auto check against live free VRAM - reserve
+    uint64_t            vram_reserve_bytes = 256ULL << 20; // minimum safety headroom for KV + compute workspace
+    bool                use_mmap           = true;    // true = lazy mmap zero-copy on CPU; false = host alloc + pread
+    bool                offload_tok_embd   = false;   // kept on CPU by default unless tied & full offload
+    bool                reclaim_offloaded  = true;    // advise OS to drop host page-cache after GPU upload
+};
+
+struct WeightMaterializeStats {
+    uint32_t cpu_zero_copy_tensors  = 0;
+    uint64_t cpu_zero_copy_bytes    = 0;
+    uint32_t cpu_copied_tensors     = 0;
+    uint64_t cpu_copied_bytes       = 0;
+    uint32_t gpu_tensors            = 0;
+    uint64_t gpu_alloc_bytes        = 0; // actual padded GPU buffer bytes
+    uint64_t gpu_transfer_bytes     = 0; // raw tensor payload bytes copied H2D
+    uint64_t host_reclaimed_bytes   = 0;
+    uint32_t gpu_buffer_count       = 0;
+    uint32_t offloaded_layers       = 0;
+    bool     output_on_gpu          = false;
+    bool     tok_embd_on_gpu        = false;
+    bool     tied_output_weight     = false;
+    double   materialize_ms         = 0.0;
+};
+
+struct MaterializeResult {
+    bool        ok = false;
+    std::string error;
+
+    explicit operator bool() const { return ok; }
+};
+
+// Immutable loaded native model: safe for concurrent read-sharing across independent contexts.
+// Destruction order matters: ggml_ctx_ & weight_store_ & residency_ are destroyed BEFORE gguf_ unmaps!
+class NativeWeightModel {
+public:
+    NativeWeightModel() = default;
+    ~NativeWeightModel();
+
+    NativeWeightModel(const NativeWeightModel &) = delete;
+    NativeWeightModel & operator=(const NativeWeightModel &) = delete;
+
+    static MaterializeResult load(
+        const std::string &                 model_path,
+        const WeightMaterializeOptions &    options,
+        std::unique_ptr<NativeWeightModel> & out_model);
+
+    // Load from an already-opened NativeGgufModel (takes ownership).
+    static MaterializeResult materialize(
+        std::unique_ptr<NativeGgufModel>     gguf,
+        const WeightMaterializeOptions &     options,
+        std::unique_ptr<NativeWeightModel> & out_model);
+
+    const NativeGgufModel &        gguf() const { return *gguf_; }
+    const ModelArchDesc &          arch() const { return arch_; }
+    const ModelWeightStore &       weight_store() const { return weight_store_; }
+    const ResidencyController &    residency() const { return *residency_; }
+    const WeightMaterializeStats & stats() const { return stats_; }
+    ggml_backend_dev_t             gpu_device() const { return gpu_device_; }
+
+    ggml_tensor * tok_embd() const { return tok_embd_; }
+    ggml_tensor * output_norm() const { return output_norm_; }
+    ggml_tensor * output() const { return output_; }
+    ggml_tensor * output_b() const { return output_b_; }
+    const std::vector<Qwen2LayerWeights> & layers() const { return layers_; }
+
+private:
+    // Member declaration order enforces safe reverse-destruction:
+    // 1. ggml_ctx_ freed first (tensor metadata)
+    // 2. residency_ freed second
+    // 3. weight_store_ freed third (frees GPU buffers + CPU buffer-from-ptr wrappers)
+    // 4. gguf_ freed LAST (munmaps file backing only after all wrappers are gone)
+    std::unique_ptr<NativeGgufModel>     gguf_;
+    ModelWeightStore                     weight_store_;
+    std::unique_ptr<ResidencyController> residency_;
+    ggml_context *                       ggml_ctx_   = nullptr;
+    ggml_backend_dev_t                   gpu_device_ = nullptr;
+
+    ModelArchDesc                        arch_;
+    WeightMaterializeStats               stats_{};
+
+    ggml_tensor *                        tok_embd_    = nullptr;
+    ggml_tensor *                        output_norm_ = nullptr;
+    ggml_tensor *                        output_      = nullptr;
+    ggml_tensor *                        output_b_    = nullptr;
+    std::vector<Qwen2LayerWeights>       layers_;
+};
+
+} // namespace argus::native

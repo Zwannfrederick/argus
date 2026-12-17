@@ -171,8 +171,9 @@ public:
     std::optional<int64_t>              kv_i64(const std::string & key) const;
     std::optional<uint64_t>             kv_u64(const std::string & key) const;
     std::optional<double>               kv_f64(const std::string & key) const;
-    std::optional<bool>                 kv_bool(const std::string & key) const;
-    std::optional<std::vector<int64_t>> kv_i64_array(const std::string & key) const;
+    std::optional<bool>                      kv_bool(const std::string & key) const;
+    std::optional<std::vector<int64_t>>      kv_i64_array(const std::string & key) const;
+    std::optional<std::vector<std::string>>  kv_string_array(const std::string & key) const;
 
     // Release shard mmap regions deterministically while preserving metadata/tensor registry.
     void unmap();
