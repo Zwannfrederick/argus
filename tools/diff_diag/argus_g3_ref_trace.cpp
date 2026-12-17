@@ -124,7 +124,7 @@ int main(int argc, char ** argv) {
     // Multi-turn context reuse matching native trace exactly!
     std::vector<int32_t> turn2_gen;
     if (!turn2_ids.empty()) {
-        const int32_t turn1_keep = static_cast<int32_t>(prompt_ids.size()) + std::min<int32_t>(16, n_steps);
+        const int32_t turn1_keep = static_cast<int32_t>(prompt_ids.size()) + std::min<int32_t>(15, std::max<int32_t>(0, n_steps - 1));
         llama_memory_seq_rm(llama_get_memory(ctx), 0, turn1_keep, -1);
         if (!eval_seq(turn2_ids, turn1_keep)) { std::cerr << "FAIL ref turn2 prefill\n"; return 1; }
         save_logits("turn2_logits_step0.bin", llama_get_logits_ith(ctx, -1));

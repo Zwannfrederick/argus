@@ -369,8 +369,7 @@ static int run_decode_trace(int argc, char ** argv) {
     // Roll back KV cleanly to prompt + 16 generated tokens, append turn2_ids, then generate 32 tokens!
     std::vector<int32_t> turn2_gen;
     if (!turn2_ids.empty()) {
-        const int32_t turn1_keep = static_cast<int32_t>(prompt_ids.size()) + std::min<int32_t>(16, n_steps);
-        // Ensure we keep exact Turn-1 token at turn1_keep - 1 in KV (note: free loop didn't feed last token if n_steps==16)
+        const int32_t turn1_keep = static_cast<int32_t>(prompt_ids.size()) + std::min<int32_t>(15, std::max<int32_t>(0, n_steps - 1));
         runner->kv_rollback(turn1_keep, -1);
         auto t2r = runner->eval_tokens(turn2_ids.data(), turn2_ids.size(), runner->kv_n_used(), true);
         if (!t2r.ok()) { std::cerr << "FAIL turn2 prefill: " << t2r.error << "\n"; return 1; }

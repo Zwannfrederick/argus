@@ -153,27 +153,27 @@ public:
 
 private:
     struct GraphHandles {
-        ggml_context * gctx       = nullptr;
-        ggml_cgraph *  gf         = nullptr;
-        ggml_tensor *  inp_tokens = nullptr;
-        ggml_tensor *  inp_pos    = nullptr;
-        ggml_tensor *  inp_mask   = nullptr;
-        ggml_tensor *  inp_out_id = nullptr;
-        ggml_tensor *  logits     = nullptr;
-        int32_t        n_tokens   = 0;
-        int32_t        n_kv       = 0;
-        int32_t        n_outputs  = 0;
-        int32_t        pos_start  = 0;
+        ggml_context * gctx        = nullptr;
+        ggml_cgraph *  gf          = nullptr;
+        ggml_tensor *  inp_tokens  = nullptr;
+        ggml_tensor *  inp_pos     = nullptr;
+        ggml_tensor *  inp_kv_idxs = nullptr;
+        ggml_tensor *  inp_mask    = nullptr;
+        ggml_tensor *  inp_out_id  = nullptr;
+        ggml_tensor *  logits      = nullptr;
+        int32_t        n_tokens    = 0;
+        int32_t        n_kv        = 0;
+        int32_t        n_outputs   = 0;
+        bool           valid       = false;
     };
 
+    void invalidate_cached_graph();
     bool resolve_attention_dispatch(std::string & err_out);
     bool build_graph(
-        int32_t                  n_tokens,
-        int32_t                  pos_start,
-        int32_t                  n_kv,
+        int32_t                      n_tokens,
+        int32_t                      n_kv,
         const std::vector<int32_t> & out_ids,
-        bool                     is_measure_graph,
-        GraphHandles &           out_h);
+        GraphHandles &               out_h);
     ExecResult eval_ubatch(
         const int32_t *              tokens,
         int32_t                      n_tokens,
@@ -199,6 +199,7 @@ private:
     ArgusBufferPool           pool_;
     NativeKvCache             kv_;
     std::vector<uint8_t>      graph_meta_buf_;
+    GraphHandles              cached_decode_{};
     std::vector<float>        logits_host_;
     std::vector<uint16_t>     mask_f16_scratch_;
     std::vector<float>        mask_f32_scratch_;

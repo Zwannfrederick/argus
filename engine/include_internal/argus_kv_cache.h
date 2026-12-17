@@ -112,6 +112,10 @@ public:
     // Range rollback [pos_min, pos_max) (-1 = unbounded tail).
     KvRollbackStatus rollback_range(int32_t pos_min, int32_t pos_max);
 
+    // Direct per-layer cache tensor accessors (used with ggml_set_rows for invariant decode graphs).
+    ggml_tensor * k_layer(int32_t il) const { return k_layers_[static_cast<size_t>(il)]; }
+    ggml_tensor * v_layer(int32_t il) const { return v_layers_[static_cast<size_t>(il)]; }
+
     // Build graph views for layer `il` (zero heap allocation).
     ggml_tensor * build_k_write_view(ggml_context * ctx, int32_t il, int32_t pos_start, int32_t n_tokens) const;
     ggml_tensor * build_v_write_view(ggml_context * ctx, int32_t il, int32_t pos_start, int32_t n_tokens) const;

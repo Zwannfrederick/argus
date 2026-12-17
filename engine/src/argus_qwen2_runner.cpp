@@ -52,6 +52,7 @@ void set_indexed_name(ggml_tensor * t, const char * base, int32_t il) {
 
 Qwen2Runner::~Qwen2Runner() {
     set_abort_callback(nullptr, nullptr);
+    invalidate_cached_graph();
     if (sched_) {
         ggml_backend_sched_free(sched_);
         sched_ = nullptr;
@@ -121,6 +122,13 @@ bool Qwen2Runner::ggml_eval_observe_trampoline(ggml_tensor * t, bool ask, void *
         self->node_observer_(std::string(t->name), t);
     }
     return true;
+}
+
+void Qwen2Runner::invalidate_cached_graph() {
+    if (cached_decode_.gctx) {
+        ggml_free(cached_decode_.gctx);
+    }
+    cached_decode_ = GraphHandles{};
 }
 
 void Qwen2Runner::set_cpu_threads(int32_t n_threads) {
@@ -306,7 +314,7 @@ ExecResult Qwen2Runner::create(
     // Pre-reserve compute workspace from worst-case measure graph (n_ubatch tokens, full kv_size_padded).
     GraphHandles measure{};
     std::vector<int32_t> measure_out = { r->cfg_.n_ubatch - 1 };
-    if (!r->build_graph(r->cfg_.n_ubatch, 0, r->kv_.kv_size_padded(), measure_out, true, measure)) {
+    if (!r->build_graph(r->cfg_.n_ubatch, r->kv_.kv_size_padded(), measure_out, measure)) {
         return {ExecStatus::InternalError, "failed to construct worst-case measure graph"};
     }
     const bool reserved = ggml_backend_sched_reserve(r->sched_, measure.gf);
@@ -331,10 +339,8 @@ ExecResult Qwen2Runner::create(
 
 bool Qwen2Runner::build_graph(
         int32_t                      n_tokens,
-        int32_t                      pos_start,
         int32_t                      n_kv,
         const std::vector<int32_t> & out_ids,
-        bool                         is_measure_graph,
         GraphHandles &               out_h) {
     out_h = GraphHandles{};
     const auto & arch = model_->arch();
@@ -349,7 +355,7 @@ bool Qwen2Runner::build_graph(
 
     ggml_cgraph * gf = ggml_new_graph_custom(ctx, graph_nodes_cap, false);
 
-    // 1. Graph inputs
+    // 1. Graph inputs (all position-dependent indices passed as graph inputs so decode graph is 100% invariant!)
     ggml_tensor * inp_tokens = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
     ggml_set_name(inp_tokens, "inp_tokens");
     ggml_set_input(inp_tokens);
@@ -357,6 +363,10 @@ bool Qwen2Runner::build_graph(
     ggml_tensor * inp_pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tokens);
     ggml_set_name(inp_pos, "inp_pos");
     ggml_set_input(inp_pos);
+
+    ggml_tensor * inp_kv_idxs = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_tokens);
+    ggml_set_name(inp_kv_idxs, "inp_kv_idxs");
+    ggml_set_input(inp_kv_idxs);
 
     const ggml_type mask_type = use_flash_attn_ ? GGML_TYPE_F16 : GGML_TYPE_F32;
     const int32_t   mask_rows = use_flash_attn_ ? pad_up_i32(n_tokens, kMaskRowPad) : n_tokens;
@@ -379,7 +389,6 @@ bool Qwen2Runner::build_graph(
 
     const float kq_scale = 1.0f / std::sqrt(static_cast<float>(arch.head_dim_k));
     const int32_t rope_type = static_cast<int32_t>(arch.rope_mode);
-    const int32_t n_kv_max = pos_start + n_tokens;
 
     // 3. Transformer blocks [0 .. n_layers - 1]
     for (int64_t il = 0; il < arch.n_layers; ++il) {
@@ -421,12 +430,10 @@ bool Qwen2Runner::build_graph(
         set_indexed_name(Kcur, "Kcur", layer_idx);
         set_indexed_name(Vcur, "Vcur", layer_idx);
 
-        // 3d. KV cache write (in-place ggml_cpy into contiguous per-layer KV slice)
-        ggml_tensor * k_dst = kv_.build_k_write_view(ctx, layer_idx, pos_start, n_tokens);
-        ggml_tensor * v_dst = kv_.build_v_write_view(ctx, layer_idx, pos_start, n_tokens);
-        ggml_tensor * k_flat = ggml_reshape_2d(ctx, Kcur, arch.n_embd_k_gqa, n_tokens);
-        ggml_build_forward_expand(gf, ggml_cpy(ctx, k_flat, k_dst));
-        ggml_build_forward_expand(gf, ggml_cpy(ctx, Vcur, v_dst));
+        // 3d. Position-invariant KV cache write via ggml_set_rows (enables static graph reuse + CUDA Graphs!)
+        ggml_tensor * k_flat = ggml_view_2d(ctx, Kcur, arch.n_embd_k_gqa, n_tokens, Kcur->nb[2], 0);
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_.k_layer(layer_idx), k_flat, inp_kv_idxs));
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_.v_layer(layer_idx), Vcur,   inp_kv_idxs));
 
         // 3e. Causal Grouped-Query Attention (FlashAttention or Standard)
         ggml_tensor * q4 = ggml_view_4d(
@@ -438,7 +445,7 @@ bool Qwen2Runner::build_graph(
 
         if (use_flash_attn_) {
             cur = ggml_flash_attn_ext(ctx, q_perm, k_perm, v_perm, inp_mask, kq_scale, 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_n_kv_max(cur, is_measure_graph ? n_kv : n_kv_max);
+            ggml_flash_attn_ext_set_n_kv_max(cur, n_kv);
             ggml_prec_set_acc(cur, GGML_PREC_F32);
             set_indexed_name(cur, "__fattn__", layer_idx);
             cur = ggml_reshape_2d(ctx, cur, arch.head_dim_v * arch.n_head, n_tokens);
@@ -503,17 +510,18 @@ bool Qwen2Runner::build_graph(
         ggml_build_forward_expand(gf, inpL);
     }
 
-    out_h.gctx       = ctx;
-    out_h.gf         = gf;
-    out_h.inp_tokens = inp_tokens;
-    out_h.inp_pos    = inp_pos;
-    out_h.inp_mask   = inp_mask;
-    out_h.inp_out_id = inp_out_id;
-    out_h.logits     = logits;
-    out_h.n_tokens   = n_tokens;
-    out_h.n_kv       = n_kv;
-    out_h.n_outputs  = n_outputs;
-    out_h.pos_start  = pos_start;
+    out_h.gctx        = ctx;
+    out_h.gf          = gf;
+    out_h.inp_tokens  = inp_tokens;
+    out_h.inp_pos     = inp_pos;
+    out_h.inp_kv_idxs = inp_kv_idxs;
+    out_h.inp_mask    = inp_mask;
+    out_h.inp_out_id  = inp_out_id;
+    out_h.logits      = logits;
+    out_h.n_tokens    = n_tokens;
+    out_h.n_kv        = n_kv;
+    out_h.n_outputs   = n_outputs;
+    out_h.valid       = true;
     return true;
 }
 
@@ -552,15 +560,6 @@ ExecResult Qwen2Runner::eval_ubatch(
     const int32_t prev_used = kv_.n_used();
     const int32_t n_kv = kv_.active_kv_padded(pos_start + n_tokens);
 
-    const auto t_build0 = std::chrono::steady_clock::now();
-    GraphHandles gh{};
-    if (!build_graph(n_tokens, pos_start, n_kv, out_ids, false, gh)) {
-        return {ExecStatus::InternalError, "failed to build Qwen2 compute graph"};
-    }
-    const auto t_build1 = std::chrono::steady_clock::now();
-    stats_.graph_builds++;
-    stats_.last_graph_build_us = elapsed_us(t_build0, t_build1);
-
     // Attach eval observer / abort trampoline ONLY when needed (zero overhead on fast path unless observer/cb set).
     const bool need_eval_cb = static_cast<bool>(node_observer_) || (abort_cb_ != nullptr);
     ggml_backend_sched_set_eval_callback(
@@ -568,26 +567,65 @@ ExecResult Qwen2Runner::eval_ubatch(
         need_eval_cb ? &Qwen2Runner::ggml_eval_observe_trampoline : nullptr,
         need_eval_cb ? this : nullptr);
 
-    const auto t_alloc0 = std::chrono::steady_clock::now();
-    ggml_backend_sched_reset(sched_);
-    const bool alloc_ok = ggml_backend_sched_alloc_graph(sched_, gh.gf);
-    const auto t_alloc1 = std::chrono::steady_clock::now();
-    stats_.graph_allocs++;
-    stats_.last_graph_alloc_us = elapsed_us(t_alloc0, t_alloc1);
+    // Static Decode Graph Reuse: for single-token decode (n_tokens == 1, n_outputs == 1, no eval cb)
+    // with the same n_kv quantum, reuse the already-built & scheduler-allocated graph directly
+    // (0 graph rebuilds, 0 sched reallocs, and enables GGML CUDA Graph capture & replay!).
+    const bool can_cache_decode = (n_tokens == 1 && out_ids.size() == 1 && !need_eval_cb);
+    const bool reusing_cached = can_cache_decode && cached_decode_.valid &&
+                                cached_decode_.n_tokens == 1 && cached_decode_.n_kv == n_kv;
 
-    if (!alloc_ok) {
-        ggml_free(gh.gctx);
-        return {ExecStatus::OutOfMemory, "ggml_backend_sched_alloc_graph failed"};
+    GraphHandles local_gh{};
+    GraphHandles * gh_ptr = nullptr;
+
+    if (reusing_cached) {
+        gh_ptr = &cached_decode_;
+        stats_.graph_reuses++;
+        stats_.last_graph_build_us = 0;
+        stats_.last_graph_alloc_us = 0;
+    } else {
+        invalidate_cached_graph();
+        const auto t_build0 = std::chrono::steady_clock::now();
+        GraphHandles & target = can_cache_decode ? cached_decode_ : local_gh;
+        if (!build_graph(n_tokens, n_kv, out_ids, target)) {
+            return {ExecStatus::InternalError, "failed to build Qwen2 compute graph"};
+        }
+        const auto t_build1 = std::chrono::steady_clock::now();
+        stats_.graph_builds++;
+        stats_.last_graph_build_us = elapsed_us(t_build0, t_build1);
+
+        const auto t_alloc0 = std::chrono::steady_clock::now();
+        ggml_backend_sched_reset(sched_);
+        const bool alloc_ok = ggml_backend_sched_alloc_graph(sched_, target.gf);
+        const auto t_alloc1 = std::chrono::steady_clock::now();
+        stats_.graph_allocs++;
+        stats_.last_graph_alloc_us = elapsed_us(t_alloc0, t_alloc1);
+
+        if (!alloc_ok) {
+            if (can_cache_decode) { invalidate_cached_graph(); }
+            else { ggml_free(local_gh.gctx); }
+            return {ExecStatus::OutOfMemory, "ggml_backend_sched_alloc_graph failed"};
+        }
+        gh_ptr = &target;
     }
+    GraphHandles & gh = *gh_ptr;
+    auto release_temp_graph = [&]() {
+        if (!can_cache_decode && local_gh.gctx) {
+            ggml_free(local_gh.gctx);
+            local_gh.gctx = nullptr;
+        }
+    };
 
-    // Upload inputs: tokens, positions, output indices, and causal mask.
+    // Upload inputs: tokens, positions, KV row indices (I64), output indices, and causal mask.
     ggml_backend_tensor_set(gh.inp_tokens, tokens, 0, static_cast<size_t>(n_tokens) * sizeof(int32_t));
 
     std::vector<int32_t> pos_vec(static_cast<size_t>(n_tokens));
+    std::vector<int64_t> idx_vec(static_cast<size_t>(n_tokens));
     for (int32_t i = 0; i < n_tokens; ++i) {
         pos_vec[static_cast<size_t>(i)] = pos_start + i;
+        idx_vec[static_cast<size_t>(i)] = static_cast<int64_t>(pos_start + i);
     }
     ggml_backend_tensor_set(gh.inp_pos, pos_vec.data(), 0, pos_vec.size() * sizeof(int32_t));
+    ggml_backend_tensor_set(gh.inp_kv_idxs, idx_vec.data(), 0, idx_vec.size() * sizeof(int64_t));
 
     if (gh.inp_out_id) {
         ggml_backend_tensor_set(gh.inp_out_id, out_ids.data(), 0, out_ids.size() * sizeof(int32_t));
@@ -634,7 +672,8 @@ ExecResult Qwen2Runner::eval_ubatch(
 
     const bool aborted = (st == GGML_STATUS_ABORTED) || eval_aborted_.load(std::memory_order_acquire) || check_aborted();
     if (aborted || st != GGML_STATUS_SUCCESS) {
-        ggml_free(gh.gctx);
+        release_temp_graph();
+        if (can_cache_decode) { invalidate_cached_graph(); }
         logits_generation_++;
         n_outputs_ = 0;
         if (wchk.is_overwrite) {
@@ -667,7 +706,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         n_outputs_ = 0;
     }
 
-    ggml_free(gh.gctx);
+    release_temp_graph();
     kv_.commit_write(pos_start, n_tokens);
     logits_generation_++;
     return {ExecStatus::Ok, {}};
@@ -810,6 +849,7 @@ ExecResult Qwen2Runner::reset() {
     if (invalidated_.load(std::memory_order_acquire)) {
         return {ExecStatus::ContextInvalid, "invalidated context cannot be reset; recreate"};
     }
+    invalidate_cached_graph();
     kv_.clear();
     n_outputs_ = 0;
     logits_generation_++;

@@ -1,0 +1,182 @@
+{
+  "schema": "argus_g3_m7_matrix_v1",
+  "unsupported_q4_std_attn_rejected": true,
+  "cases": [
+    {
+      "case": "cuda_f16_kv_f16_fa",
+      "model": "qwen2.5-0.5b-instruct-fp16.gguf",
+      "backend": "cuda",
+      "flash_attn": true,
+      "kv_type": "f16",
+      "steps": 64,
+      "greedy_matches": 64,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0000000000000002
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0000000000000002
+      }
+    },
+    {
+      "case": "cuda_q4_0_kv_f16_fa",
+      "model": "qwen2.5-0.5b-instruct-q4_0.gguf",
+      "backend": "cuda",
+      "flash_attn": true,
+      "kv_type": "f16",
+      "steps": 64,
+      "greedy_matches": 64,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0000000000000002
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0000000000000002
+      }
+    },
+    {
+      "case": "cuda_q4_k_m_kv_f16_fa",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "backend": "cuda",
+      "flash_attn": true,
+      "kv_type": "f16",
+      "steps": 64,
+      "greedy_matches": 64,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 0.9999999999999999
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0
+      }
+    },
+    {
+      "case": "cuda_q4_k_m_kv_q8_fa",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "backend": "cuda",
+      "flash_attn": true,
+      "kv_type": "q8_0",
+      "steps": 64,
+      "greedy_matches": 64,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 0.9999999999999998
+      }
+    },
+    {
+      "case": "cuda_q4_k_m_kv_q4_fa",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "backend": "cuda",
+      "flash_attn": true,
+      "kv_type": "q4_0",
+      "steps": 64,
+      "greedy_matches": 64,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0
+      }
+    },
+    {
+      "case": "cuda_q4_k_m_kv_f16_std",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "backend": "cuda",
+      "flash_attn": false,
+      "kv_type": "f16",
+      "steps": 32,
+      "greedy_matches": 32,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 0.9999999999999999
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0000000000000002
+      }
+    },
+    {
+      "case": "cpu_q4_k_m_kv_f16_fa",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "backend": "cpu",
+      "flash_attn": true,
+      "kv_type": "f16",
+      "steps": 16,
+      "greedy_matches": 16,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 0.9999999999999999
+      }
+    },
+    {
+      "case": "cpu_q4_k_m_kv_f16_std",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "backend": "cpu",
+      "flash_attn": false,
+      "kv_type": "f16",
+      "steps": 16,
+      "greedy_matches": 16,
+      "turn2_matches": 32,
+      "step0_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 1.0
+      },
+      "last_logits": {
+        "bit_exact": true,
+        "max_abs": 0.0,
+        "rmse": 0.0,
+        "cosine": 0.9999999999999999
+      }
+    }
+  ]
+}
