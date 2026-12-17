@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased] — Zwaan Inference Foundation (`v3.0.0` Preparation)
+
+### Changed & Added
+- **Official Rebranding (`ARGUS` -> `Zwaan Inference`, under `zwaan-labs`):**
+  - Added backend-independent public C99 ABI header [`include/zwaan_engine.h`](include/zwaan_engine.h) (`35` `zwaan_*` symbols, ABI v1, zero third-party types) and native-only CMake targets (`libzwaan_native_core`, `libzwaan_native_runtime`, `libzwaan_native_engine` with `-DZWAAN_BUILD_REFERENCE=OFF` and zero `libllama` linkage).
+  - Added canonical `zwaan` CLI and `zwaand` daemon binaries alongside legacy `argus`/`argusd` transition aliases, `ZWAAN_*` > `ARGUS_*` environment precedence, non-destructive `~/.config/zwaan` -> `~/.argus_runtime` fallback, and `scripts/systemd/zwaand.service`.
+  - Introduced canonical zero-dependency `zwaan` Python SDK (`zwaan.ZwaanClient`) and converted `argus_cache` into a thin deprecation re-export shim (`pyproject.toml` distribution: `zwaan-inference`).
+  - Added canonical swan mascot branding assets (`assets/branding/zwaan.png`, `icon-{32..512}.png`, `social-preview.png`) and modular open-source documentation (`README.md`, `README_TR.md`, `docs/`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `GOVERNANCE.md`, `SUPPORT.md`).
+  - Modernized GitHub Actions CI with pinned immutable SHAs, native independence enforcement, safe PR policy automation, Issue Forms, and dry-run GitHub administration tooling (`tools/github/`).
+- **Native Engine Milestones (`G0–G3`, on `faz0/engine-pivot`):**
+  - Completed G0 correctness/cancellation/ownership/dynamic admission/hardware-dedup gates, G1 native C ABI & Rust RAII bridge, G2 independent GGUF loader & `ArgusBufferPool`, and G3 first zero-`libllama` end-to-end native inference on `Qwen2.5-0.5B-Instruct` (`F16`, `Q4_0`, `Q4_K_M`, `801/801` bit-exact stages, `22/22` tokenizer parity).
+
+---
+
 ## 2.6.0 — 2026-12-06
 
 ### Added

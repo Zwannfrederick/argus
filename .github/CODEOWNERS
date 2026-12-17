@@ -1,0 +1,11 @@
+# Default ownership for Zwaan Inference (single maintainer during initial open-source foundation)
+* @Zwannfrederick
+
+# Critical ABI, native engine, security, and CI boundaries
+/include/ @Zwannfrederick
+/engine/ @Zwannfrederick
+/rust/ @Zwannfrederick
+/integrations/llama.cpp/ @Zwannfrederick
+/.github/ @Zwannfrederick
+/tools/github/ @Zwannfrederick
+/SECURITY.md @Zwannfrederick
