@@ -1,0 +1,313 @@
+{
+  "schema": "argus_g3_m4_differential_v1",
+  "model_family": "Qwen2.5-0.5B-Instruct",
+  "ngl": 99,
+  "kv_type": "f16",
+  "flash_attn": true,
+  "decode_steps": 128,
+  "variants": {
+    "f16": {
+      "filename": "qwen2.5-0.5b-instruct-fp16.gguf",
+      "layer_level_prefill": {
+        "stages_compared": 267,
+        "bit_exact_stages": 267,
+        "worst_stage_max_abs": 0,
+        "first_diverging_op": "",
+        "kv_layers_verified": 24,
+        "kv_k_f16_max_abs": 0,
+        "kv_v_f16_max_abs": 0,
+        "logits_step0": {
+          "native_top1": 330,
+          "ref_top1": 330,
+          "bit_exact": true,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "rel_err": 0,
+          "rmse": 0,
+          "cosine": 1,
+          "nan_inf": 0
+        }
+      },
+      "free_running_decode": {
+        "match_32": 32,
+        "match_128": 128,
+        "first_diverging_step": null,
+        "logits_step0": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 1.285055160522461,
+          "ref_margin": 1.285055160522461,
+          "nan_inf": 0
+        },
+        "logits_step31": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 3.1241073608398438,
+          "ref_margin": 3.1241073608398438,
+          "nan_inf": 0
+        },
+        "logits_step127": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 0.9893798828125,
+          "ref_margin": 0.9893798828125,
+          "nan_inf": 0
+        }
+      },
+      "teacher_forced_decode": {
+        "match_128": 128,
+        "first_diverging_step": null,
+        "max_top1_logit_diff_across_128_steps": 0.0,
+        "logits_step127": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 0.9893798828125,
+          "ref_margin": 0.9893798828125,
+          "nan_inf": 0
+        }
+      },
+      "multi_turn_kv_reuse": {
+        "turn2_match_32": 32,
+        "turn2_step0_logits": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 0.040111541748046875,
+          "ref_margin": 0.040111541748046875,
+          "nan_inf": 0
+        }
+      }
+    },
+    "q4_0": {
+      "filename": "qwen2.5-0.5b-instruct-q4_0.gguf",
+      "layer_level_prefill": {
+        "stages_compared": 267,
+        "bit_exact_stages": 267,
+        "worst_stage_max_abs": 0,
+        "first_diverging_op": "",
+        "kv_layers_verified": 24,
+        "kv_k_f16_max_abs": 0,
+        "kv_v_f16_max_abs": 0,
+        "logits_step0": {
+          "native_top1": 330,
+          "ref_top1": 330,
+          "bit_exact": true,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "rel_err": 0,
+          "rmse": 0,
+          "cosine": 1,
+          "nan_inf": 0
+        }
+      },
+      "free_running_decode": {
+        "match_32": 32,
+        "match_128": 128,
+        "first_diverging_step": null,
+        "logits_step0": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 1.5023059844970703,
+          "ref_margin": 1.5023059844970703,
+          "nan_inf": 0
+        },
+        "logits_step31": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 4.304054260253906,
+          "ref_margin": 4.304054260253906,
+          "nan_inf": 0
+        },
+        "logits_step127": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 9.026741027832031,
+          "ref_margin": 9.026741027832031,
+          "nan_inf": 0
+        }
+      },
+      "teacher_forced_decode": {
+        "match_128": 128,
+        "first_diverging_step": null,
+        "max_top1_logit_diff_across_128_steps": 0.0,
+        "logits_step127": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 9.026741027832031,
+          "ref_margin": 9.026741027832031,
+          "nan_inf": 0
+        }
+      },
+      "multi_turn_kv_reuse": {
+        "turn2_match_32": 32,
+        "turn2_step0_logits": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 0.3095426559448242,
+          "ref_margin": 0.3095426559448242,
+          "nan_inf": 0
+        }
+      }
+    },
+    "q4_k_m": {
+      "filename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "layer_level_prefill": {
+        "stages_compared": 267,
+        "bit_exact_stages": 267,
+        "worst_stage_max_abs": 0,
+        "first_diverging_op": "",
+        "kv_layers_verified": 24,
+        "kv_k_f16_max_abs": 0,
+        "kv_v_f16_max_abs": 0,
+        "logits_step0": {
+          "native_top1": 330,
+          "ref_top1": 330,
+          "bit_exact": true,
+          "max_abs": 0,
+          "mean_abs": 0,
+          "rel_err": 0,
+          "rmse": 0,
+          "cosine": 1,
+          "nan_inf": 0
+        }
+      },
+      "free_running_decode": {
+        "match_32": 32,
+        "match_128": 128,
+        "first_diverging_step": null,
+        "logits_step0": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 0.9999999999999999,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 1.1953353881835938,
+          "ref_margin": 1.1953353881835938,
+          "nan_inf": 0
+        },
+        "logits_step31": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 0.9999999999999999,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 1.8144187927246094,
+          "ref_margin": 1.8144187927246094,
+          "nan_inf": 0
+        },
+        "logits_step127": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 7.323093414306641,
+          "ref_margin": 7.323093414306641,
+          "nan_inf": 0
+        }
+      },
+      "teacher_forced_decode": {
+        "match_128": 128,
+        "first_diverging_step": null,
+        "max_top1_logit_diff_across_128_steps": 0.0,
+        "logits_step127": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 1.0000000000000002,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 7.323093414306641,
+          "ref_margin": 7.323093414306641,
+          "nan_inf": 0
+        }
+      },
+      "multi_turn_kv_reuse": {
+        "turn2_match_32": 32,
+        "turn2_step0_logits": {
+          "bit_exact": true,
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "rmse": 0.0,
+          "rel_err": 0.0,
+          "cosine": 0.9999999999999998,
+          "top1_match": true,
+          "top5_overlap": 5,
+          "native_margin": 0.4868907928466797,
+          "ref_margin": 0.4868907928466797,
+          "nan_inf": 0
+        }
+      }
+    }
+  }
+}

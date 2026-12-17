@@ -110,7 +110,8 @@ bool Qwen2Runner::ggml_eval_observe_trampoline(ggml_tensor * t, bool ask, void *
             self->eval_aborted_.store(true, std::memory_order_release);
             return true;
         }
-        return self->node_observer_ && t && t->name[0] != '\0';
+        if (!self->node_observer_ || !t || t->name[0] == '\0') { return false; }
+        return !self->node_filter_ || self->node_filter_(std::string(t->name));
     }
     if (self->check_aborted()) {
         self->eval_aborted_.store(true, std::memory_order_release);
@@ -394,8 +395,10 @@ bool Qwen2Runner::build_graph(
         // 3b. Q / K / V projections + optional biases
         ggml_tensor * Qcur = ggml_mul_mat(ctx, lw.wq, cur);
         if (lw.bq) { Qcur = ggml_add(ctx, Qcur, lw.bq); }
+        set_indexed_name(Qcur, "Qcur_proj", layer_idx);
         ggml_tensor * Kcur = ggml_mul_mat(ctx, lw.wk, cur);
         if (lw.bk) { Kcur = ggml_add(ctx, Kcur, lw.bk); }
+        set_indexed_name(Kcur, "Kcur_proj", layer_idx);
         ggml_tensor * Vcur = ggml_mul_mat(ctx, lw.wv, cur);
         if (lw.bv) { Vcur = ggml_add(ctx, Vcur, lw.bv); }
 
@@ -473,6 +476,7 @@ bool Qwen2Runner::build_graph(
         ggml_tensor * gate = ggml_mul_mat(ctx, lw.ffn_gate, cur);
         ggml_tensor * up   = ggml_mul_mat(ctx, lw.ffn_up, cur);
         cur = ggml_swiglu_split(ctx, gate, up);
+        set_indexed_name(cur, "ffn_swiglu", layer_idx);
         cur = ggml_mul_mat(ctx, lw.ffn_down, cur);
         set_indexed_name(cur, "ffn_out", layer_idx);
 
@@ -852,8 +856,9 @@ void Qwen2Runner::set_abort_callback(NativeAbortCallbackFn cb, void * user_data)
     }
 }
 
-void Qwen2Runner::set_node_observer(NodeObserverFn observer) {
+void Qwen2Runner::set_node_observer(NodeObserverFn observer, NodeFilterFn filter) {
     node_observer_ = std::move(observer);
+    node_filter_   = std::move(filter);
 }
 
 RunnerStats Qwen2Runner::stats() const {

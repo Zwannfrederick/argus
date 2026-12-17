@@ -1,0 +1,39 @@
+{
+  "milestone": "M3_first_independent_native_token",
+  "commit_hash": "8211898",
+  "model_filename": "qwen2.5-0.5b-instruct-fp16.gguf",
+  "weights_dtype": "F16",
+  "kv_dtype": "F16",
+  "ngl": 99,
+  "flash_attn": true,
+  "input_token_ids": [840, 20772, 304, 825, 2797, 11652, 3170, 4938, 33394, 13388, 444, 10994, 3950, 9471, 25],
+  "native_output_token_id": 330,
+  "reference_output_token_id": 330,
+  "token_0_exact_match": true,
+  "native_16_greedy_ids": [330, 4086, 21634, 525, 6188, 311, 6923, 3460, 14713, 315, 1467, 6157, 11, 714, 807, 614],
+  "reference_16_greedy_ids": [330, 4086, 21634, 525, 6188, 311, 6923, 3460, 14713, 315, 1467, 6157, 11, 714, 807, 614],
+  "greedy_16_matches": 16,
+  "logits_comparison": {
+    "vocab_size": 151936,
+    "max_abs_diff": 0,
+    "mean_abs_diff": 0,
+    "rmse": 0,
+    "cosine_similarity": 1,
+    "top5_overlap": 5,
+    "native_top1_logit": 17.68713,
+    "native_top1_top2_margin": 1.2850552,
+    "reference_top1_logit": 17.68713,
+    "reference_top1_top2_margin": 1.2850552,
+    "nan_inf_count": 0
+  },
+  "execution_time": {
+    "prefill_15tok_ms": 175.35573,
+    "decode_15tok_ms": 180.52139,
+    "decode_tok_s": 83.092648,
+    "kv_cache_bytes": 25165824,
+    "compute_workspace_gpu_bytes": 35653760,
+    "compute_workspace_cpu_bytes": 3936288
+  },
+  "runtime_libllama_loaded": false,
+  "loaded_runtime_libraries": ["ld-linux-x86-64.so.2", "ld.so.cache", "libargus_native_core.so.1.0.0", "libargus_native_runtime.so.1.0.0", "libc.so.6", "libcublas.so.13.11.0.59", "libcublasLt.so.13.11.0.59", "libcuda.so.620.85.02", "libcudart.so.13.5.76", "libdl.so.2", "libgcc_s.so.1", "libggml-base.so.1.2.0", "libggml-cpu.so.1.2.0", "libggml-cuda.so.1.2.0", "libggml.so.1.2.0", "libgomp.so.1.0.0", "libm.so.6", "libnvidia-gpucomp.so.620.85.02", "libnvidia-nvvm70.so.4", "libnvidia-ptxjitcompiler.so.620.85.02", "libpthread.so.0", "librt.so.1", "libstdc++.so.6.0.36"]
+}

@@ -86,6 +86,7 @@ struct RunnerStats {
 // Optional callback invoked for each named graph node during differential diagnostics.
 // Zero overhead when unset (ggml_backend_sched_set_eval_callback is NULL).
 using NodeObserverFn = std::function<void(const std::string & name, const ggml_tensor * t)>;
+using NodeFilterFn   = std::function<bool(const std::string & name)>;
 
 // Abort callback signature matching C ABI contract.
 using NativeAbortCallbackFn = bool (*)(void * user_data);
@@ -143,7 +144,7 @@ public:
     void set_abort_callback(NativeAbortCallbackFn cb, void * user_data);
 
     // Optional differential node observer (pass empty std::function to disable).
-    void set_node_observer(NodeObserverFn observer);
+    void set_node_observer(NodeObserverFn observer, NodeFilterFn filter = {});
 
     const NativeKvCache &      kv_cache() const { return kv_; }
     const ArgusBufferPool &    buffer_pool() const { return pool_; }
@@ -216,6 +217,7 @@ private:
     mutable std::atomic<int32_t> cb_inflight_{0};
 
     NodeObserverFn            node_observer_;
+    NodeFilterFn              node_filter_;
     RunnerStats               stats_{};
 };
 
