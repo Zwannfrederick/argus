@@ -653,6 +653,7 @@ ARGUS_API argus_status_t argus_context_create(
         cp.n_threads       = eff.n_threads > 0 ? eff.n_threads : 4;
         cp.n_threads_batch = eff.n_threads_batch > 0 ? eff.n_threads_batch : cp.n_threads;
         cp.offload_kqv     = eff.kv_offload;
+        cp.swa_full        = false;
         cp.flash_attn_type = eff.flash_attn ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
         cp.type_k          = map_kv_dtype(eff.kv_type_k);
         cp.type_v          = map_kv_dtype(eff.kv_type_v);

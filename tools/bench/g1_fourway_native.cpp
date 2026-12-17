@@ -215,6 +215,7 @@ BenchResult run_libllama(const BenchArgs & a, const std::string & prompt) {
     cp.n_threads = a.threads;
     cp.n_threads_batch = a.threads_batch;
     cp.offload_kqv = true;
+    cp.swa_full = false;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     cp.type_k = parse_ggml_kv(a.kv_type);
     cp.type_v = parse_ggml_kv(a.kv_type);

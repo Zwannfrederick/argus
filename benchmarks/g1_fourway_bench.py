@@ -127,14 +127,19 @@ def run_arm_subprocess(args: argparse.Namespace, prompt: str, env_base: dict[str
     with log_path.open("w", encoding="utf-8") as sink:
         proc = subprocess.Popen(cmd, env=env, stdout=sink, stderr=subprocess.STDOUT)
     try:
-        for _ in range(360):
+        ready = False
+        for _ in range(2400):
             if proc.poll() is not None:
                 raise RuntimeError(f"llama-server exited early:\n{log_path.read_text()[-1200:]}")
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
-                break
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as hr:
+                    if hr.status == 200:
+                        ready = True
+                        break
             except OSError:
                 time.sleep(0.05)
+        if not ready:
+            raise RuntimeError("llama-server did not become ready within 120s")
         model_load_ms = (time.monotonic() - t_load0) * 1000.0
 
         payload = {
