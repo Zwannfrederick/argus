@@ -105,3 +105,29 @@ def test_discussion_and_issue_forms_valid_github_schema():
     for f in sorted((REPO / ".github" / "ISSUE_TEMPLATE").glob("*.yml")):
         data = yaml.safe_load(f.read_text(encoding="utf-8"))
         assert isinstance(data, dict), f"Invalid issue template YAML: {f.name}"
+
+
+def test_publish_pypi_trusted_publishing_invariants():
+    wf = WORKFLOWS_DIR / "publish-pypi.yml"
+    assert wf.exists(), "Missing .github/workflows/publish-pypi.yml"
+    text = wf.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+
+    # Top-level permissions stay minimal; OIDC id-token: write lives ONLY on publish-pypi job.
+    assert data.get("permissions") == {"contents": "read"}
+    jobs = data["jobs"]
+    assert "build" in jobs and "publish-pypi" in jobs
+    assert jobs["build"].get("permissions") == {"contents": "read"}
+
+    pub = jobs["publish-pypi"]
+    assert pub.get("needs") == ["build"]
+    assert pub.get("permissions") == {"id-token": "write"}
+    env_cfg = pub.get("environment")
+    assert isinstance(env_cfg, dict) and env_cfg.get("name") == "pypi"
+    assert env_cfg.get("url") == "https://pypi.org/p/zwaan-inference"
+
+    # Must use OIDC Trusted Publishing with zero long-lived API tokens or secrets.
+    assert "pypa/gh-action-pypi-publish@" in text
+    assert not re.search(r"secrets\.\w+", text), "GitHub secret reference found in publish-pypi.yml"
+    for forbidden in ("PYPI_API_TOKEN", "password:", "__token__"):
+        assert forbidden not in text, f"Forbidden secret/token pattern {forbidden!r} in publish-pypi.yml"

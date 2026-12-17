@@ -24,9 +24,9 @@ This document is the authoritative **ARGUS → Zwaan Migration Manifest** and ba
 | Config / Runtime Dir | `~/.argus_runtime` | **`~/.config/zwaan`** (or `$XDG_CONFIG_HOME/zwaan`) | Existing `~/.argus_runtime` is reused automatically if `~/.config/zwaan` does not exist; user data is **never** auto-moved or deleted |
 | Cache Dir | `~/.argus_runtime` | **`~/.cache/zwaan`** (or `$XDG_CACHE_HOME/zwaan`) | Respects `$ZWAAN_CACHE_DIR` > `$XDG_CACHE_HOME/zwaan` > `~/.cache/zwaan` |
 | Systemd User Unit | `argusd.service` | **`zwaand.service`** | Canonical `scripts/systemd/zwaand.service`; legacy `argusd.service` kept intact |
-| Python Distribution | `argus-cache` (`argus_cache`) | **`zwaan-inference`** (verified HTTP 404 on PyPI 2026-12-17) | `zwaan-inference` ships canonical `zwaan` package + thin `argus_cache` re-export shim (`DeprecationWarning`) |
-| Python Import | `from argus_cache import ArgusClient` | **`from zwaan import ZwaanClient`** | `ArgusClient` and `ArgusClientError` remain aliases of `ZwaanClient` / `ZwaanClientError` |
-| Rust Crates (Publish Target) | `argus-core`, `argus-cli`, `argusd` | **`zwaan-core`**, **`zwaan-cli`**, **`zwaand`** (verified HTTP 404 on crates.io 2026-12-17) | Package rename deferred to post-G3-P merge to avoid churn across active Rust/engine branches |
+| Python Distribution | `argus-cache` (`argus_cache`) | **`zwaan-inference`** (PyPI Pending Trusted Publisher configured) | Clean break: `zwaan-inference` ships `zwaan` only (no `argus_cache` Python shim/alias) |
+| Python Import | `from argus_cache import ArgusClient` | **`from zwaan import ZwaanClient`** | Migrate imports directly to `zwaan` (`ZwaanClient`, `ZwaanClientError`, `SseEvent`) |
+| Rust Crates (Publish Target) | `argus-core`, `argus-cli`, `argusd` (`3.0.0-alpha.1`, shipping `zwaan`/`zwaand` + legacy `argus`/`argusd` binaries) | **`zwaan-core`**, **`zwaan-cli`**, **`zwaand`** (verified HTTP 404 on crates.io 2026-12-17) | Planned as a dedicated standalone migration commit before `crates.io` publish (`145` internal `argus_core::` imports across workspace crates; deferred from `v3.0.0-alpha.1` PR to avoid wide refactor churn) |
 
 ---
 
@@ -39,7 +39,7 @@ This document is the authoritative **ARGUS → Zwaan Migration Manifest** and ba
 | **Legacy `libargus` C/CUDA** (`argus_cache/csrc/`) | 24 | 1,793 | **Preserved** | Coupled to `integrations/llama.cpp/argus.patch` contract |
 | **Upstream Patches** (`integrations/llama.cpp/`) | 2 | 1,351 | **Preserved verbatim** | Never mechanically rename patch contents; preserves clean `git apply` against pinned `llama.cpp` `1579b02` |
 | **Rust Control Plane** (`rust/crates/*`) | 65 | 1,156 | **Controlled migration** (`zwaan`/`zwaand` bins, `ZWAAN_*` > `ARGUS_*`, config/cache dir fallback, `libzwaan_*` > `libargus_*`, repo URL) | User-visible UX modernized with full backward compatibility |
-| **Python SDK** (`zwaan/`, `argus_cache/`) | 2 | 29 | **Migrated + shim** (`zwaan/` canonical, `argus_cache/` thin shim) | Zero runtime deps, zero duplicate code |
+| **Python SDK** (`zwaan/`) | 2 | 29 | **Migrated cleanly** (`zwaan/` only; legacy Python `argus_cache/{__init__,client}.py` removed) | Zero runtime deps, clean `zwaan-inference` wheel |
 | **Packaging** (`pyproject.toml`, `MANIFEST.in`) | 2 | 21 | **Migrated** (`zwaan-inference`, `zwaan-labs/zwaan-inference` URLs) | Ready for `v3.0.0-alpha.1` packaging validation |
 | **Systemd & Scripts** (`scripts/`) | 10 | 230 | **Additive** (`zwaand.service`, `install_zwaan.sh`) | Legacy scripts untouched until `v3.0.0` |
 | **CI/CD** (`.github/`) | 2 | 38 | **Modernized** (`ci.yml`, `nightly.yml`, `hardware-manual.yml`, `pr-policy.yml`, `dependabot.yml`) | Eliminates duplicate jobs, adds Native Independence CI, SHA-pins actions |
@@ -80,9 +80,11 @@ Example: if both `ZWAAN_PORT=8095` and `ARGUS_PORT=8090` are set, `8095` wins. I
 
 ## 4. Python SDK Migration
 
+`zwaan-inference` ships the canonical `zwaan` package directly without a legacy `argus_cache` Python compatibility shim. Update `v2.x` imports to `zwaan`:
+
 ```python
-# Before (ARGUS v2.x — still works with DeprecationWarning during v3.0 transition)
-from argus_cache import ArgusClient, ArgusClientError
+# Before (ARGUS v2.x)
+# from argus_cache import ArgusClient, ArgusClientError
 
 # After (Zwaan Inference v3.0 — canonical)
 from zwaan import ZwaanClient, ZwaanClientError

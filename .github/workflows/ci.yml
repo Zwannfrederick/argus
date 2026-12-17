@@ -59,11 +59,29 @@ jobs:
       - name: Install Python test and build tools
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pillow setuptools build pyyaml
+          pip install pytest pillow setuptools build twine pyyaml
       - name: Packaging hygiene, SDK, CI workflow, and PR policy tests
         run: python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py tests/test_pr_policy.py tests/test_ci_workflows.py
-      - name: Build sdist
-        run: python -m build --sdist
+      - name: Build wheel + sdist, verify metadata, and clean-venv smoke install
+        run: |
+          set -euo pipefail
+          python -m build --outdir dist
+          python -m twine check --strict dist/*
+          python -m venv /tmp/zwaan-ci-venv
+          /tmp/zwaan-ci-venv/bin/pip install --no-deps --no-index dist/zwaan_inference-*.whl
+          (
+            cd /tmp
+            /tmp/zwaan-ci-venv/bin/python -c '
+          import importlib.metadata, importlib.util, zwaan
+          from zwaan import ZwaanClient
+          meta = importlib.metadata.metadata("zwaan-inference")
+          assert meta["Name"] == "zwaan-inference"
+          assert meta["Version"] == zwaan.__version__
+          assert importlib.util.find_spec("argus_cache") is None
+          print("PASS:", meta["Name"], meta["Version"])
+          '
+          )
+          rm -rf /tmp/zwaan-ci-venv dist
 
   c99-abi-and-docs:
     runs-on: ubuntu-latest

@@ -1,7 +1,9 @@
-"""Packaging and import hygiene invariants for Zwaan Inference (`zwaan` + legacy `argus_cache` shim)."""
+"""Packaging and import hygiene invariants for Zwaan Inference (`zwaan`)."""
 
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -16,21 +18,38 @@ def test_no_second_copy_at_the_repository_root():
         )
 
 
-def test_only_expected_packages_are_packaged():
-    """Only `zwaan` (canonical SDK) and `argus_cache` (legacy shim) may be packaged."""
+def test_only_zwaan_package_is_packaged():
+    """Only `zwaan` may be packaged as a Python distribution module."""
     from setuptools import find_packages
 
     top_level = {
         name.split(".")[0]
-        for name in find_packages(where=str(REPO), include=["zwaan*", "argus_cache*"])
+        for name in find_packages(where=str(REPO), include=["zwaan*"])
     }
-    assert top_level == {"zwaan", "argus_cache"}, (
-        f"packaging would install {sorted(top_level)}; expected only zwaan and argus_cache"
+    assert top_level == {"zwaan"}, (
+        f"packaging would install {sorted(top_level)}; expected only zwaan"
     )
     all_found = {name.split(".")[0] for name in find_packages(where=str(REPO))}
-    assert all_found <= {"zwaan", "argus_cache"}, (
-        f"unexpected stray Python packages found at repo root: {sorted(all_found - {'zwaan', 'argus_cache'})}"
+    assert all_found == {"zwaan"}, (
+        f"unexpected stray Python packages found at repo root: {sorted(all_found - {'zwaan'})}"
     )
+    assert not (REPO / "argus_cache" / "__init__.py").exists(), (
+        "legacy argus_cache Python shim must stay removed (only argus_cache/csrc C++/CUDA sources remain)"
+    )
+    assert not (REPO / "argus_cache" / "client.py").exists(), (
+        "legacy argus_cache/client.py must stay removed"
+    )
+
+
+def test_python_version_matches_pyproject():
+    """Keep zwaan.__version__ strictly aligned with pyproject.toml [project].version."""
+    import zwaan
+
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["name"] == "zwaan-inference"
+    assert pyproject["project"]["dependencies"] == []
+    assert zwaan.__version__ == pyproject["project"]["version"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+|\.dev\d+)?", zwaan.__version__)
 
 
 def test_scratch_is_excluded_from_test_collection():
@@ -47,18 +66,12 @@ def test_scratch_is_documented_as_unsupported():
 
 
 def test_package_import_needs_no_torch():
-    """Both `zwaan` and legacy `argus_cache` are strictly thin stdlib SDKs."""
+    """`zwaan` is strictly a thin stdlib SDK with zero third-party runtime dependencies."""
     code = "\n".join(
         [
-            "import sys, warnings",
+            "import sys",
             "import zwaan",
-            "from zwaan import ZwaanClient",
-            "with warnings.catch_warnings(record=True) as w:",
-            "    warnings.simplefilter('always')",
-            "    import argus_cache",
-            "    from argus_cache import ArgusClient",
-            "    assert ArgusClient is ZwaanClient",
-            "    assert any(issubclass(x.category, DeprecationWarning) for x in w)",
+            "from zwaan import SseEvent, ZwaanClient, ZwaanClientError",
             "banned = {'torch', 'numpy', 'httpx', 'fastapi', 'uvicorn', 'pydantic'}",
             "assert not banned.intersection(sys.modules)",
         ]

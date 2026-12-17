@@ -7,4 +7,4 @@ for the Rust control-plane daemon (`zwaand`, legacy alias `argusd`).
 from zwaan.client import SseEvent, ZwaanClient, ZwaanClientError
 
 __all__ = ["ZwaanClient", "ZwaanClientError", "SseEvent", "__version__"]
-__version__ = "3.0.0.dev0"
+__version__ = "3.0.0a1"

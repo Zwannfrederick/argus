@@ -40,18 +40,18 @@ Live HTTP availability probes executed on `2026-12-17` (`VERIFIED`):
 
 | Registry | Target Name | Probe Status (2026-12-17) | Notes |
 |---|---|---|---|
-| **PyPI** | `zwaan-inference` | HTTP `404` (available) | Not reserved until first maintainer upload or PyPI Trusted Publishing setup |
-| **PyPI** | `argus-cache` | HTTP `200` (existing legacy) | Publish final `v2.6.x` / transition notice pointing users to `pip install zwaan-inference` |
+| **PyPI** | `zwaan-inference` | Pending Trusted Publisher configured (`2026-12-17`) | OIDC workflow `.github/workflows/publish-pypi.yml` + environment `pypi` |
+| **PyPI** | `argus-cache` | Legacy v2.x package (not maintained in v3.0) | No `argus_cache` backward-compatibility shim shipped in `zwaan-inference` |
 | **crates.io** | `zwaan-core`, `zwaan-cli`, `zwaand` | HTTP `404` (available) | Verify availability again immediately prior to first `cargo publish` |
 
-### PyPI Trusted Publishing Migration (OIDC — Zero Long-Lived Tokens)
-1. Configure a Pending Publisher on PyPI for project **`zwaan-inference`**:
+### PyPI Trusted Publishing (OIDC — Zero Long-Lived Tokens)
+1. Pending Publisher configured on PyPI for project **`zwaan-inference`**:
    - Owner: `zwaan-labs`
    - Repository: `zwaan-inference`
-   - Workflow filename: `release.yml` (to be added prior to `v3.0.0-alpha.1`)
-   - Environment: `pypi-release` (protected deployment environment with maintainer approval)
-2. Retire any legacy token-based `PYPI_API_TOKEN` flow (note: never store tokens in repository files).
-3. On legacy `argus-cache`, publish one final compatibility release or deprecation notice on PyPI directing new users to `zwaan-inference` while leaving `argus-cache` installable for pinned `v2.x` scripts.
+   - Workflow filename: `publish-pypi.yml` (`.github/workflows/publish-pypi.yml`)
+   - Environment: `pypi` (protected GitHub deployment environment with maintainer approval)
+2. Zero long-lived API tokens (`PYPI_API_TOKEN` is never configured or referenced).
+3. Publishing triggers on `release: types: [published]` after tag-to-PEP-440 version check, `twine check --strict`, and clean-venv install verification pass.
 
 ---
 

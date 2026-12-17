@@ -17,11 +17,11 @@ python3 -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py te
 ```
 
 These verify:
-- Zero heavy third-party imports (`torch`, `numpy`, `fastapi`, etc.) when importing `zwaan` or `argus_cache`
-- Legacy `argus_cache` shim parity & `DeprecationWarning`
+- Zero heavy third-party imports (`torch`, `numpy`, `fastapi`, etc.) when importing `zwaan`
+- Clean `zwaan-inference` packaging (`zwaan` only, aligned `pyproject.toml` / `zwaan.__version__`, zero legacy `argus_cache` Python shim)
 - Loopback JSON/SSE client parsing and error handling
 - Sync between CI `LLAMA_CPP_REV` and `integrations/llama.cpp/README.md`
-- PR policy automation edge cases
+- CI workflow security invariants (SHA pinning, OIDC Trusted Publishing in `publish-pypi.yml`) and PR policy edge cases
 
 ## 3. Public C99 ABI & Native Independence Tests
 

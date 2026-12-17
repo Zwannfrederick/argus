@@ -1,4 +1,4 @@
-"""Tests for the thin zero-dependency Python `ZwaanClient` SDK and legacy `ArgusClient` shim."""
+"""Tests for the thin zero-dependency Python `ZwaanClient` SDK."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import json
 import subprocess
 import sys
 import threading
-import warnings
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -27,15 +26,6 @@ def test_zwaan_client_imports_without_heavy_dependencies():
     )
     res = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
-
-
-def test_legacy_argus_client_aliases_zwaan_client():
-    with warnings.catch_warnings(record=True):
-        warnings.simplefilter("always")
-        from argus_cache import ArgusClient, ArgusClientError
-
-    assert ArgusClient is ZwaanClient
-    assert ArgusClientError is ZwaanClientError
 
 
 def test_zwaan_client_json_and_sse_streaming():
