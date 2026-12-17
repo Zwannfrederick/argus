@@ -7,12 +7,15 @@ interpolating untrusted PR strings in shell commands).
 
 Policy rules:
 - Never auto-close any pull request.
-- Maintainers (`OWNER`, `MEMBER`, `COLLABORATOR`) and bots (`type == "Bot"` or
-  `[bot]`) are exempt from human concurrent-PR limits.
+- Maintainers with effective repository role `admin` or `maintain` (queried via
+  `GET /repos/{owner}/{repo}/collaborators/{username}/permission` `role_name`)
+  and bots (`type == "Bot"` or `[bot]`) are exempt from human concurrent-PR limits.
+- Raw `MEMBER` or `COLLABORATOR` `author_association` alone NEVER grants exemption.
+- Permission API failures fail closed (`None` -> no automatic exemption).
+- Explicit per-PR override (`status: pr-limit-override`) and paused statuses
+  (`status: blocked`, `status: on hold`) are excluded independently of `CODEOWNERS`.
 - New contributors (0 merged PRs): up to 2 active open PRs.
 - Returning contributors (>=1 merged PR): up to 3 active open PRs.
-- Draft PRs count toward the active limit; PRs labeled `status: blocked` or
-  `status: on hold` do not count toward the limit.
 - Only PRs strictly newer than the oldest `limit` active PRs are flagged
   (`status: over-pr-limit`); older valid PRs are never blocked.
 - Re-evaluates all open PRs by the same author on `closed`, `labeled`,
@@ -38,7 +41,7 @@ from typing import Any, Iterable
 COMMENT_MARKER = "<!-- zwaan-pr-policy:v1 -->"
 OVER_LIMIT_LABEL = "status: over-pr-limit"
 EXEMPT_STATUS_LABELS = frozenset({"status: blocked", "status: on hold", "status: pr-limit-override"})
-MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+MAINTAINER_ROLE_NAMES = frozenset({"admin", "maintain"})
 
 NEW_CONTRIBUTOR_LIMIT = 2
 RETURNING_CONTRIBUTOR_LIMIT = 3
@@ -111,6 +114,13 @@ def is_bot_account(login: str, user_type: str) -> bool:
     return user_type == "Bot" or login.lower().endswith("[bot]")
 
 
+def is_maintainer_role(role_name: str | None) -> bool:
+    """Only effective repository `admin` or `maintain` roles grant maintainer exemption."""
+    if not isinstance(role_name, str):
+        return False
+    return role_name.strip().lower() in MAINTAINER_ROLE_NAMES
+
+
 def is_exempt_pr_status(labels: Iterable[str]) -> bool:
     lowered = {lbl.strip().lower() for lbl in labels}
     return bool(lowered & EXEMPT_STATUS_LABELS)
@@ -147,9 +157,16 @@ def evaluate_author_prs(
     author_open_prs: list[PrSummary],
     *,
     has_merged_pr: bool,
+    author_role_name: str | None = None,
     meaningful_lines_by_pr: dict[int, int] | None = None,
 ) -> dict[int, PolicyDecision]:
-    """Evaluate every open PR by one author deterministically (oldest PRs kept valid)."""
+    """Evaluate every open PR by one author deterministically (oldest PRs kept valid).
+
+    Maintainer exemption requires an explicit effective repository `role_name`
+    in `{"admin", "maintain"}`. Raw `author_association` (`MEMBER`,
+    `COLLABORATOR`, etc.) never grants automatic exemption, and `None` (API
+    failure) fails closed.
+    """
     meaningful_lines_by_pr = meaningful_lines_by_pr or {}
     if not author_open_prs:
         return {}
@@ -170,7 +187,7 @@ def evaluate_author_prs(
             for pr in author_open_prs
         }
 
-    is_maintainer = sample.author_association in MAINTAINER_ASSOCIATIONS
+    is_maintainer = is_maintainer_role(author_role_name)
     limit = RETURNING_CONTRIBUTOR_LIMIT if has_merged_pr else NEW_CONTRIBUTOR_LIMIT
 
     ordered = sorted(author_open_prs, key=lambda p: (p.created_at, p.number))
@@ -262,6 +279,27 @@ def _to_summary(raw: dict[str, Any]) -> PrSummary:
     )
 
 
+def fetch_effective_role_name(api: Any, username: str) -> str | None:
+    """Query effective repository role_name; fail closed (None) on any API error."""
+    if not username or not username.strip():
+        return None
+    encoded = urllib.parse.quote(username.strip(), safe="")
+    try:
+        res = api.request("GET", f"/repos/{api.repo}/collaborators/{encoded}/permission")
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        print(
+            f"[warn] permission lookup failed for user (fail-closed, no automatic exemption): {exc}",
+            file=sys.stderr,
+        )
+        return None
+    if not isinstance(res, dict):
+        return None
+    role = res.get("role_name")
+    if not isinstance(role, str) or not role.strip():
+        return None
+    return role.strip().lower()
+
+
 def _sync_pr_feedback(api: GitHubApi, pr: PrSummary, decision: PolicyDecision, *, dry_run: bool) -> None:
     has_label = any(lbl.lower() == OVER_LIMIT_LABEL for lbl in pr.labels)
     if decision.over_limit and not has_label:
@@ -330,9 +368,14 @@ def main() -> int:
         pr_files = api.paginate(f"/repos/{repo}/pulls/{pr_number}/files")
         lines_by_pr[pr_number] = count_meaningful_lines(pr_files)
 
+    author_role_name: str | None = None
+    if not is_bot_account(target.author, target.author_type):
+        author_role_name = fetch_effective_role_name(api, target.author)
+
     decisions = evaluate_author_prs(
         author_open,
         has_merged_pr=has_merged,
+        author_role_name=author_role_name,
         meaningful_lines_by_pr=lines_by_pr,
     )
     for pr in author_open:
