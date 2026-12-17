@@ -5,15 +5,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Zwaan Inference CLI (zwaan, legacy alias argus) for service management, memory planning, diagnostics, and interactive chat"
+description = "Zwaan Inference CLI (zwaan) for service management, memory planning, diagnostics, and interactive chat"
 
 [[bin]]
 name = "zwaan"
 path = "src/main.rs"
-
-[[bin]]
-name = "argus"
-path = "src/argus_alias.rs"
 
 [dependencies]
 argus-core.workspace = true

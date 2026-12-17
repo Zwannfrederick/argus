@@ -544,6 +544,13 @@ pub fn candidate_library_paths_for(
             for name in so_names {
                 out.push(dir.join(name));
             }
+            // Bundled Python wheel layout: zwaan/_bin/{zwaan,zwaand} -> zwaan/_lib/libzwaan_native_engine.so
+            if let Some(pkg_dir) = dir.parent() {
+                let bundled_lib = pkg_dir.join("_lib");
+                for name in so_names {
+                    out.push(bundled_lib.join(name));
+                }
+            }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {

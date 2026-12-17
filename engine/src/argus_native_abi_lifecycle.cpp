@@ -180,7 +180,7 @@ ARGUS_API argus_status_t argus_engine_create(
                 ggml_log_set(quiet_ggml_log_cb, nullptr);
             }
             if (g_engine_refcount == 0) {
-                ggml_backend_load_all();
+                argus::native::ensure_ggml_backends_loaded();
             }
             ++g_engine_refcount;
         }

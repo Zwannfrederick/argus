@@ -115,7 +115,7 @@ async fn main() {
                 println!(
                     "{}",
                     json!({
-                        "name": "argus",
+                        "name": "zwaan",
                         "version": argus_core::VERSION,
                         "protocol_version": 1,
                         "arch": std::env::consts::ARCH,
@@ -124,7 +124,7 @@ async fn main() {
                 );
             } else {
                 println!(
-                    "argus {} (protocol v1, {}-{})",
+                    "zwaan {} (protocol v1, {}-{})",
                     argus_core::VERSION,
                     std::env::consts::OS,
                     std::env::consts::ARCH
@@ -716,6 +716,7 @@ async fn main() {
             if let Some(c) = num_ctx {
                 cfg.num_ctx = c;
             }
+            let kv_explicit = kv_cache_type.is_some();
             if let Some(kv) = kv_cache_type {
                 cfg.kv_cache_type = kv;
             }
@@ -793,6 +794,15 @@ async fn main() {
             }
             if let Some(eb) = engine_backend {
                 cfg.engine_backend = eb.to_ascii_lowercase();
+            }
+            // Native alpha.1 keeps Q4_0 KV experimental (never default from legacy v2 config).
+            if cfg.engine_backend == "native"
+                && !kv_explicit
+                && cfg
+                    .kv_cache_type
+                    .eq_ignore_ascii_case(argus_core::config::DEFAULT_KV_CACHE_TYPE)
+            {
+                cfg.kv_cache_type = "f16".into();
             }
             if let Err(e) = cfg.validate() {
                 eprintln!("Geçersiz yapılandırma: {e}");

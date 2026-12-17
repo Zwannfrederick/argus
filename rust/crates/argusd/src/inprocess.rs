@@ -671,5 +671,17 @@ fn resolve_inprocess_params(
         }
     }
 
+    // Reconcile against loaded native engine capabilities: a CPU-only library
+    // (such as the default Linux x86_64 CPU wheel) cannot accept a GPU PCI bus ID
+    // or GPU layer/KV offload even when the host has an NVIDIA/Vulkan GPU installed.
+    if caps.backend_name.eq_ignore_ascii_case("cpu") {
+        mp.n_gpu_layers = 0;
+        mp.pci_bus_id = None;
+        cp.kv_offload = false;
+        cp.pci_bus_id = None;
+        cp.p3_buffers = 0;
+        cp.prefill_mode = PrefillMode::Auto;
+    }
+
     Ok((mp, cp, summary))
 }

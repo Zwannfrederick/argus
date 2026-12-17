@@ -357,6 +357,15 @@ pub fn run_chat_inprocess(
             return 1;
         }
     };
+    let caps = engine.capabilities().ok();
+    let engine_devices = engine.discover_devices().unwrap_or_default();
+    let engine_has_gpu = caps
+        .as_ref()
+        .is_some_and(|c| !c.backend_name.eq_ignore_ascii_case("cpu"))
+        || engine_devices
+            .iter()
+            .any(|d| d.device_kind != argus_core::engine::DeviceKind::Cpu);
+
     let mut plan_cfg = cfg.clone();
     plan_cfg.llama_server_model = Some(path.to_string_lossy().into_owned());
     let tel = argus_core::telemetry::collect_host_telemetry(true);
@@ -368,18 +377,34 @@ pub fn run_chat_inprocess(
     )
     .ok();
     let pl = launch_plan.as_ref().and_then(|lp| lp.placement.as_ref());
-    let pci_bus_id = tel
-        .gpu
-        .select_gpu(plan_cfg.gpu_device.as_deref(), None)
-        .map(|g| g.bus_id.clone())
-        .filter(|s| !s.is_empty());
+    let pci_bus_id = if engine_has_gpu {
+        let host_pci = tel
+            .gpu
+            .select_gpu(plan_cfg.gpu_device.as_deref(), None)
+            .map(|g| g.bus_id.clone())
+            .filter(|s| !s.is_empty());
+        // Only pin a PCI bus ID that the loaded native engine actually discovered.
+        host_pci.filter(|id| {
+            engine_devices.is_empty()
+                || engine_devices
+                    .iter()
+                    .any(|d| d.pci_bus_id.eq_ignore_ascii_case(id))
+        })
+    } else {
+        None
+    };
+
+    let n_gpu_layers = if engine_has_gpu {
+        pl.map(|p| p.n_gpu_layers)
+            .unwrap_or_else(|| cfg.n_gpu_layers.unwrap_or(99))
+    } else {
+        0
+    };
 
     let model = match engine.load_model(
         &path,
         &ModelParams {
-            n_gpu_layers: pl
-                .map(|p| p.n_gpu_layers)
-                .unwrap_or_else(|| cfg.n_gpu_layers.unwrap_or(99)),
+            n_gpu_layers,
             n_cpu_moe: pl
                 .and_then(|p| p.n_cpu_moe)
                 .map(|v| v as i32)
@@ -401,7 +426,17 @@ pub fn run_chat_inprocess(
         .and_then(|lp| lp.effective_memory_config.as_ref())
         .map(|e| e.kv_cache_type.as_str())
         .unwrap_or(cfg.kv_cache_type.as_str());
-    let kv = KvDtype::parse(eff_kv);
+    // Native alpha.1 keeps Q4_0 KV experimental (never default from legacy v2 config).
+    let kv = if implementation == argus_core::engine::EngineImplementation::Native
+        && eff_kv.eq_ignore_ascii_case(argus_core::config::DEFAULT_KV_CACHE_TYPE)
+        && cfg
+            .kv_cache_type
+            .eq_ignore_ascii_case(argus_core::config::DEFAULT_KV_CACHE_TYPE)
+    {
+        KvDtype::F16
+    } else {
+        KvDtype::parse(eff_kv)
+    };
     let eff_ctx = launch_plan
         .as_ref()
         .and_then(|lp| lp.effective_memory_config.as_ref())
@@ -411,14 +446,26 @@ pub fn run_chat_inprocess(
         } else {
             cfg.num_ctx.max(512)
         });
+    let eff_ctx = if !engine_has_gpu
+        && eff_ctx > 4096
+        && cfg.num_ctx == argus_core::config::DEFAULT_NUM_CTX
+    {
+        4096
+    } else {
+        eff_ctx.max(512)
+    };
     let mut ctx = match model.create_context(&ContextParams {
-        n_ctx: eff_ctx.max(512),
+        n_ctx: eff_ctx,
         n_batch: cfg.batch_size.unwrap_or(eff_ctx.clamp(512, 4096)),
         n_ubatch: cfg.ubatch_size.unwrap_or(512),
-        kv_offload: pl.map(|p| p.kv_offload).unwrap_or(true),
+        kv_offload: engine_has_gpu && pl.map(|p| p.kv_offload).unwrap_or(true),
         kv_type_k: kv,
         kv_type_v: kv,
-        p3_buffers: pl.map(|p| u32::from(p.p3_buffers)).unwrap_or(0),
+        p3_buffers: if engine_has_gpu {
+            pl.map(|p| u32::from(p.p3_buffers)).unwrap_or(0)
+        } else {
+            0
+        },
         pci_bus_id,
         ..ContextParams::default()
     }) {

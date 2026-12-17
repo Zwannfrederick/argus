@@ -19,13 +19,63 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 namespace argus::native {
+
+// Loads GGML dynamic backends (CPU / CUDA / etc.) from:
+//   1. `ZWAAN_BACKEND_DIR` (supports `:`-separated directories)
+//   2. The shared library's own directory ($ORIGIN, e.g. site-packages/zwaan/_lib)
+//   3. Sibling CUDA plugin package (<so_dir>/../../zwaan_cuda/_lib/libggml-cuda.so)
+// so GGML_BACKEND_DL=ON split CPU + CUDA wheels work without LD_LIBRARY_PATH.
+inline void ensure_ggml_backends_loaded() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        if (const char * env_dir = std::getenv("ZWAAN_BACKEND_DIR"); env_dir && env_dir[0] != '\0') {
+            std::string dirs(env_dir);
+            size_t start = 0;
+            while (start <= dirs.size()) {
+                const size_t sep = dirs.find(':', start);
+                const std::string item = (sep == std::string::npos)
+                    ? dirs.substr(start)
+                    : dirs.substr(start, sep - start);
+                if (!item.empty()) {
+                    ggml_backend_load_all_from_path(item.c_str());
+                }
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+        }
+#if !defined(_WIN32)
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<const void *>(&ensure_ggml_backends_loaded), &info) != 0 &&
+            info.dli_fname && info.dli_fname[0] != '\0') {
+            std::string path(info.dli_fname);
+            const size_t slash = path.find_last_of('/');
+            if (slash != std::string::npos && slash > 0) {
+                const std::string dir = path.substr(0, slash);
+                ggml_backend_load_all_from_path(dir.c_str());
+                const std::string cuda_plugin = dir + "/../../zwaan_cuda/_lib/libggml-cuda.so";
+                if (access(cuda_plugin.c_str(), R_OK) == 0) {
+                    ggml_backend_load(cuda_plugin.c_str());
+                }
+            }
+        }
+#endif
+        if (ggml_backend_reg_count() == 0) {
+            ggml_backend_load_all();
+        }
+    });
+}
 
 enum class AttentionDispatch : uint8_t {
     Auto       = 0,

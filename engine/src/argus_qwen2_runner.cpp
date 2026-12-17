@@ -262,7 +262,7 @@ ExecResult Qwen2Runner::create(
         return {ExecStatus::InvalidArgument, "n_ctx and n_ubatch must be positive"};
     }
 
-    ggml_backend_load_all();
+    ensure_ggml_backends_loaded();
     auto r = std::make_unique<Qwen2Runner>();
     r->model_ = &model;
     r->cfg_   = cfg;

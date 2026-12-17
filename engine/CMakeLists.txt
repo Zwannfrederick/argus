@@ -89,7 +89,7 @@ set_target_properties(zwaan_native_core PROPERTIES
 
 add_library(zwaan_native_runtime SHARED $<TARGET_OBJECTS:zwaan_native_runtime_objs>)
 target_link_directories(zwaan_native_runtime PRIVATE "${ZWAAN_GGML_LIB_DIR}")
-target_link_libraries(zwaan_native_runtime PUBLIC zwaan_native_core PRIVATE ggml ggml-base)
+target_link_libraries(zwaan_native_runtime PUBLIC zwaan_native_core PRIVATE ggml ggml-base ${CMAKE_DL_LIBS})
 set_target_properties(zwaan_native_runtime PROPERTIES
     VERSION ${ZWAAN_ABI_SO_VERSION}
     SOVERSION ${ZWAAN_ABI_SOVERSION}
@@ -102,7 +102,7 @@ set_target_properties(zwaan_native_runtime PROPERTIES
 add_library(zwaan_native_engine SHARED $<TARGET_OBJECTS:zwaan_native_abi_objs>)
 target_link_options(zwaan_native_engine PRIVATE -Wl,--allow-shlib-undefined)
 target_link_directories(zwaan_native_engine PRIVATE "${ZWAAN_GGML_LIB_DIR}")
-target_link_libraries(zwaan_native_engine PRIVATE zwaan_native_runtime zwaan_native_core ggml ggml-base)
+target_link_libraries(zwaan_native_engine PRIVATE zwaan_native_runtime zwaan_native_core ggml ggml-base ${CMAKE_DL_LIBS})
 set_target_properties(zwaan_native_engine PROPERTIES
     VERSION ${ZWAAN_ABI_SO_VERSION}
     SOVERSION ${ZWAAN_ABI_SOVERSION}
@@ -128,7 +128,7 @@ if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
 
     add_library(argus_native_runtime SHARED $<TARGET_OBJECTS:zwaan_native_runtime_objs>)
     target_link_directories(argus_native_runtime PRIVATE "${ZWAAN_GGML_LIB_DIR}")
-    target_link_libraries(argus_native_runtime PUBLIC argus_native_core PRIVATE ggml ggml-base)
+    target_link_libraries(argus_native_runtime PUBLIC argus_native_core PRIVATE ggml ggml-base ${CMAKE_DL_LIBS})
     set_target_properties(argus_native_runtime PROPERTIES
         VERSION ${ZWAAN_ABI_SO_VERSION}
         SOVERSION ${ZWAAN_ABI_SOVERSION}
@@ -140,7 +140,7 @@ if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
     add_library(argus_native_engine SHARED $<TARGET_OBJECTS:zwaan_native_abi_objs>)
     target_link_options(argus_native_engine PRIVATE -Wl,--allow-shlib-undefined)
     target_link_directories(argus_native_engine PRIVATE "${ZWAAN_GGML_LIB_DIR}")
-    target_link_libraries(argus_native_engine PRIVATE argus_native_runtime argus_native_core ggml ggml-base)
+    target_link_libraries(argus_native_engine PRIVATE argus_native_runtime argus_native_core ggml ggml-base ${CMAKE_DL_LIBS})
     set_target_properties(argus_native_engine PROPERTIES
         VERSION ${ZWAAN_ABI_SO_VERSION}
         SOVERSION ${ZWAAN_ABI_SOVERSION}
