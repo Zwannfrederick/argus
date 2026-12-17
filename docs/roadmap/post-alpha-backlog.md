@@ -1,6 +1,6 @@
-# Post-Alpha Backlog (`v3.0.0-beta.1` / G4+)
+# Post-Alpha Backlog (`v0.1.0-beta.1` / G4+)
 
-> **Feature Freeze Notice:** All items below are explicitly deferred out of `v3.0.0-alpha.1` to keep the first public alpha focused on correctness, packaging, installation reliability, and documentation clarity.
+> **Feature Freeze Notice:** All items below are explicitly deferred out of `v0.1.0-alpha.1` to keep the first public Zwaan Inference alpha focused on correctness, packaging, installation reliability, and documentation clarity.
 
 ## 1. Native Engine Expansion (G4)
 - **Stochastic native sampling:** temperature, `top_k`, `top_p`, `min_p`, repetition penalty, deterministic RNG seeding in `libzwaan_native_runtime`.

@@ -1,6 +1,6 @@
-# Zwaan Inference `v3.0.0-alpha.1` — Public Launch Drafts
+# Zwaan Inference `v0.1.0-alpha.1` — Public Launch Drafts
 
-> **Status:** Draft copy only. **Do NOT post until `v3.0.0-alpha.1` is tagged, published, and explicitly approved by maintainers.**
+> **Status:** Draft copy only. **Do NOT post until `v0.1.0-alpha.1` is tagged, published, and explicitly approved by maintainers.**
 > **Evidence rules:** Every performance claim below traces directly to [`docs/measurements/v3-integration/v3_integration_perf_gate.json`](../measurements/v3-integration/v3_integration_perf_gate.json) and [`docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md`](../measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md). No general speed claims over `llama.cpp`, no unverified hardware claims, and explicit scope disclosure throughout.
 
 ---
@@ -8,16 +8,16 @@
 ## 1. Hacker News (`Show HN`)
 
 **Title:**
-`Show HN: Zwaan Inference v3.0.0-alpha.1 – Independent GGUF inference runtime without libllama`
+`Show HN: Zwaan Inference v0.1.0-alpha.1 – Independent GGUF inference runtime without libllama`
 
 **Text:**
 ```text
 Hi HN,
 
-I've been working on Zwaan Inference (formerly ARGUS), an Apache-2.0 LLM inference engine written in Rust and C++/CUDA. v3.0.0-alpha.1 is our first public alpha of an independent native runtime that loads GGUF files and executes inference directly over an isolated libggml compute substrate—with zero libllama dependency at build or runtime.
+I've been working on Zwaan Inference (formerly ARGUS), an Apache-2.0 LLM inference engine written in Rust and C++/CUDA. v0.1.0-alpha.1 is our first public alpha under Zwaan's independent version line—an independent native runtime that loads GGUF files and executes inference directly over an isolated libggml compute substrate with zero libllama dependency at build or runtime.
 
 Why build this instead of another llama.cpp wrapper?
-Earlier versions started as low-VRAM memory patches on top of llama.cpp (layer-major MoE prefill and tiered KV placement for 4 GB laptop GPUs). As we added dynamic VRAM/RAM/PSI admission, mid-prefill cancellation with deterministic rollback, and per-context ownership, maintaining intrusive patches against upstream internals became brittle. In v3 we separated concerns cleanly:
+Earlier versions started as low-VRAM memory patches on top of llama.cpp (layer-major MoE prefill and tiered KV placement for 4 GB laptop GPUs). As we added dynamic VRAM/RAM/PSI admission, mid-prefill cancellation with deterministic rollback, and per-context ownership, maintaining intrusive patches against upstream internals became brittle. In Zwaan Inference we separated concerns cleanly:
 
 - A Rust control plane (zwaan / zwaand) handling GGUF inspection, physical PCI GPU deduplication, cgroup/PSI/MemAvailable admission, and an OpenAI-compatible HTTP/SSE daemon.
 - A backend-independent C99 ABI (include/zwaan_engine.h, 35 symbols, zero llama_* or ggml_* types).
@@ -26,7 +26,7 @@ Earlier versions started as low-VRAM memory patches on top of llama.cpp (layer-m
 What works today (and what does NOT yet):
 - Native zero-libllama execution currently supports Qwen2 dense (F16, Q4_0, Q4_K_M) with greedy sampling only. Unsupported architectures explicitly return ZWAAN_STATUS_UNSUPPORTED rather than silently falling back.
 - MoE and hybrid models (Gemma 4, Qwen4) still use our optional source-built patched llama.cpp reference adapter; native MoE execution is next (G4).
-- Prebuilt Linux x86_64 CPU wheels ship via `pip install zwaan-inference==3.0.0a1` (manylinux_2_28, zero libllama, includes Python ctypes API + bundled zwaan/zwaand binaries). CUDA builds link against system CUDA or NVIDIA runtime wheels (we don't redistribute proprietary CUDA libs). macOS, Windows, ARM64, and ROCm are not yet prebuilt/hardware-tested.
+- Prebuilt Linux x86_64 CPU wheels ship via `pip install zwaan-inference==0.1.0a1` (manylinux_2_28, zero libllama, includes Python ctypes API + bundled zwaan/zwaand binaries). CUDA acceleration is packaged as a disjoint `zwaan-inference-cuda` plugin linking system CUDA or official NVIDIA PyPI runtime wheels (no proprietary NVIDIA libraries redistributed). macOS, Windows, ARM64, and ROCm are not yet prebuilt/hardware-tested.
 
 Measured numbers on one concrete setup (RTX 3050 Ti 4 GB SM 8.6, i5-11300H, 32 GiB RAM, Qwen2.5-0.5B-Instruct, n=5 rotated trials vs. vanilla llama.cpp rev 1579b02):
 - Q4_0 256p/64d warm decode: 331.8 tok/s vs. 297.5 tok/s (+11.5% with GPU-side greedy argmax; +5.4% at 312.4 vs. 296.4 tok/s even when copying full 608 KiB logits D2H every token).
@@ -46,11 +46,11 @@ Raw benchmarks & methodology: https://github.com/zwaan-labs/zwaan-inference/tree
 ## 2. Reddit (`r/LocalLLaMA`)
 
 **Title:**
-`[Alpha] Zwaan Inference v3.0.0-alpha.1: independent zero-libllama GGUF runtime (Qwen2 dense slice, Rust CLI/daemon, Linux x86_64 native wheel)`
+`[Alpha] Zwaan Inference v0.1.0-alpha.1: independent zero-libllama GGUF runtime (Qwen2 dense slice, Rust CLI/daemon, Linux x86_64 native wheel)`
 
 **Body:**
 ```markdown
-We just cut `v3.0.0-alpha.1` of **Zwaan Inference** (previously developed as ARGUS) under `zwaan-labs`.
+We just cut `v0.1.0-alpha.1` of **Zwaan Inference** (previously developed as ARGUS) under `zwaan-labs`.
 
 This alpha is our first vertical slice running end-to-end GGUF inference **without `libllama.so`**—using our own GGUF loader, buffer pool, KV cache, BPE tokenizer, and graph runner directly over an isolated `libggml` compute substrate, paired with a Rust control plane (`zwaan` / `zwaand`) and a zero-dependency Python package (`pip install zwaan-inference`).
 
@@ -79,11 +79,11 @@ Important caveats:
 
 ### Try it & help test other hardware (zero telemetry)
 ```bash
-pip install zwaan-inference==3.0.0a1   # Linux x86_64 native CPU wheel (zero libllama)
+pip install zwaan-inference==0.1.0a1   # Linux x86_64 native CPU wheel (zero libllama)
 zwaan --version
 zwaan bench --share --hardware-only --markdown   # Local-only anonymized report (never auto-uploads)
 ```
-If you run it on another Linux CPU or build the CUDA variant on a 6–24 GB NVIDIA GPU, we'd really appreciate manual hardware reports in [GitHub Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports).
+If you run it on another Linux CPU or test the CUDA plugin (`zwaan-inference-cuda`) on a 6–24 GB NVIDIA GPU, we'd really appreciate manual hardware reports in [GitHub Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports).
 
 Repo: https://github.com/zwaan-labs/zwaan-inference
 ```
@@ -93,17 +93,17 @@ Repo: https://github.com/zwaan-labs/zwaan-inference
 ## 3. Hugging Face Community
 
 **Title:**
-`Zwaan Inference v3.0.0-alpha.1: Apache-2.0 zero-libllama GGUF runtime (verified on Qwen2.5-0.5B-Instruct)`
+`Zwaan Inference v0.1.0-alpha.1: Apache-2.0 zero-libllama GGUF runtime (verified on Qwen2.5-0.5B-Instruct)`
 
 **Body:**
 ```markdown
-Sharing an early alpha of **Zwaan Inference (`v3.0.0-alpha.1`)**, an open-source (Apache-2.0) GGUF inference engine built with Rust, C++, and CUDA under [Zwaan Labs](https://github.com/zwaan-labs/zwaan-inference).
+Sharing an early alpha of **Zwaan Inference (`v0.1.0-alpha.1`)**, an open-source (Apache-2.0) GGUF inference engine built with Rust, C++, and CUDA under [Zwaan Labs](https://github.com/zwaan-labs/zwaan-inference).
 
 This release delivers our first independent vertical slice running GGUF models directly over `libggml` with **zero `libllama` linkage**:
 - Independent GGUF loader (`22/22` malformed-file & multi-shard security tests)
 - Context-owned `ArgusBufferPool`, contiguous KV cache, and byte-level BPE tokenizer (`22/22` multilingual/code/special-token parity)
 - Backend-independent C99 ABI (`include/zwaan_engine.h`, 35 symbols)
-- Linux `x86_64` native CPU wheel via `pip install zwaan-inference==3.0.0a1` (bundles Python `NativeEngine` API + `zwaan` CLI + `zwaand` daemon; optional CUDA build dynamically links system CUDA or NVIDIA PyPI runtime wheels)
+- Linux `x86_64` native CPU wheel via `pip install zwaan-inference==0.1.0a1` (bundles Python `NativeEngine` API + `zwaan` CLI + `zwaand` daemon; disjoint `zwaan-inference-cuda` plugin dynamically links system CUDA or official NVIDIA PyPI runtime wheels)
 
 **Current verified scope:**
 - Native runtime supports **Qwen2 dense (`F16`, `Q4_0`, `Q4_K_M`)** with greedy decoding (`801/801` bit-exact intermediate tensors and `72/72` KV tensors on `Qwen2.5-0.5B-Instruct`).
@@ -119,15 +119,15 @@ https://github.com/zwaan-labs/zwaan-inference
 ## 4. GitHub Discussions (`Announcements` / `Hardware Reports`)
 
 **Title:**
-`Zwaan Inference v3.0.0-alpha.1 — Independent Native Runtime Alpha & Call for Hardware Reports`
+`Zwaan Inference v0.1.0-alpha.1 — Independent Native Runtime Alpha & Call for Hardware Reports`
 
 **Body:**
 ```markdown
-`v3.0.0-alpha.1` is our first public alpha combining the **Zwaan Labs** open-source foundation with our first **zero-`libllama` native GGUF engine** (G0–G3 + G3-P).
+`v0.1.0-alpha.1` is our first public alpha under Zwaan Inference's independent product version line, combining the **Zwaan Labs** open-source foundation with our first **zero-`libllama` native GGUF engine** (G0–G3 + G3-P).
 
-### What is included in `v3.0.0-alpha.1`
+### What is included in `v0.1.0-alpha.1`
 - **Native zero-`libllama` engine (`libzwaan_native_{core,runtime,engine}.so`):** Qwen2 dense (`F16`, `Q4_0`, `Q4_K_M`) verified bit-exact (`801/801` intermediate tensors, `72/72` KV tensors, `22/22` tokenizer parity, `60/60` safety/cancellation tests, `85/85` weight materialization tests).
-- **Linux `x86_64` native wheel (`zwaan-inference==3.0.0a1`):** `pip install` delivers `NativeEngine` Python API, `ZwaanClient` HTTP/SSE SDK, `zwaan` CLI, and `zwaand` daemon out of the box on Linux `x86_64` CPU (`manylinux_2_28`). CUDA wheel build instructions are documented for NVIDIA GPUs without bundling proprietary CUDA libraries.
+- **Linux `x86_64` native wheel (`zwaan-inference==0.1.0a1`):** `pip install` delivers `NativeEngine` Python API, `ZwaanClient` HTTP/SSE SDK, `zwaan` CLI, and `zwaand` daemon out of the box on Linux `x86_64` CPU (`manylinux_2_28`). Disjoint CUDA plugin (`zwaan-inference-cuda`) builds/links without redistributing proprietary NVIDIA libraries.
 - **Verified baseline (RTX 3050 Ti 4 GB, `Qwen2.5-0.5B-Instruct`, `n=5`, vs. vanilla `llama.cpp` `1579b02`):** `331.8 tok/s` `Q4_0` warm decode (`+11.5%`), `291.9 tok/s` `Q4_K_M` (`+9.5%`), `7/7` hash parity, `~268 MiB` lower peak VRAM (`n_outputs=1` vs. `512` compute logits reservation). 1st-call prefill currently trails vanilla by `3.7%–11.9%`.
 
 ### Known limitations (feature-frozen for alpha)
@@ -142,5 +142,5 @@ We never collect automatic telemetry. If you test on another CPU or GPU, you can
 zwaan bench --share --hardware-only --markdown
 ```
 
-For full reproduction instructions and known limitations, see [`docs/releases/v3.0.0-alpha.1.md`](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/releases/v3.0.0-alpha.1.md).
+For full reproduction instructions and known limitations, see [`docs/releases/v0.1.0-alpha.1.md`](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/releases/v0.1.0-alpha.1.md).
 ```

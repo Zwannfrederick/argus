@@ -1,21 +1,21 @@
-# Zwaan Inference v3.0.0 Release & Packaging Strategy
+# Zwaan Inference Release & Packaging Strategy (`0.1.0-alpha.1` -> `1.0.0`)
 
-> **Status:** Proposed engineering roadmap. **No `v3.0.0` tag, GitHub Release, PyPI upload, or crates.io publish has been executed yet.**
+> **Status:** Proposed engineering roadmap. **No `v0.1.0-alpha.1` tag, GitHub Release, PyPI upload, or crates.io publish has been executed yet.**
 
-## 1. Versioning & History Continuity
+## 1. Versioning & History Continuity (`ARGUS 2.6.0` -> `Zwaan 0.1.0-alpha.1`)
 
-- Zwaan Inference follows **Semantic Versioning 2.0.0**.
-- All existing `v0.7.0`–`v2.6.0` tags and GitHub Releases from the ARGUS era remain preserved unchanged.
-- The Zwaan rebranding, canonical `zwaan_engine.h` C ABI, and first `libllama`-independent native runtime justify a clean major version bump to **`v3.0.0`**.
+- Zwaan Inference follows **Semantic Versioning 2.0.0** on its own independent product line starting at **`0.1.0-alpha.1`** (Git tag `v0.1.0-alpha.1`, Rust `0.1.0-alpha.1`, PyPI `0.1.0a1`).
+- All existing `v0.5.0`–`v2.6.0` tags and GitHub Releases from the ARGUS era remain preserved unchanged (never deleted or rewritten).
+- Binary C ABI compatibility (`ZWAAN_ENGINE_ABI_VERSION = 1u`, SONAME `1.0.0`) is strictly decoupled from product release versions.
 
 ### Staged Pre-Release Progression
 
 | Stage | Tag | Gate Criteria |
 |---|---|---|
-| **Alpha 1** | `v3.0.0-alpha.1` | `oss/zwaan-foundation` + `G3-P` merged into `main`; repo renamed `zwaan-labs/zwaan-inference`; Fast PR CI + Native Independence CI green; `zwaan`/`zwaand` binaries + `zwaan_engine.h` + `zwaan` Python SDK tested |
-| **Beta 1** | `v3.0.0-beta.1` | G4 multi-architecture native runtime (`Gemma-4`, `Qwen4-35B`, stochastic sampling) differential-verified; hardware smoke tests across CUDA + CPU + Vulkan; migration docs verified by clean-room install |
-| **RC 1** | `v3.0.0-rc.1` | ABI freeze (`ZWAAN_ENGINE_ABI_VERSION = 1`), zero P0/P1 regressions, full security & license audit (`cargo audit`, `cargo deny`), release checklist dry-run |
-| **GA** | `v3.0.0` | Production release with checksums, SBOM, migration guide, and signed tags |
+| **Alpha 1** | `v0.1.0-alpha.1` | `oss/zwaan-foundation` + `G3-P` merged into `main`; repo renamed `zwaan-labs/zwaan-inference`; Fast PR CI + Native Independence + `manylinux_2_28` Native Wheel CI green; `zwaan`/`zwaand` binaries + `zwaan_engine.h` + `zwaan` Python package tested |
+| **Beta 1** | `v0.1.0-beta.1` | G4 multi-architecture native runtime (`Gemma-4`, `Qwen4-35B`, stochastic sampling) differential-verified; hardware smoke tests across CUDA + CPU + Vulkan; migration docs verified by clean-room install |
+| **RC 1** | `v0.1.0-rc.1` | ABI freeze (`ZWAAN_ENGINE_ABI_VERSION = 1`), zero P0/P1 regressions, full security & license audit (`cargo audit`, `cargo deny`), release checklist dry-run |
+| **GA** | `v0.1.0` / `v1.0.0` | Production release with checksums, SBOM, migration guide, and signed tags |
 
 ---
 
@@ -41,17 +41,17 @@ Live HTTP availability probes executed on `2026-12-17` (`VERIFIED`):
 | Registry | Target Name | Probe Status (2026-12-17) | Notes |
 |---|---|---|---|
 | **PyPI** | `zwaan-inference` | Pending Trusted Publisher configured (`2026-12-17`) | OIDC workflow `.github/workflows/publish-pypi.yml` + environment `pypi` |
-| **PyPI** | `argus-cache` | Legacy v2.x package (not maintained in v3.0) | No `argus_cache` backward-compatibility shim shipped in `zwaan-inference` |
+| **PyPI** | `zwaan-inference-cuda` | HTTP `404` (available — pending Trusted Publisher setup) | Disjoint CUDA 12 plugin wheel via `.github/workflows/publish-pypi.yml` + distinct environment `pypi-cuda` (`nvidia-cuda-runtime-cu12` / `nvidia-cublas-cu12` external runtime deps) |
+| **PyPI** | `argus-cache` | Legacy ARGUS v2.x package (not maintained under Zwaan `0.1.0+`) | No `argus_cache` backward-compatibility shim shipped in `zwaan-inference` |
 | **crates.io** | `zwaan-core`, `zwaan-cli`, `zwaand` | HTTP `404` (available) | Verify availability again immediately prior to first `cargo publish` |
 
 ### PyPI Trusted Publishing (OIDC — Zero Long-Lived Tokens)
-1. Pending Publisher configured on PyPI for project **`zwaan-inference`**:
-   - Owner: `zwaan-labs`
-   - Repository: `zwaan-inference`
-   - Workflow filename: `publish-pypi.yml` (`.github/workflows/publish-pypi.yml`)
-   - Environment: `pypi` (protected GitHub deployment environment with maintainer approval)
-2. Zero long-lived API tokens (`PYPI_API_TOKEN` is never configured or referenced).
-3. Publishing triggers on `release: types: [published]` after tag-to-PEP-440 version check, `twine check --strict`, and clean-venv install verification pass.
+PyPI requires unique `(owner, repository, workflow, environment)` tuples per Pending Trusted Publisher, so each distribution publishes from its own isolated job and GitHub Environment:
+1. Register Pending Trusted Publishers on PyPI for **both** distributions:
+   - **`zwaan-inference`** (already configured): Owner `zwaan-labs`, Repo `zwaan-inference`, Workflow `publish-pypi.yml`, Environment **`pypi`**
+   - **`zwaan-inference-cuda`** (register before enabling PyPI `[cuda]` extra): Owner `zwaan-labs`, Repo `zwaan-inference`, Workflow `publish-pypi.yml`, Environment **`pypi-cuda`**
+2. Create both GitHub Deployment Environments (`pypi` and `pypi-cuda`) under Repository Settings -> Environments. Zero long-lived API tokens (`PYPI_API_TOKEN` is never configured or referenced).
+3. Publishing triggers on `release: types: [published]` after cross-ecosystem version parity (`Python` / `Rust` / `CMake` / `C ABI` / `[cuda]` extra), `twine check --strict`, `manylinux_2_28` glibc verification, and clean-venv dual-package overlap/uninstall checks pass. Each publish job downloads and uploads strictly its own distribution artifacts (`pypi-dist-cpu` vs. `pypi-dist-cuda`).
 
 ---
 

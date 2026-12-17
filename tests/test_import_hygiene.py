@@ -42,21 +42,36 @@ def test_only_zwaan_package_is_packaged():
 
 
 def test_python_version_matches_pyproject():
-    """Keep zwaan.__version__ strictly aligned with pyproject.toml [project].version."""
+    """Keep Python, Rust, CMake, C product version, and [cuda] extra aligned (ABI v1 stays decoupled)."""
     import zwaan
 
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["name"] == "zwaan-inference"
     assert pyproject["project"]["dependencies"] == []
-    assert zwaan.__version__ == pyproject["project"]["version"]
-    assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+|\.dev\d+)?", zwaan.__version__)
+    py_ver = pyproject["project"]["version"]
+    assert zwaan.__version__ == py_ver
+    m = re.fullmatch(r"(\d+\.\d+\.\d+)(?:(a|b|rc)(\d+))?", py_ver)
+    assert m, f"Unexpected PEP 440 version: {py_ver!r}"
+    base, pre, num = m.groups()
+    semver_map = {"a": "alpha", "b": "beta", "rc": "rc"}
+    expected_semver = f"{base}-{semver_map[pre]}.{num}" if pre else base
+
     cuda_extra = pyproject["project"]["optional-dependencies"]["cuda"]
     assert any(
-        req.startswith(f"zwaan-inference-cuda=={zwaan.__version__}")
+        req.startswith(f"zwaan-inference-cuda=={py_ver}")
         and "sys_platform == 'linux'" in req
         and "platform_machine == 'x86_64'" in req
         for req in cuda_extra
-    ), f"cuda extra must pin disjoint zwaan-inference-cuda=={zwaan.__version__} on Linux x86_64: {cuda_extra}"
+    ), f"cuda extra must pin disjoint zwaan-inference-cuda=={py_ver} on Linux x86_64: {cuda_extra}"
+
+    cargo_toml = tomllib.loads((REPO / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
+    assert cargo_toml["workspace"]["package"]["version"] == expected_semver
+    header = (REPO / "include" / "zwaan_engine.h").read_text(encoding="utf-8")
+    assert f'#define ZWAAN_PRODUCT_VERSION "{expected_semver}"' in header
+    assert "#define ZWAAN_ENGINE_ABI_VERSION 1u" in header
+    cmake = (REPO / "engine" / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert f'set(ZWAAN_PRODUCT_VERSION "{expected_semver}")' in cmake
+    assert 'set(ZWAAN_ABI_SO_VERSION "1.0.0")' in cmake
 
 
 def test_pypi_readme_uses_absolute_urls_and_discloses_platform_scope():

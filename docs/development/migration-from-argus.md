@@ -2,7 +2,7 @@
 
 > **Organization:** Zwaan Labs (`https://github.com/zwaan-labs`)  
 > **Repository Transition:** `zwaan-labs/argus` (originally `Zwannfrederick/argus`) → `zwaan-labs/zwaan-inference`  
-> **Target Major Release:** `v3.0.0` (staged via `v3.0.0-alpha.1` → `beta.1` → `rc.1` → `v3.0.0`)
+> **Product Version Reset:** `ARGUS 2.6.0` → **`Zwaan Inference 0.1.0-alpha.1`** (Git tag `v0.1.0-alpha.1`, Rust `0.1.0-alpha.1`, PyPI `0.1.0a1`; binary C ABI version `1` / SONAME `1.0.0` remains decoupled and unchanged)
 
 This document is the authoritative **ARGUS → Zwaan Migration Manifest** and backward-compatibility guide. Every reference class in the repository was inventoried before making changes—no blind global search-and-replace was performed.
 
@@ -26,7 +26,7 @@ This document is the authoritative **ARGUS → Zwaan Migration Manifest** and ba
 | Systemd User Unit | `argusd.service` | **`zwaand.service`** | Canonical `scripts/systemd/zwaand.service`; legacy `argusd.service` kept intact |
 | Python Distribution | `argus-cache` (`argus_cache`) | **`zwaan-inference`** (PyPI Pending Trusted Publisher configured) | Clean break: `zwaan-inference` ships `zwaan` only (no `argus_cache` Python shim/alias) |
 | Python Import | `from argus_cache import ArgusClient` | **`from zwaan import ZwaanClient`** | Migrate imports directly to `zwaan` (`ZwaanClient`, `ZwaanClientError`, `SseEvent`) |
-| Rust Crates (Publish Target) | `argus-core`, `argus-cli`, `argusd` (`3.0.0-alpha.1`, shipping `zwaan`/`zwaand` + legacy `argus`/`argusd` binaries) | **`zwaan-core`**, **`zwaan-cli`**, **`zwaand`** (verified HTTP 404 on crates.io 2026-12-17) | Planned as a dedicated standalone migration commit before `crates.io` publish (`145` internal `argus_core::` imports across workspace crates; deferred from `v3.0.0-alpha.1` PR to avoid wide refactor churn) |
+| Rust Crates (Publish Target) | `argus-core`, `argus-cli`, `argusd` (`0.1.0-alpha.1`, shipping canonical `zwaan`/`zwaand` binaries) | **`zwaan-core`**, **`zwaan-cli`**, **`zwaand`** (verified HTTP 404 on crates.io 2026-12-17) | Planned as a dedicated standalone migration commit before `crates.io` publish (`151` internal `argus_core::` imports across workspace crates; deferred from `v0.1.0-alpha.1` PR to avoid wide refactor churn) |
 
 ---
 
@@ -40,14 +40,14 @@ This document is the authoritative **ARGUS → Zwaan Migration Manifest** and ba
 | **Upstream Patches** (`integrations/llama.cpp/`) | 2 | 1,351 | **Preserved verbatim** | Never mechanically rename patch contents; preserves clean `git apply` against pinned `llama.cpp` `1579b02` |
 | **Rust Control Plane** (`rust/crates/*`) | 65 | 1,156 | **Controlled migration** (`zwaan`/`zwaand` bins, `ZWAAN_*` > `ARGUS_*`, config/cache dir fallback, `libzwaan_*` > `libargus_*`, repo URL) | User-visible UX modernized with full backward compatibility |
 | **Python SDK** (`zwaan/`) | 2 | 29 | **Migrated cleanly** (`zwaan/` only; legacy Python `argus_cache/{__init__,client}.py` removed) | Zero runtime deps, clean `zwaan-inference` wheel |
-| **Packaging** (`pyproject.toml`, `MANIFEST.in`) | 2 | 21 | **Migrated** (`zwaan-inference`, `zwaan-labs/zwaan-inference` URLs) | Ready for `v3.0.0-alpha.1` packaging validation |
+| **Packaging** (`pyproject.toml`, `MANIFEST.in`) | 2 | 21 | **Migrated** (`zwaan-inference`, `zwaan-inference-cuda`, `zwaan-labs/zwaan-inference` URLs) | Ready for `v0.1.0-alpha.1` packaging validation |
 | **Systemd & Scripts** (`scripts/`) | 10 | 230 | **Additive** (`zwaand.service`, `install_zwaan.sh`) | Legacy scripts untouched until `v3.0.0` |
 | **CI/CD** (`.github/`) | 2 | 38 | **Modernized** (`ci.yml`, `nightly.yml`, `hardware-manual.yml`, `pr-policy.yml`, `dependabot.yml`) | Eliminates duplicate jobs, adds Native Independence CI, SHA-pins actions |
 | **Top-Level Docs** (`README.md`, `README_TR.md`, `CHANGELOG.md`) | 3 | 370 | **Redesigned** (`README.md`, `README_TR.md`); **`CHANGELOG.md` additive** | Preserves full `v2.x` release history |
 | **Documentation** (`docs/` non-measurements) | 9 | 295 | **Preserved + modular `docs/` hierarchy added** | Zero broken internal links |
 | **Historical Benchmarks** (`docs/measurements/`) | 150 | 2,050 | **Untouched (Frozen)** | Historical ARGUS evidence, raw JSONs, and commit hashes MUST remain unaltered |
 | **Tests & Tools** (`tests/`, `tools/`, `benchmarks/`) | 47 | 1,235 | **Preserved + new Zwaan tests added** | Avoids G3-P conflicts while validating Zwaan C99 ABI, Python SDK, and Rust compat |
-| **Dockerfiles** (`docker/`) | 4 | 76 | **Tracked for post-G3-P `v3.0.0-alpha.1`** | Avoids duplicating build images before G3-P final binaries land |
+| **Dockerfiles** (`docker/`) | 4 | 76 | **Tracked for post-`v0.1.0-alpha.1`** | Avoids duplicating build images before G4 native parity lands |
 
 ---
 
