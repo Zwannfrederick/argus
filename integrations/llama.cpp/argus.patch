@@ -1286,7 +1286,7 @@ index 426c487..e69c4b5 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed..6985c95 100644
+index 8de28ed..3305fa2 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,4 +1,19 @@
@@ -1352,7 +1352,7 @@ index 8de28ed..6985c95 100644
      //     may need to be backend-dependent
      LLAMA_LOG_INFO("%s: constructing llama_context\n", __func__);
 +#ifdef LLAMA_ARGUS_HOST
-+    argus_cfg    = std::make_shared<ArgusConfig>(argus_get_config());
++    argus_cfg    = std::make_shared<ArgusConfig>(argus_active_config());
 +    argus_kv_ctx = argus_kv_context_create(argus_cfg.get());
 +    argus_p3_ctx = argus_p3_context_create(argus_cfg.get());
 +    ArgusConfigScope    argus_cfg_scope(argus_cfg.get());

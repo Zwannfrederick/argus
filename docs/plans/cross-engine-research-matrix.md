@@ -45,12 +45,12 @@ Priority legend for **Native Integration Path**:
 - **P3 Interaction:** Positive — freeing unused KV blocks during prefill leaves more live VRAM for P3 double-buffering (`buf=2`) on 4–16 GB GPUs! Requires page-table indirection in attention kernel or contiguous gather view.
 - **Min VRAM / Host RAM:** Eliminates internal fragmentation (`~40–70%` KV VRAM savings at high concurrency); host page-table metadata `< 1 MiB`.
 - **HW Requirements:** Any GPU/CPU (pure memory layout + block-table indexing).
-- **Quantized KV Support:** Fully compatible if block size aligns with GGUF quant block size (e.g., `16` or `32` tokens per KV block, matching `QK8_0=32` / `QK4_0=32`!).
+- **Quantized KV Support:** Compatible, **but page size must NOT be hardcoded to 32 tokens yet (`G1.9`)**: the relationship between GGUF quantization block size (e.g., `QK8_0=32`, `QK4_0=32` along the **head_dim** vs **token** axis depending on K/V transpose layout!) and logical token page size (`16`, `32`, `64`) must be verified against physical tensor memory layout and microbenchmarks before choosing a default! Keep `page_tokens` configurable (`16 | 32 | 64`) in the future G3/G4 KV block allocator design.
 - **Hybrid / Recurrent Compat:** **Partial / Careful separation required** (`VERIFIED`): Attention layers use block-paged KV, while DeltaNet/Mamba recurrent states are fixed `O(1)` per sequence and MUST live in a separate checkpointed state pool (cannot be token-paged!). SWA layers use ring-buffered blocks.
 - **Perf Potential:** Consumer 4–8 GB (`n_seq=1`): **Medium** (VRAM savings enable longer ctx / `buf=2` without `-nkvo`). Server 24–192 GB (`n_seq>=4`): **Very High** (`2x–4x` concurrent throughput via memory efficiency).
 - **Dep / Maint Cost:** Low (`~400–600` LOC pure C++/Rust block allocator in ARGUS native KV manager); zero vLLM/Python dep.
 - **License / Attribution:** Clean-room algorithm implementation (`P3`, no vLLM code copied; Apache-2.0 concept).
-- **Integration Path & Overlap:** **`P3` in G3/G4** (build ARGUS native KV manager directly as 32-token block-paged KV + separate recurrent checkpoint pool from day 1, rather than writing a legacy flat buffer first!). Note: `llama.cpp` already does virtual cell shifting (`llama-kv-cache.cpp`), NOT true multi-sequence non-contiguous block paging for FlashInfer/PagedAttention.
+- **Integration Path & Overlap:** **`P3` in G3/G4** (build ARGUS native KV manager with configurable `page_tokens ∈ {16, 32, 64}` + separate recurrent checkpoint pool; verify K/V physical layout and benchmark page sizes before locking a default!). Note: `llama.cpp` already does virtual cell shifting (`llama-kv-cache.cpp`), NOT true multi-sequence non-contiguous block paging for FlashInfer/PagedAttention.
 
 ### Topic 3 — Continuous Batching (Iteration-Level Scheduling)
 - **Reference Engines:** vLLM, SGLang, TensorRT-LLM, `llama-server` (slot scheduler).
@@ -181,7 +181,7 @@ Priority legend for **Native Integration Path**:
       seq_len_kv,                      // active KV length (not static n_ctx!)
       batch_size_q,                    // 1 (decode) vs 2..16 (spec/batched) vs 64..2048 (prefill)
       kv_dtype,                        // F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, FP8
-      kv_layout,                       // Contiguous, BlockPaged(B=32), HostTieredMirror(S1+K1)
+      kv_layout,                       // Contiguous, BlockPaged(B in {16,32,64}), HostTieredMirror(S1+K1)
       attn_arch,                       // FullCausal, SWA, QSA_SparseIndexed, MLA, Softcap/Sinks
       compute_capability,              // SM_ver / ROCm GFX / Vulkan subgroup / CPU AVX2|AVX512|NEON
       available_vram_bytes,            // live headroom for F16 dequant scratch vs in-place quant
@@ -206,7 +206,7 @@ Priority legend for **Native Integration Path**:
 | Technology | Consumer (4–8 GB) Impact | Server (24–192 GB) Impact | Native Strategy | Target Phase |
 |---|---|---|---|---|
 | **1. FlashAttention / IO-Aware** | High (already via GGML) | Very High (+FA3/FP8 optional) | `P1` reuse GGML `fattn`; `P2` optional SM90+ adapter later | Existing + G4+ |
-| **2. PagedAttention (32-tok blocks)** | Medium (saves KV VRAM for `buf=2`) | Very High (`2–4x` concurrency) | `P3` build ARGUS native KV as 32-tok paged from day 1 | G3 / G4 |
+| **2. PagedAttention (configurable 16/32/64-tok blocks)** | Medium (saves KV VRAM for `buf=2`) | Very High (`2–4x` concurrency) | `P3` ARGUS native KV with configurable `16/32/64` page size (layout & bench gated) | G3 / G4 |
 | **3. Continuous Batching** | Low–Medium | Very High (`3–10x` throughput) | `P3` ARGUS native iteration scheduler | G4 |
 | **4. Chunked Prefill** | Negative inside P3; Good Full-GPU | High (low P99 ITL) | `P3` capability-gated (OFF under host-MoE P3, ON Full-GPU) | G4 |
 | **5. Auto Prefix Caching** | Very High (warm multi-turn TTFT) | Very High | `P3` unified with Topic 6 (Radix + recurrent checkpoints) | G3 / G4 |
@@ -226,7 +226,7 @@ Priority legend for **Native Integration Path**:
 2. **G2 (ARGUS-Owned Control Plane, GGUF Loader & Admission):** Move GGUF tensor inspection, G0.4 dynamic VRAM/RAM/cgroup/PSI admission, and G0.5 PCI/UUID hardware discovery into the single native control path so every execution policy is decided once before backend allocation.
 3. **G3 (First Native Vertical Slice — `Qwen2.5-0.5B` Dense `F16 -> Q4_0 -> Q4_K_M`, Zero `libllama`):**
    - Build ARGUS-owned graph builder over isolated `libggml` compute substrate (`P1` reuse of GGML `fattn`, `mmq`, `mmvq`, CUDA graphs).
-   - Implement **Topic 2 (32-token Block-Paged KV)** + **Topic 5 (basic prefix block reuse)** + **Topic 12 (`AttentionDispatchKey` capability dispatch)** natively from day 1 so we never rewrite a throwaway flat KV cache.
+   - Implement **Topic 2 (Configurable `16/32/64`-token Block-Paged KV — physical quant layout & page-size benchmark gated before choosing default)** + **Topic 5 (basic prefix block reuse)** + **Topic 12 (`AttentionDispatchKey` capability dispatch)** natively from day 1 so we never rewrite a throwaway flat KV cache.
    - Differential-test every logit/token against `libllama` reference oracle.
 4. **G4 (Native Hybrid/MoE Runtime, Server Scheduling & P3 Port):**
    - Port ARGUS P3 (`ggml_layer_prefill` + shared device DMA pool) and S1/K1/HEA directly onto ARGUS-owned graph execution (Gemma-4 + Qwen4 hybrid DeltaNet/QSA/PLE).

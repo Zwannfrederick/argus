@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.18)
+project(argus_engine LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+get_filename_component(ARGUS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(ARGUS_LLAMA_SRC "${ARGUS_REPO_ROOT}/scratch/llama.cpp-v240" CACHE PATH "Path to reference llama.cpp source tree")
+set(ARGUS_LLAMA_BIN "${ARGUS_LLAMA_SRC}/build-cuda/bin" CACHE PATH "Path to built libllama/libggml shared libraries")
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+add_library(argus_engine SHARED
+    src/llama_ref_lifecycle.cpp
+    src/llama_ref_exec.cpp
+)
+
+target_compile_definitions(argus_engine PRIVATE ARGUS_ENGINE_BUILD=1)
+if(EXISTS "${ARGUS_LLAMA_BIN}/libggml-cuda.so")
+    target_compile_definitions(argus_engine PRIVATE ARGUS_CUDA=1)
+elseif(EXISTS "${ARGUS_LLAMA_BIN}/libggml-hip.so")
+    target_compile_definitions(argus_engine PRIVATE ARGUS_HIP=1)
+elseif(EXISTS "${ARGUS_LLAMA_BIN}/libggml-vulkan.so")
+    target_compile_definitions(argus_engine PRIVATE ARGUS_VULKAN=1)
+endif()
+target_compile_options(argus_engine PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_link_options(argus_engine PRIVATE -Wl,--allow-shlib-undefined)
+
+target_include_directories(argus_engine
+    PUBLIC
+        "${ARGUS_REPO_ROOT}/include"
+    PRIVATE
+        "${ARGUS_REPO_ROOT}/argus_cache/csrc"
+        "${ARGUS_LLAMA_SRC}/include"
+        "${ARGUS_LLAMA_SRC}/ggml/include"
+)
+
+target_link_directories(argus_engine PRIVATE "${ARGUS_LLAMA_BIN}")
+target_link_libraries(argus_engine PRIVATE llama ggml ggml-base)
+
+set_target_properties(argus_engine PROPERTIES
+    VERSION 1.0.0
+    SOVERSION 1
+    LIBRARY_OUTPUT_DIRECTORY "${ARGUS_LLAMA_BIN}"
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)

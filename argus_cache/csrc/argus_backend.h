@@ -227,6 +227,24 @@ inline size_t argus_select_primary_gpu_index(
     return best->orig_index;
 }
 
+namespace argus_detail {
+inline const char * & active_device_pci_slot() {
+    thread_local const char * ptr = nullptr;
+    return ptr;
+}
+} // namespace argus_detail
+
+// Context-scoped thread-local PCI bus ID target (avoids process-global setenv races).
+struct ArgusDeviceScope {
+    const char * prev;
+    explicit ArgusDeviceScope(const char * pci_bus_id) : prev(argus_detail::active_device_pci_slot()) {
+        argus_detail::active_device_pci_slot() = (pci_bus_id && *pci_bus_id) ? pci_bus_id : nullptr;
+    }
+    ~ArgusDeviceScope() { argus_detail::active_device_pci_slot() = prev; }
+    ArgusDeviceScope(const ArgusDeviceScope &) = delete;
+    ArgusDeviceScope & operator=(const ArgusDeviceScope &) = delete;
+};
+
 // Discover the primary physical GPU device dynamically using PCI bus identity + capability ranking.
 inline ggml_backend_dev_t argus_backend_find_primary_gpu() {
     const size_t n = ggml_backend_dev_count();
@@ -237,7 +255,10 @@ inline ggml_backend_dev_t argus_backend_find_primary_gpu() {
         if (!dev || !argus_backend_is_gpu_dev(dev)) { continue; }
         cands.push_back({i, argus_backend_classify_dev(dev)});
     }
-    const char * target_pci = std::getenv("ARGUS_DEVICE_PCI_BUS_ID");
+    const char * target_pci = argus_detail::active_device_pci_slot();
+    if (!target_pci) {
+        target_pci = std::getenv("ARGUS_DEVICE_PCI_BUS_ID");
+    }
     const size_t chosen = argus_select_primary_gpu_index(cands, target_pci);
     if (chosen == static_cast<size_t>(-1) || chosen >= n) {
         return nullptr;
