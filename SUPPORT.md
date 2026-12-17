@@ -10,11 +10,15 @@
 
 | Need | Channel |
 | --- | --- |
-| Usage questions, build help, configuration tuning | [GitHub Discussions — Q&A](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/q-a) |
-| General ideas, feature exploration, hardware sharing | [GitHub Discussions — General / Ideas / Show and tell](https://github.com/zwaan-labs/zwaan-inference/discussions) |
+| Usage questions, build help, configuration tuning | [Discussions — Q&A](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/q-a) |
+| Community hardware results & device benchmarks | [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) |
+| Exploratory benchmarks, profiling & optimization studies | [Discussions — Performance Research](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/performance-research) |
+| Early architectural / C99 ABI design proposals | [Discussions — Architecture RFCs](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/architecture-rfcs) |
+| Active multi-PR planning & hardware testing requests | [Discussions — Contributor Coordination](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/contributor-coordination) |
+| Prototypes & experimental inference ideas | [Discussions — Experimental Features](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/experimental-features) |
 | Reproducible bug, crash, or correctness issue | [Issue Forms — Bug Report](https://github.com/zwaan-labs/zwaan-inference/issues/new/choose) |
 | Performance regression with measurements | [Issue Forms — Performance Regression](https://github.com/zwaan-labs/zwaan-inference/issues/new/choose) |
-| New hardware verification result | [Issue Forms — Hardware Compatibility Report](https://github.com/zwaan-labs/zwaan-inference/issues/new/choose) |
+| Tracked hardware compatibility defect | [Issue Forms — Hardware Compatibility Issue](https://github.com/zwaan-labs/zwaan-inference/issues/new/choose) |
 | Security vulnerability | Follow [SECURITY.md](SECURITY.md) — **never open a public issue** |
 
 ## Helpful Diagnostic Output

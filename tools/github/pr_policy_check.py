@@ -17,7 +17,7 @@ Policy rules:
 - New contributors (0 merged PRs): up to 2 active open PRs.
 - Returning contributors (>=1 merged PR): up to 3 active open PRs.
 - Only PRs strictly newer than the oldest `limit` active PRs are flagged
-  (`status: over-pr-limit`); older valid PRs are never blocked.
+  (`status: pr-limit`); older valid PRs are never blocked.
 - Re-evaluates all open PRs by the same author on `closed`, `labeled`,
   `unlabeled`, `opened`, `reopened`, and `synchronize` events so labels clear
   automatically once an author drops back within the limit.
@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 COMMENT_MARKER = "<!-- zwaan-pr-policy:v1 -->"
-OVER_LIMIT_LABEL = "status: over-pr-limit"
+OVER_LIMIT_LABEL = "status: pr-limit"
 EXEMPT_STATUS_LABELS = frozenset({"status: blocked", "status: on hold", "status: pr-limit-override"})
 MAINTAINER_ROLE_NAMES = frozenset({"admin", "maintain"})
 

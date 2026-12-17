@@ -35,7 +35,8 @@
     { "name": "status: needs-repro", "color": "F9D0C4", "description": "Waiting on minimal reproduction steps or environment details" },
     { "name": "status: blocked", "color": "E11D48", "description": "Blocked on external dependency or upstream fix (excluded from PR limit)" },
     { "name": "status: on hold", "color": "D4C5F9", "description": "Paused intentionally by maintainer or author (excluded from PR limit)" },
-    { "name": "status: over-pr-limit", "color": "FEF2C0", "description": "Author exceeds concurrent open PR limit (informational; never auto-closed)" },
+    { "name": "status: pr-limit", "color": "FEF2C0", "description": "Author exceeds concurrent open PR limit (informational; never auto-closed)" },
+    { "name": "status: pr-limit-override", "color": "BFDADC", "description": "Explicit maintainer override excluding this PR from concurrent PR limits" },
     { "name": "status: ready-for-review", "color": "0E8A16", "description": "Implementation and tests complete, awaiting review" },
 
     { "name": "good first issue", "color": "7057FF", "description": "Well-scoped starter task suitable for first-time contributors" },

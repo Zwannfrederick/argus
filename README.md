@@ -224,7 +224,14 @@ See [Building from Source](docs/installation/building-from-source.md) for:
 
 Contributions, hardware reports, and reproducible benchmarks are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [GOVERNANCE.md](GOVERNANCE.md).
 
-Community discussions live on [GitHub Discussions](https://github.com/zwaan-labs/zwaan-inference/discussions) (`Announcements`, `General`, `Ideas`, `Q&A`, `Show and tell`).
+Community discussions live on [GitHub Discussions](https://github.com/zwaan-labs/zwaan-inference/discussions):
+[Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) ·
+[Performance Research](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/performance-research) ·
+[Architecture RFCs](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/architecture-rfcs) ·
+[Contributor Coordination](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/contributor-coordination) ·
+[Experimental Features](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/experimental-features) ·
+[Roadmap](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/roadmap) ·
+[Q&A](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/q-a).
 
 ## Acknowledgements
 

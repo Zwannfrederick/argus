@@ -20,7 +20,7 @@ When a single physical GPU is exposed simultaneously through CUDA and Vulkan, Zw
 
 ## Reporting Your Hardware
 
-Help expand verified hardware coverage by submitting a **Hardware Compatibility Report** issue using the anonymized diagnostic output:
+Help expand verified hardware coverage by sharing anonymized output in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) (or open a **Hardware Compatibility Issue** for concrete bugs):
 
 ```bash
 zwaan bench --hardware-only --markdown

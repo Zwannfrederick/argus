@@ -224,7 +224,14 @@ Yürütme **taşıma biçimi** (`--engine subprocess|inprocess`) ile motor **imp
 
 Katkılar, donanım raporları ve tekrarlanabilir benchmark'lar memnuniyetle karşılanır. Başlamadan önce [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) ve [GOVERNANCE.md](GOVERNANCE.md) belgelerini inceleyin.
 
-Topluluk tartışmaları [GitHub Discussions](https://github.com/zwaan-labs/zwaan-inference/discussions) üzerinde yürütülür (`Announcements`, `General`, `Ideas`, `Q&A`, `Show and tell`).
+Topluluk tartışmaları [GitHub Discussions](https://github.com/zwaan-labs/zwaan-inference/discussions) üzerinde yürütülür:
+[Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) ·
+[Performance Research](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/performance-research) ·
+[Architecture RFCs](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/architecture-rfcs) ·
+[Contributor Coordination](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/contributor-coordination) ·
+[Experimental Features](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/experimental-features) ·
+[Roadmap](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/roadmap) ·
+[Q&A](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/q-a).
 
 ## Teşekkürler
 
