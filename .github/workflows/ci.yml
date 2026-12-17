@@ -229,7 +229,7 @@ jobs:
             -L"$PWD/build-native/out" -L"$PWD/$GGML_LIB_DIR" \
             -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
             -lzwaan_native_core -lggml-base -o /tmp/test_native_loader
-          /tmp/test_native_loader
+          LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" /tmp/test_native_loader
 
   native-wheel-linux:
     runs-on: ubuntu-latest
@@ -292,30 +292,29 @@ jobs:
           python -m twine check --strict dist-wheel/*.whl
           python -m venv /tmp/zwaan-wheel-ci-venv
           /tmp/zwaan-wheel-ci-venv/bin/pip install --no-deps --no-index dist-wheel/zwaan_inference-*.whl
-          (
-            cd /tmp
-            /tmp/zwaan-wheel-ci-venv/bin/zwaan --version
-            /tmp/zwaan-wheel-ci-venv/bin/zwaand --version
-            /tmp/zwaan-wheel-ci-venv/bin/python - <<'EOF'
-            import importlib.metadata, importlib.util
-            from pathlib import Path
-            import zwaan
-            from zwaan import NativeEngine, ZwaanClient
-            meta = importlib.metadata.metadata("zwaan-inference")
-            assert meta["Name"] == "zwaan-inference"
-            assert meta["Version"] == zwaan.__version__
-            assert importlib.util.find_spec("argus_cache") is None
-            with NativeEngine() as eng:
-                caps = eng.capabilities()
-                devs = eng.devices()
-                print("NativeEngine:", caps, "devices:", len(devs))
-                assert caps.implementation_name == "zwaan_native"
-                assert len(devs) >= 1
-                maps = Path("/proc/self/maps").read_text(encoding="utf-8")
-                assert "libllama" not in maps, "libllama leaked into runtime maps!"
-            print("PASS: manylinux_2_28_x86_64 native wheel verified on clean Ubuntu host (ZERO libllama)")
-            EOF
-          )
+          pushd /tmp >/dev/null
+          /tmp/zwaan-wheel-ci-venv/bin/zwaan --version
+          /tmp/zwaan-wheel-ci-venv/bin/zwaand --version
+          /tmp/zwaan-wheel-ci-venv/bin/python - <<'EOF'
+          import importlib.metadata, importlib.util
+          from pathlib import Path
+          import zwaan
+          from zwaan import NativeEngine, ZwaanClient
+          meta = importlib.metadata.metadata("zwaan-inference")
+          assert meta["Name"] == "zwaan-inference"
+          assert meta["Version"] == zwaan.__version__
+          assert importlib.util.find_spec("argus_cache") is None
+          with NativeEngine() as eng:
+              caps = eng.capabilities()
+              devs = eng.devices()
+              print("NativeEngine:", caps, "devices:", len(devs))
+              assert caps.implementation_name == "zwaan_native"
+              assert len(devs) >= 1
+              maps = Path("/proc/self/maps").read_text(encoding="utf-8")
+              assert "libllama" not in maps, "libllama leaked into runtime maps!"
+          print("PASS: manylinux_2_28_x86_64 native wheel verified on clean Ubuntu host (ZERO libllama)")
+          EOF
+          popd >/dev/null
           rm -rf /tmp/zwaan-wheel-ci-venv dist-wheel
 
   llama-cpp-patch-build:

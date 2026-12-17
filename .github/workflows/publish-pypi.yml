@@ -137,33 +137,32 @@ jobs:
           set -euo pipefail
           python -m venv /tmp/zwaan-verify-venv
           /tmp/zwaan-verify-venv/bin/pip install --no-deps --no-index dist/zwaan_inference-*.whl
-          (
-            cd /tmp
-            /tmp/zwaan-verify-venv/bin/zwaan --version
-            /tmp/zwaan-verify-venv/bin/zwaand --version
-            /tmp/zwaan-verify-venv/bin/python - <<'EOF'
-            import importlib.metadata, importlib.util, sys
-            from pathlib import Path
-            import zwaan
-            from zwaan import NativeEngine, SseEvent, ZwaanClient, ZwaanClientError
+          pushd /tmp >/dev/null
+          /tmp/zwaan-verify-venv/bin/zwaan --version
+          /tmp/zwaan-verify-venv/bin/zwaand --version
+          /tmp/zwaan-verify-venv/bin/python - <<'EOF'
+          import importlib.metadata, importlib.util, sys
+          from pathlib import Path
+          import zwaan
+          from zwaan import NativeEngine, SseEvent, ZwaanClient, ZwaanClientError
 
-            meta = importlib.metadata.metadata("zwaan-inference")
-            assert meta["Name"] == "zwaan-inference"
-            assert meta["Version"] == zwaan.__version__
-            runtime_reqs = [r for r in (importlib.metadata.requires("zwaan-inference") or []) if "extra ==" not in r]
-            assert runtime_reqs == [], f"unexpected runtime deps: {runtime_reqs}"
-            assert importlib.util.find_spec("argus_cache") is None, "legacy argus_cache must not be installed"
-            banned = {"torch", "numpy", "httpx", "fastapi", "uvicorn", "pydantic"}
-            assert not banned.intersection(sys.modules)
-            with NativeEngine() as eng:
-                caps = eng.capabilities()
-                devs = eng.devices()
-                assert caps.implementation_name == "zwaan_native"
-                assert len(devs) >= 1
-                assert "libllama" not in Path("/proc/self/maps").read_text(encoding="utf-8")
-            print(f"PASS: clean venv verified native wheel {meta['Name']}=={meta['Version']} ({zwaan.__file__})")
-            EOF
-          )
+          meta = importlib.metadata.metadata("zwaan-inference")
+          assert meta["Name"] == "zwaan-inference"
+          assert meta["Version"] == zwaan.__version__
+          runtime_reqs = [r for r in (importlib.metadata.requires("zwaan-inference") or []) if "extra ==" not in r]
+          assert runtime_reqs == [], f"unexpected runtime deps: {runtime_reqs}"
+          assert importlib.util.find_spec("argus_cache") is None, "legacy argus_cache must not be installed"
+          banned = {"torch", "numpy", "httpx", "fastapi", "uvicorn", "pydantic"}
+          assert not banned.intersection(sys.modules)
+          with NativeEngine() as eng:
+              caps = eng.capabilities()
+              devs = eng.devices()
+              assert caps.implementation_name == "zwaan_native"
+              assert len(devs) >= 1
+              assert "libllama" not in Path("/proc/self/maps").read_text(encoding="utf-8")
+          print(f"PASS: clean venv verified native wheel {meta['Name']}=={meta['Version']} ({zwaan.__file__})")
+          EOF
+          popd >/dev/null
           rm -rf /tmp/zwaan-verify-venv
 
       - name: Upload built distributions
