@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use ffi::{ARGUS_ENGINE_ABI_VERSION, ArgusEngineSymbols};
 pub use types::{
     BackendKind, ChatMessage, ContextParams, DeviceInfo, DeviceKind, EngineCapabilities,
-    EngineError, EngineParams, EngineStatus, EngineTelemetry, KvDtype, LazyMode, LoadMode,
-    ModelInfo, ModelParams, PrefillMode, SamplingParams, StreamTextFilter,
+    EngineError, EngineImplementation, EngineParams, EngineStatus, EngineTelemetry, KvDtype,
+    LazyMode, LoadMode, ModelInfo, ModelParams, PrefillMode, SamplingParams, StreamTextFilter,
 };
 
 pub type EngineResult<T> = std::result::Result<T, EngineError>;
@@ -109,15 +109,27 @@ pub struct NativeEngine {
 
 impl NativeEngine {
     pub fn open(params: &EngineParams) -> EngineResult<Self> {
-        Self::open_internal(None, params)
+        Self::open_internal(EngineImplementation::Reference, None, params)
+    }
+
+    pub fn open_with_implementation(
+        impl_kind: EngineImplementation,
+        params: &EngineParams,
+    ) -> EngineResult<Self> {
+        Self::open_internal(impl_kind, None, params)
     }
 
     pub fn open_from_path(lib_path: &Path, params: &EngineParams) -> EngineResult<Self> {
-        Self::open_internal(Some(lib_path), params)
+        Self::open_internal(EngineImplementation::Reference, Some(lib_path), params)
     }
 
-    fn open_internal(lib_path: Option<&Path>, params: &EngineParams) -> EngineResult<Self> {
-        let syms = ArgusEngineSymbols::load(lib_path).map_err(EngineError::LibraryLoad)?;
+    fn open_internal(
+        impl_kind: EngineImplementation,
+        lib_path: Option<&Path>,
+        params: &EngineParams,
+    ) -> EngineResult<Self> {
+        let syms = ArgusEngineSymbols::load_for(impl_kind, lib_path)
+            .map_err(EngineError::LibraryLoad)?;
         let mut raw_params = unsafe { (syms.engine_default_params)() };
         raw_params.quiet_logs = params.quiet_logs;
         raw_params.enable_timing = params.enable_timing;

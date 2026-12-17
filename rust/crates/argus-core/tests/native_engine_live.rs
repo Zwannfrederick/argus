@@ -3,7 +3,7 @@
 //!   ARGUS_LIVE_MODEL=scratch/models/gemma-4-E4B-it-Q4_K_M.gguf \
 //!     cargo test -p argus-core --test native_engine_live -- --nocapture
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -67,7 +67,7 @@ fn live_native_engine_lifecycle_cancel_and_concurrency() {
 
     let model = engine
         .load_model(
-            &model_path,
+            Path::new(&model_path),
             &ModelParams {
                 n_gpu_layers: ngl,
                 n_cpu_moe: ncmoe,
@@ -268,7 +268,7 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
 
     let model = engine
         .load_model(
-            &model_path,
+            Path::new(&model_path),
             &ModelParams {
                 n_gpu_layers: ngl,
                 n_cpu_moe: ncmoe,
@@ -495,4 +495,132 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         drop(ctx);
         hammer.join().expect("join cancel hammer");
     }
+}
+
+#[test]
+fn g3_native_engine_end_to_end_zero_libllama() {
+    use argus_core::engine::EngineImplementation;
+
+    let Ok(model_path) = std::env::var("ARGUS_G3_NATIVE_MODEL") else {
+        eprintln!("[SKIP] Set ARGUS_G3_NATIVE_MODEL to run G3 M8 zero-libllama Rust live test");
+        return;
+    };
+    let engine = NativeEngine::open_with_implementation(
+        EngineImplementation::Native,
+        &EngineParams {
+            quiet_logs: true,
+            enable_timing: true,
+        },
+    )
+    .expect("open libargus_native_engine");
+
+    // 1. Capabilities report argus_native and process memory contains ZERO libllama.so
+    let caps = engine.capabilities().expect("native capabilities");
+    assert_eq!(caps.implementation_name, "argus_native");
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("read /proc/self/maps");
+    assert!(
+        !maps.contains("libllama"),
+        "libllama.so must NOT be loaded in process memory when running native backend!"
+    );
+
+    // 2. Unsupported architecture must return EngineStatus::Unsupported (zero silent fallback)
+    if let Ok(other_model) = std::env::var("ARGUS_G3_UNSUPPORTED_MODEL") {
+        let err = engine
+            .load_model(Path::new(&other_model), &ModelParams::default())
+            .err()
+            .expect("unsupported model must fail cleanly");
+        assert!(
+            matches!(
+                err,
+                EngineError::Native {
+                    status: EngineStatus::Unsupported,
+                    ..
+                }
+            ),
+            "expected Unsupported for non-Qwen2 model, got {err:?}"
+        );
+    }
+
+    // 3. Load Qwen2.5-0.5B natively, check metadata, tokenize, prefill, greedy decode & thread migration
+    let model = engine
+        .load_model(
+            Path::new(&model_path),
+            &ModelParams {
+                n_gpu_layers: 99,
+                ..ModelParams::default()
+            },
+        )
+        .expect("load Qwen2.5 via libargus_native_engine");
+    let info = model.info().expect("model info");
+    assert_eq!(info.arch_name, "qwen2");
+    assert_eq!(info.n_layers, 24);
+    assert!(info.has_chat_template);
+
+    let prompt = "Explain in one clear sentence why memory bandwidth limits LLM token generation:";
+    let toks = model.tokenize(prompt, true, false).expect("native tokenize");
+    assert_eq!(
+        toks,
+        vec![840, 20772, 304, 825, 2797, 11652, 3170, 4938, 33394, 13388, 444, 10994, 3950, 9471, 25]
+    );
+
+    let cp = ContextParams {
+        n_ctx: 512,
+        n_batch: 256,
+        n_ubatch: 256,
+        kv_offload: true,
+        flash_attn: true,
+        kv_type_k: KvDtype::F16,
+        kv_type_v: KvDtype::F16,
+        ..ContextParams::default()
+    };
+    let mut ctx = model.create_context(&cp).expect("create native context");
+    ctx.eval_prefill(0, &toks, 0, true).expect("native prefill");
+
+    // Unsupported stochastic sampling must return Unsupported explicitly (never silently ignored)
+    let bad_sample = ctx.sample_next(
+        -1,
+        &SamplingParams {
+            temperature: 0.7,
+            ..SamplingParams::default()
+        },
+        &[],
+    );
+    assert!(matches!(
+        bad_sample,
+        Err(EngineError::Native {
+            status: EngineStatus::Unsupported,
+            ..
+        })
+    ));
+
+    // Greedy token 0 must match golden 330
+    let tok0 = ctx
+        .sample_next(-1, &SamplingParams::default(), &[])
+        .expect("native greedy sample");
+    assert_eq!(tok0, 330);
+
+    // Move context to a different OS thread, decode 5 tokens, rollback, verify recovery
+    let ctx_back = thread::spawn(move || {
+        let mut c = ctx;
+        let mut cur = tok0;
+        let mut pos = toks.len() as i32;
+        for _ in 0..5 {
+            c.eval_decode(0, cur, pos, true).expect("migrated native decode");
+            cur = c
+                .sample_next(-1, &SamplingParams::default(), &[])
+                .expect("migrated native sample");
+            pos += 1;
+        }
+        assert_eq!(c.kv_seq_pos_max(0).expect("pos_max"), (toks.len() as i32) + 4);
+        c.kv_rollback(0, toks.len() as i32, -1).expect("tail rollback");
+        assert_eq!(c.kv_seq_pos_max(0).expect("pos_max after rollback"), (toks.len() as i32) - 1);
+        c
+    })
+    .join()
+    .expect("join native migration thread");
+
+    // Re-verify still zero libllama.so after full end-to-end execution
+    let maps_after = std::fs::read_to_string("/proc/self/maps").expect("read maps after");
+    assert!(!maps_after.contains("libllama"));
+    drop(ctx_back);
 }

@@ -318,9 +318,10 @@ pub async fn run_chat(opts: ChatOptions) -> i32 {
     0
 }
 
-/// Direct one-shot in-process chat via `libargus_engine` (spawns zero `llama-server` subprocesses).
+/// Direct one-shot in-process chat via `include/argus_engine.h` (spawns zero `llama-server` subprocesses).
 pub fn run_chat_inprocess(
     cfg: &argus_core::config::ArgusConfig,
+    implementation: argus_core::engine::EngineImplementation,
     model_path: Option<std::path::PathBuf>,
     prompt: Vec<String>,
     system: Option<String>,
@@ -343,13 +344,19 @@ pub fn run_chat_inprocess(
         return 1;
     }
 
-    let engine = match NativeEngine::open(&EngineParams {
-        quiet_logs: true,
-        enable_timing: false,
-    }) {
+    let engine = match NativeEngine::open_with_implementation(
+        implementation,
+        &EngineParams {
+            quiet_logs: true,
+            enable_timing: false,
+        },
+    ) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("libargus_engine yüklenemedi: {e}");
+            eprintln!(
+                "{} yüklenemedi: {e}",
+                implementation.as_str()
+            );
             return 1;
         }
     };

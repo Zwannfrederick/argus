@@ -15,9 +15,10 @@ use argus_core::command::{default_cpu_threads, plan_llama_server_launch};
 use argus_core::config::{ArgusConfig, AUTO_NUM_CTX};
 use argus_core::engine::ffi::ARGUS_CAP_P3_LAYER_MAJOR;
 use argus_core::engine::{
-    CancelToken, ChatMessage, ContextParams, EngineCapabilities, EngineError, EngineParams,
-    EngineStatus, EngineTelemetry, KvDtype, LazyMode, LoadMode, ModelInfo, ModelParams,
-    NativeContext, NativeEngine, NativeModel, PrefillMode, SamplingParams, StreamTextFilter,
+    CancelToken, ChatMessage, ContextParams, EngineCapabilities, EngineError,
+    EngineImplementation, EngineParams, EngineStatus, EngineTelemetry, KvDtype, LazyMode,
+    LoadMode, ModelInfo, ModelParams, NativeContext, NativeEngine, NativeModel, PrefillMode,
+    SamplingParams, StreamTextFilter,
 };
 use argus_core::hw_discovery::GpuBackendKind;
 use argus_core::planner::PlacementMode;
@@ -122,6 +123,7 @@ struct LoadedModelState {
 }
 
 pub struct InProcessRuntime {
+    implementation: EngineImplementation,
     engine: StdMutex<Option<NativeEngine>>,
     loaded: Arc<AsyncMutex<Option<LoadedModelState>>>,
     active_cancel: Arc<StdMutex<Option<CancelToken>>>,
@@ -136,7 +138,12 @@ impl Default for InProcessRuntime {
 
 impl InProcessRuntime {
     pub fn new() -> Self {
+        Self::with_implementation(EngineImplementation::Reference)
+    }
+
+    pub fn with_implementation(implementation: EngineImplementation) -> Self {
         Self {
+            implementation,
             engine: StdMutex::new(None),
             loaded: Arc::new(AsyncMutex::new(None)),
             active_cancel: Arc::new(StdMutex::new(None)),
@@ -152,10 +159,13 @@ impl InProcessRuntime {
         if let Some(ref eng) = *guard {
             return Ok(eng.clone());
         }
-        let eng = NativeEngine::open(&EngineParams {
-            quiet_logs: true,
-            enable_timing: false,
-        })
+        let eng = NativeEngine::open_with_implementation(
+            self.implementation,
+            &EngineParams {
+                quiet_logs: true,
+                enable_timing: false,
+            },
+        )
         .map_err(|e| e.to_string())?;
         *guard = Some(eng.clone());
         Ok(eng)

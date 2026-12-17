@@ -3,6 +3,36 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Inference engine implementation selection — strictly orthogonal to execution transport
+/// (`subprocess` vs `inprocess`). Selecting `Native` loads `libargus_native_engine.so`
+/// (zero `libllama.so`) with NO silent fallback to `Reference`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineImplementation {
+    #[default]
+    Reference,
+    Native,
+}
+
+impl EngineImplementation {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "reference" | "ref" | "llama_ref" => Ok(Self::Reference),
+            "native" | "argus_native" => Ok(Self::Native),
+            other => Err(format!(
+                "invalid engine implementation {other:?}; expected \"reference\" or \"native\""
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reference => "reference",
+            Self::Native => "native",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EngineStatus {
     Ok = 0,

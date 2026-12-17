@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use libloading::Library;
 
+use super::types::EngineImplementation;
+
 pub const ARGUS_ENGINE_ABI_VERSION: u32 = 1;
 
 pub const ARGUS_CAP_P3_LAYER_MAJOR: u32 = 1 << 0;
@@ -357,10 +359,21 @@ unsafe impl Sync for ArgusEngineSymbols {}
 
 impl ArgusEngineSymbols {
     pub fn load(explicit_path: Option<&Path>) -> Result<Self, String> {
-        let candidates = candidate_library_paths(explicit_path);
+        Self::load_for(EngineImplementation::Reference, explicit_path)
+    }
+
+    pub fn load_for(
+        impl_kind: EngineImplementation,
+        explicit_path: Option<&Path>,
+    ) -> Result<Self, String> {
+        let candidates = candidate_library_paths_for(impl_kind, explicit_path);
+        let (lib_label, env_hint) = match impl_kind {
+            EngineImplementation::Reference => ("libargus_engine", "ARGUS_ENGINE_LIB"),
+            EngineImplementation::Native => ("libargus_native_engine", "ARGUS_NATIVE_ENGINE_LIB"),
+        };
         let mut errors = Vec::new();
         for cand in candidates {
-            // SAFETY: loading `libargus_engine` whose exported symbols strictly match
+            // SAFETY: loading shared library whose exported symbols strictly match
             // `include/argus_engine.h` (verified against `argus_engine_abi_version()` below).
             match unsafe { Library::new(&cand) } {
                 Ok(lib) => match Self::resolve(lib, cand.clone()) {
@@ -371,7 +384,7 @@ impl ArgusEngineSymbols {
             }
         }
         Err(format!(
-            "failed to load libargus_engine (set ARGUS_ENGINE_LIB to override): {}",
+            "failed to load {lib_label} (set {env_hint} to override; no silent fallback): {}",
             errors.join(" | ")
         ))
     }
@@ -436,11 +449,30 @@ impl ArgusEngineSymbols {
 }
 
 pub fn candidate_library_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
+    candidate_library_paths_for(EngineImplementation::Reference, explicit_path)
+}
+
+pub fn candidate_library_paths_for(
+    impl_kind: EngineImplementation,
+    explicit_path: Option<&Path>,
+) -> Vec<PathBuf> {
     if let Some(p) = explicit_path {
         return vec![p.to_path_buf()];
     }
+    let (so_name, so_ver, env_var) = match impl_kind {
+        EngineImplementation::Reference => (
+            "libargus_engine.so",
+            "libargus_engine.so.1",
+            "ARGUS_ENGINE_LIB",
+        ),
+        EngineImplementation::Native => (
+            "libargus_native_engine.so",
+            "libargus_native_engine.so.1",
+            "ARGUS_NATIVE_ENGINE_LIB",
+        ),
+    };
     let mut out = Vec::new();
-    if let Ok(env_path) = std::env::var("ARGUS_ENGINE_LIB") {
+    if let Ok(env_path) = std::env::var(env_var) {
         let trimmed = env_path.trim();
         if !trimmed.is_empty() {
             out.push(PathBuf::from(trimmed));
@@ -448,26 +480,26 @@ pub fn candidate_library_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            out.push(dir.join("libargus_engine.so"));
-            out.push(dir.join("libargus_engine.so.1"));
+            out.push(dir.join(so_name));
+            out.push(dir.join(so_ver));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         for base in cwd.ancestors().take(6) {
-            for rel in [
-                "scratch/llama.cpp-v240/build-cuda/bin/libargus_engine.so",
-                "scratch/llama.cpp-v240/build/bin/libargus_engine.so",
-                "build/libargus_engine.so",
+            for rel_dir in [
+                "scratch/llama.cpp-v240/build-cuda/bin",
+                "scratch/llama.cpp-v240/build/bin",
+                "build",
             ] {
-                let p = base.join(rel);
+                let p = base.join(rel_dir).join(so_name);
                 if p.exists() && !out.contains(&p) {
                     out.push(p);
                 }
             }
         }
     }
-    out.push(PathBuf::from("libargus_engine.so.1"));
-    out.push(PathBuf::from("libargus_engine.so"));
+    out.push(PathBuf::from(so_ver));
+    out.push(PathBuf::from(so_name));
     out
 }
 

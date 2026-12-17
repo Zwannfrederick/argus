@@ -127,7 +127,8 @@ async fn main() {
         }
 
         Commands::List { json: as_json } => {
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let _ = cfg.apply_env_overrides();
             let dirs = default_model_scan_dirs(repo_root.as_deref(), cfg.model_dirs.as_deref());
             let models = list_local_models(&dirs, cfg.llama_server_model.as_deref());
             if as_json {
@@ -240,7 +241,8 @@ async fn main() {
             reset_expert_stats,
             json: as_json,
         } => {
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let _ = cfg.apply_env_overrides();
             let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
             profile::run_profile(profile::ProfileOptions {
                 url: target_url,
@@ -276,7 +278,8 @@ async fn main() {
             out,
             json: as_json,
         } => {
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let _ = cfg.apply_env_overrides();
             let url_explicit = url.is_some();
             let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
             if share || hardware_only || markdown {
@@ -411,7 +414,8 @@ async fn main() {
         Commands::Ps { json: as_json } => {
             let gw_pid = read_live_pid(&rt_dir.join("gateway.pid"));
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let _ = cfg.apply_env_overrides();
             let client = reqwest::Client::new();
             let mut req = client
                 .get(format!("http://{}:{}/api/status", cfg.host, cfg.port))
@@ -457,7 +461,8 @@ async fn main() {
         }
 
         Commands::Status { json: as_json } => {
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let _ = cfg.apply_env_overrides();
             let gw_pid = read_live_pid(&rt_dir.join("gateway.pid"));
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
             let url = format!("http://{}:{}/api/status", cfg.host, cfg.port);
@@ -548,17 +553,40 @@ async fn main() {
             url,
             api_token,
             engine,
+            engine_backend,
             model,
         } => {
-            let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let _ = cfg.apply_env_overrides();
             let eff_engine = engine
                 .as_deref()
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_else(|| cfg.engine_mode.clone());
+            let eff_backend_str = engine_backend
+                .as_deref()
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| cfg.engine_backend.clone());
+            let eff_impl = match argus_core::engine::EngineImplementation::parse(&eff_backend_str) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("Geçersiz --engine-backend: {e}");
+                    std::process::exit(1);
+                }
+            };
+            if eff_engine == "subprocess"
+                && eff_impl == argus_core::engine::EngineImplementation::Native
+                && url.is_none()
+            {
+                eprintln!(
+                    "Hata: --engine-backend native, --engine inprocess transport gerektirir (subprocess llama-server başlatır; sessiz fallback kapalı)."
+                );
+                std::process::exit(1);
+            }
             if eff_engine == "inprocess" && url.is_none() {
                 let model_path = model.or_else(|| cfg.llama_server_model.clone().map(PathBuf::from));
                 chat::run_chat_inprocess(
                     &cfg,
+                    eff_impl,
                     model_path,
                     prompt,
                     system,
@@ -644,6 +672,7 @@ async fn main() {
             wait_timeout,
             foreground,
             engine,
+            engine_backend,
         } => {
             if let Some(existing_pid) = read_live_pid(&rt_dir.join("gateway.pid")) {
                 eprintln!(
@@ -754,6 +783,13 @@ async fn main() {
             if let Some(eng) = engine {
                 cfg.engine_mode = eng.to_ascii_lowercase();
             }
+            if let Some(eb) = engine_backend {
+                cfg.engine_backend = eb.to_ascii_lowercase();
+            }
+            if let Err(e) = cfg.validate() {
+                eprintln!("Geçersiz yapılandırma: {e}");
+                std::process::exit(1);
+            }
             if let Err(e) = cfg.save_atomic(&cfg_path) {
                 eprintln!("Config kaydedilemedi: {e}");
                 std::process::exit(1);
@@ -765,6 +801,8 @@ async fn main() {
                     .arg("--manage-backend")
                     .arg("--engine")
                     .arg(&cfg.engine_mode)
+                    .arg("--engine-backend")
+                    .arg(&cfg.engine_backend)
                     .arg("--config")
                     .arg(&cfg_path)
                     .arg("--runtime-dir")

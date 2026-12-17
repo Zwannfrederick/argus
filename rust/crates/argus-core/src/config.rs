@@ -65,6 +65,11 @@ pub const TUNING_MODES: &[&str] = &["safe", "fast", "comprehensive"];
 pub const QUALITY_MODES: &[&str] = &["exact", "balanced_kv", "fast_k"];
 pub const NUMA_POLICIES: &[&str] = &["distribute", "isolate", "numactl"];
 pub const ENGINE_MODES: &[&str] = &["subprocess", "inprocess"];
+pub const ENGINE_BACKENDS: &[&str] = &["reference", "native"];
+
+fn default_engine_backend() -> String {
+    "reference".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -242,8 +247,11 @@ pub struct ArgusConfig {
     pub numa_policy: Option<String>,
     /// Optional custom path for universal `calibration_store.json`.
     pub calibration_store_path: Option<String>,
-    /// Execution engine transport (`subprocess` = managed `llama-server` [default], `inprocess` = direct `libargus_engine`).
+    /// Execution engine transport (`subprocess` = managed `llama-server` [default], `inprocess` = direct C ABI).
     pub engine_mode: String,
+    /// Inference engine implementation (`reference` = `libargus_engine` [default], `native` = zero-`libllama` `libargus_native_engine`).
+    #[serde(default = "default_engine_backend")]
+    pub engine_backend: String,
 }
 
 impl Default for ArgusConfig {
@@ -325,6 +333,7 @@ impl Default for ArgusConfig {
             numa_policy: None,
             calibration_store_path: None,
             engine_mode: "subprocess".into(),
+            engine_backend: "reference".into(),
         }
     }
 }
@@ -588,6 +597,19 @@ impl ArgusConfig {
                 self.engine_mode
             )));
         }
+        if !ENGINE_BACKENDS.contains(&self.engine_backend.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "engine_backend must be one of {}; got {:?}",
+                ENGINE_BACKENDS.join(", "),
+                self.engine_backend
+            )));
+        }
+        if self.engine_mode == "subprocess" && self.engine_backend == "native" {
+            return Err(ArgusError::InvalidConfig(
+                "engine_backend=\"native\" requires engine_mode=\"inprocess\" (subprocess transport spawns llama-server; no silent fallback)"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 
@@ -646,6 +668,9 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("ARGUS_ENGINE_MODE") {
             self.engine_mode = v.to_ascii_lowercase();
+        }
+        if let Some(v) = non_empty("ARGUS_ENGINE_BACKEND") {
+            self.engine_backend = v.to_ascii_lowercase();
         }
         if let Some(v) = non_empty("ARGUS_UBATCH_SIZE") {
             self.ubatch_size = Some(v.parse::<u32>().map_err(|_| {
@@ -828,6 +853,28 @@ mod tests {
         assert!(validate_safe_path_str("-evil-flag", "model", true).is_err());
         assert!(validate_safe_path_str("/tmp/../etc/passwd", "model", true).is_err());
         assert!(validate_safe_path_str("/tmp/bad\0path", "model", true).is_err());
+
+        // G3.9 transport vs engine implementation orthogonality (zero silent fallback).
+        let mut nat_sub = ArgusConfig::default();
+        nat_sub.engine_mode = "subprocess".into();
+        nat_sub.engine_backend = "native".into();
+        assert!(nat_sub.validate().is_err());
+
+        let mut nat_inp = ArgusConfig::default();
+        nat_inp.engine_mode = "inprocess".into();
+        nat_inp.engine_backend = "native".into();
+        assert!(nat_inp.validate().is_ok());
+
+        let nat_cands = crate::engine::ffi::candidate_library_paths_for(
+            crate::engine::EngineImplementation::Native,
+            None,
+        );
+        assert!(
+            nat_cands
+                .iter()
+                .all(|p| !p.to_string_lossy().contains("libargus_engine.so")),
+            "Native candidate search must NEVER fall back to libargus_engine.so: {nat_cands:?}"
+        );
     }
 
     #[test]

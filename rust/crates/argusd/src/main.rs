@@ -41,9 +41,12 @@ struct Cli {
     /// Emit structured JSON logs.
     #[arg(long, default_value_t = false)]
     json_logs: bool,
-    /// Execution engine transport (`subprocess` = managed llama-server [default], `inprocess` = libargus_engine).
+    /// Execution engine transport (`subprocess` = managed llama-server [default], `inprocess` = direct C ABI).
     #[arg(long)]
     engine: Option<String>,
+    /// Inference engine implementation (`reference` = libargus_engine [default], `native` = zero-libllama libargus_native_engine).
+    #[arg(long, env = "ARGUS_ENGINE_BACKEND")]
+    engine_backend: Option<String>,
 }
 
 fn init_tracing(json_logs: bool) {
@@ -104,6 +107,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(eng) = cli.engine {
         cfg.engine_mode = eng.to_ascii_lowercase();
+    }
+    if let Some(eb) = cli.engine_backend {
+        cfg.engine_backend = eb.to_ascii_lowercase();
     }
     cfg.validate()?;
 

@@ -66,6 +66,32 @@ set_target_properties(argus_native_runtime PROPERTIES
     INSTALL_RPATH "$ORIGIN"
 )
 
+# G3.9 independent ARGUS native C ABI engine: ZERO libllama include path or link dependency!
+add_library(argus_native_engine SHARED
+    src/argus_native_abi.cpp
+)
+
+target_compile_definitions(argus_native_engine PRIVATE ARGUS_ENGINE_BUILD=1)
+target_compile_options(argus_native_engine PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_link_options(argus_native_engine PRIVATE -Wl,--allow-shlib-undefined)
+target_include_directories(argus_native_engine
+    PUBLIC
+        "${ARGUS_REPO_ROOT}/include"
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include_internal"
+        "${ARGUS_REPO_ROOT}/argus_cache/csrc"
+        "${ARGUS_LLAMA_SRC}/ggml/include"
+)
+target_link_directories(argus_native_engine PRIVATE "${ARGUS_LLAMA_BIN}")
+target_link_libraries(argus_native_engine PRIVATE argus_native_runtime argus_native_core ggml ggml-base)
+set_target_properties(argus_native_engine PROPERTIES
+    VERSION 1.0.0
+    SOVERSION 1
+    LIBRARY_OUTPUT_DIRECTORY "${ARGUS_LLAMA_BIN}"
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
+
 add_library(argus_engine SHARED
     src/llama_ref_lifecycle.cpp
     src/llama_ref_exec.cpp
