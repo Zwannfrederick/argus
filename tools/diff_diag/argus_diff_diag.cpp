@@ -29,15 +29,44 @@ namespace fs = std::filesystem;
 struct CaptureCtx {
     fs::path out_dir;
     bool enabled = false;
+    bool g3_golden = false;
     std::map<std::string, int> name_counts;
     std::vector<std::string> log_lines;
 };
 
-static bool want_tensor(const char * name) {
+static uint64_t fnv1a_bytes(const uint8_t * data, size_t n) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= static_cast<uint64_t>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static bool is_tok_embd_op(const struct ggml_tensor * t) {
+    return t && t->op == GGML_OP_GET_ROWS && t->src[0] &&
+           std::strcmp(t->src[0]->name, "token_embd.weight") == 0;
+}
+
+static bool want_tensor(const struct ggml_tensor * t, bool g3_golden) {
+    if (!t) return false;
+    if (g3_golden && is_tok_embd_op(t)) return true;
+    const char * name = t->name;
     if (!name) return false;
-    static const char * kExact[] = {"result_norm", "result_output", "hc_init", "ple_embd"};
+    static const char * kExact[] = {"result_norm", "result_output", "hc_init", "ple_embd", "inp_embd"};
     for (const char * k : kExact) {
         if (std::strcmp(name, k) == 0) return true;
+    }
+    if (g3_golden) {
+        static const char * kGoldenPrefix[] = {
+            "attn_norm-", "Qcur-", "Kcur-", "Vcur-",
+            "__fattn__-", "kqv_out-", "attn_out-",
+            "ffn_inp-", "ffn_norm-", "ffn_out-", "l_out-",
+        };
+        for (const char * p : kGoldenPrefix) {
+            if (std::strncmp(name, p, std::strlen(p)) == 0) return true;
+        }
+        return false;
     }
     static const char * kPrefix[] = {
         "l_out-", "l_last-", "ffn_out-", "attn_out-",
@@ -55,13 +84,14 @@ static bool eval_cb(struct ggml_tensor * t, bool ask, void * user_data) {
     auto * cap = static_cast<CaptureCtx *>(user_data);
     if (!cap || !cap->enabled) return true;
     if (ask) {
-        return want_tensor(t->name);
+        return want_tensor(t, cap->g3_golden);
     }
-    const std::string name = t->name;
+    const std::string name = (cap->g3_golden && is_tok_embd_op(t)) ? "inp_embd" : std::string(t->name);
     const int occ = cap->name_counts[name]++;
     const size_t nbytes = ggml_nbytes(t);
     std::vector<uint8_t> buf(nbytes);
     ggml_backend_tensor_get(t, buf.data(), 0, nbytes);
+    const uint64_t digest = fnv1a_bytes(buf.data(), nbytes);
 
     char fname[256];
     std::snprintf(fname, sizeof(fname), "%s__occ%d.bin", name.c_str(), occ);
@@ -73,6 +103,7 @@ static bool eval_cb(struct ggml_tensor * t, bool ask, void * user_data) {
     ofs.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(nbytes));
 
     double l2 = 0.0, max_abs = 0.0;
+    std::string head_vals;
     if (t->type == GGML_TYPE_F32) {
         const float * f = reinterpret_cast<const float *>(buf.data());
         const size_t n = nbytes / sizeof(float);
@@ -82,13 +113,20 @@ static bool eval_cb(struct ggml_tensor * t, bool ask, void * user_data) {
             if (std::fabs(v) > max_abs) max_abs = std::fabs(v);
         }
         l2 = std::sqrt(l2);
+        const size_t show = std::min<size_t>(4, n);
+        for (size_t i = 0; i < show; ++i) {
+            char vbuf[32];
+            std::snprintf(vbuf, sizeof(vbuf), "%s%.6g", i ? "," : "", f[i]);
+            head_vals += vbuf;
+        }
     }
-    char line[512];
-    std::snprintf(line, sizeof(line), "%s occ=%d type=%d shape=[%lld,%lld,%lld,%lld] bytes=%zu l2=%.6f max=%.6f",
+    char line[640];
+    std::snprintf(line, sizeof(line),
+                  "%s occ=%d type=%d shape=[%lld,%lld,%lld,%lld] bytes=%zu fnv64=%016llx l2=%.6f max=%.6f head=[%s]",
                   name.c_str(), occ, static_cast<int>(t->type),
                   static_cast<long long>(t->ne[0]), static_cast<long long>(t->ne[1]),
                   static_cast<long long>(t->ne[2]), static_cast<long long>(t->ne[3]),
-                  nbytes, l2, max_abs);
+                  nbytes, static_cast<unsigned long long>(digest), l2, max_abs, head_vals.c_str());
     cap->log_lines.push_back(line);
     return true;
 }
@@ -142,12 +180,16 @@ int main(int argc, char ** argv) {
     int gpu_moe_first_n = 0;
     int last_n_logits = 1;
     bool capture_tensors = true;
+    bool g3_golden = false;
+    std::string explicit_prompt;
     ggml_type kv_type = GGML_TYPE_Q8_0;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) model_path = argv[++i];
         else if (a == "--out" && i + 1 < argc) out_dir = argv[++i];
+        else if (a == "--prompt" && i + 1 < argc) explicit_prompt = argv[++i];
+        else if (a == "--g3-golden") g3_golden = true;
         else if (a == "--n-ctx" && i + 1 < argc) n_ctx = static_cast<uint32_t>(std::stoul(argv[++i]));
         else if (a == "--n-ubatch" && i + 1 < argc) n_ubatch = static_cast<uint32_t>(std::stoul(argv[++i]));
         else if (a == "--tokens" && i + 1 < argc) target_tokens = std::stoi(argv[++i]);
@@ -203,6 +245,7 @@ int main(int argc, char ** argv) {
 
     CaptureCtx cap;
     cap.out_dir = fs::path(out_dir) / "tensors";
+    cap.g3_golden = g3_golden;
     if (capture_tensors) fs::create_directories(cap.out_dir);
 
     auto cparams = llama_context_default_params();
@@ -228,7 +271,28 @@ int main(int argc, char ** argv) {
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const int n_vocab = llama_vocab_n_tokens(vocab);
-    std::vector<llama_token> prompt = tokenize_exact(vocab, target_tokens);
+    std::vector<llama_token> prompt;
+    if (!explicit_prompt.empty()) {
+        prompt.resize(explicit_prompt.size() + 16);
+        int n = llama_tokenize(vocab, explicit_prompt.c_str(), static_cast<int32_t>(explicit_prompt.size()),
+                               prompt.data(), static_cast<int32_t>(prompt.size()), true, true);
+        if (n < 0) {
+            prompt.resize(static_cast<size_t>(-n));
+            n = llama_tokenize(vocab, explicit_prompt.c_str(), static_cast<int32_t>(explicit_prompt.size()),
+                               prompt.data(), static_cast<int32_t>(prompt.size()), true, true);
+        }
+        prompt.resize(static_cast<size_t>(std::max(n, 0)));
+    } else {
+        prompt = tokenize_exact(vocab, target_tokens);
+    }
+    {
+        std::ofstream pf(fs::path(out_dir) / "prompt_ids.txt");
+        for (size_t i = 0; i < prompt.size(); ++i) {
+            if (i) pf << ",";
+            pf << prompt[i];
+        }
+        pf << "\n";
+    }
     std::fprintf(stderr, "argus_diff_diag: prompt_tokens=%zu n_ctx=%u n_ubatch=%u ngl=%d ncmoe=%d\n",
                  prompt.size(), n_ctx, n_ubatch, n_gpu_layers, n_cpu_moe);
 
