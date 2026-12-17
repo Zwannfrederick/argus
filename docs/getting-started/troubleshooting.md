@@ -32,8 +32,17 @@ Common fixes:
 
 `zwaan` automatically reuses `~/.argus_runtime` when `~/.config/zwaan` does not yet exist and never deletes or moves legacy files. If both exist, `~/.config/zwaan` takes precedence unless `ZWAAN_RUNTIME_DIR` or `ARGUS_RUNTIME_DIR` is explicitly set.
 
-## Diagnostics Snapshot
+## Unsupported Platform / Source-Only `pip install`
+
+Prebuilt native wheels target **Linux `x86_64`**. On macOS, Windows, or Linux ARM64, `pip install zwaan-inference` falls back to the source distribution (installing the pure-Python `ZwaanClient` HTTP/SSE SDK only); calling `NativeEngine()` or `zwaan` will report that prebuilt native binaries are unavailable on your host. Build from source on supported toolchains or point `ZwaanClient` at a remote `zwaand` instance.
+
+## CUDA Not Detected in a CUDA Wheel
+
+Zwaan wheels never redistribute proprietary NVIDIA CUDA runtime libraries (`libcudart`, `libcublas`, `libcublasLt`). On a Linux `x86_64` CUDA wheel, make sure either the system CUDA toolkit (`/usr/local/cuda/lib64` or `/opt/cuda/lib64`) or NVIDIA's official PyPI runtime packages (`pip install nvidia-cuda-runtime-cu12 nvidia-cublas-cu12`) are available. If no CUDA runtime or GPU is present, Zwaan falls back cleanly to CPU without crashing.
+
+## Diagnostics Snapshot & Privacy-Friendly Hardware Report
 
 ```bash
 zwaan doctor --json
+zwaan bench --share --hardware-only --markdown   # Local-only anonymized report (never uploads)
 ```

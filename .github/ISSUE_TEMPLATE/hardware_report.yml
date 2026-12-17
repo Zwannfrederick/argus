@@ -8,7 +8,7 @@ body:
       value: |
         Use this issue form for **actionable hardware compatibility bugs or support tracking**.
         For general community hardware benchmark reports, post in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports).
-        Generate anonymized output with `zwaan bench --hardware-only --markdown` (strip private paths, tokens, or proprietary models).
+        Generate anonymized output with `zwaan bench --share --hardware-only --markdown` (strictly local, zero automatic telemetry; strip private paths, tokens, or proprietary models).
   - type: input
     id: device
     attributes:
@@ -43,6 +43,6 @@ body:
     id: details
     attributes:
       label: Anonymized Hardware & Benchmark Output
-      description: Paste `zwaan bench --hardware-only --markdown` or `zwaan doctor --json` plus model/quant/KV/tok-s measurements if run.
+      description: Paste `zwaan bench --share --hardware-only --markdown` or `zwaan doctor --json` plus model/quant/KV/tok-s measurements if run.
     validations:
       required: true

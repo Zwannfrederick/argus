@@ -29,6 +29,7 @@ def _run_ci_gate(**overrides: str) -> subprocess.CompletedProcess[str]:
         "RES_ABI": "success",
         "RES_RUST": "success",
         "RES_NATIVE": "success",
+        "RES_WHEEL": "success",
         "RES_PATCH": "success",
         "RES_VULKAN": "success",
         "RES_DEPREV": "success",
@@ -44,7 +45,7 @@ def test_ci_gate_passes_when_all_required_succeed_and_conditionals_succeed_or_sk
     assert _run_ci_gate(RES_PATCH="skipped", RES_VULKAN="skipped", RES_DEPREV="skipped").returncode == 0
 
 
-@pytest.mark.parametrize("req_var", ["RES_PY", "RES_ABI", "RES_RUST", "RES_NATIVE"])
+@pytest.mark.parametrize("req_var", ["RES_PY", "RES_ABI", "RES_RUST", "RES_NATIVE", "RES_WHEEL"])
 @pytest.mark.parametrize("bad_status", ["failure", "cancelled", "skipped"])
 def test_ci_gate_fails_on_any_required_job_failure_cancel_or_skip(req_var: str, bad_status: str):
     res = _run_ci_gate(**{req_var: bad_status})
@@ -128,6 +129,8 @@ def test_publish_pypi_trusted_publishing_invariants():
 
     # Must use OIDC Trusted Publishing with zero long-lived API tokens or secrets.
     assert "pypa/gh-action-pypi-publish@" in text
+    assert "manylinux_2_28_x86_64" in text
+    assert "build_native_wheel.py" in text
     assert not re.search(r"secrets\.\w+", text), "GitHub secret reference found in publish-pypi.yml"
     for forbidden in ("PYPI_API_TOKEN", "password:", "__token__"):
         assert forbidden not in text, f"Forbidden secret/token pattern {forbidden!r} in publish-pypi.yml"

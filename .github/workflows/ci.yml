@@ -135,7 +135,7 @@ jobs:
         run: cargo test --manifest-path rust/Cargo.toml --workspace
       - name: Build release CLI and daemon binaries
         run: cargo build --manifest-path rust/Cargo.toml --release --bins
-      - name: Zero-Python clean environment smoke test (zwaan/zwaand and legacy aliases)
+      - name: Zero-Python clean environment smoke test (zwaan/zwaand)
         run: |
           set -euo pipefail
           TMPD="$(mktemp -d)"
@@ -144,8 +144,6 @@ jobs:
           mkdir -p "$CLEAN_BIN" "$TMPD/rt"
           ln -s "$PWD/rust/target/release/zwaan"  "$CLEAN_BIN/zwaan"
           ln -s "$PWD/rust/target/release/zwaand" "$CLEAN_BIN/zwaand"
-          ln -s "$PWD/rust/target/release/argus"  "$CLEAN_BIN/argus"
-          ln -s "$PWD/rust/target/release/argusd" "$CLEAN_BIN/argusd"
           for tool in curl sleep kill grep cat awk; do
             ln -s "$(command -v "$tool")" "$CLEAN_BIN/$tool"
           done
@@ -153,8 +151,9 @@ jobs:
             if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
               echo "python leaked into PATH" >&2; exit 1
             fi
+            zwaan --version
             zwaan version --json
-            argus version --json
+            zwaand --version
             zwaan --runtime-dir "$ZWAAN_RUNTIME_DIR" doctor --json || true
             zwaand --host 127.0.0.1 --port 18891 --upstream http://127.0.0.1:18899/v1 --runtime-dir "$ZWAAN_RUNTIME_DIR" --poll-secs 60 >"$ZWAAN_RUNTIME_DIR/d.log" 2>&1 &
             DPID=$!
@@ -187,11 +186,15 @@ jobs:
           rm -rf ggml-substrate/src ggml-substrate/include ggml-substrate/common ggml-substrate/tools ggml-substrate/examples
       - name: Build standalone libggml (CPU portable AVX2, zero libllama)
         run: |
-          cmake -S ggml-substrate/ggml -B ggml-substrate/build \
+          cmake -S engine/cmake/ggml_substrate -B ggml-substrate/build \
+            -DZWAAN_GGML_SRC_DIR="$PWD/ggml-substrate/ggml" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=ON \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+            -DGGML_OPENMP=OFF \
             -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
-            -DGGML_BACKEND_DL=OFF
+            -DGGML_BACKEND_DL=ON
           cmake --build ggml-substrate/build -j4
       - name: Build Zwaan native libraries ONLY (-DZWAAN_BUILD_REFERENCE=OFF)
         run: |
@@ -219,13 +222,101 @@ jobs:
           echo "Exported zwaan_* symbols: $SYM_COUNT"
           test "$SYM_COUNT" -ge 35
           cc -std=c99 -Wall -Wextra -Werror -Iinclude tests/cpp/test_zwaan_c99_abi.c -ldl -o /tmp/test_zwaan_c99_abi
-          LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" /tmp/test_zwaan_c99_abi "$PWD/build-native/out/libzwaan_native_engine.so"
+          ZWAAN_BACKEND_DIR="$PWD/$GGML_LIB_DIR" LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
+            /tmp/test_zwaan_c99_abi "$PWD/build-native/out/libzwaan_native_engine.so"
           c++ -std=c++17 -O2 -Wall -Wextra -Iengine/include_internal -Iggml-substrate/ggml/include \
             tests/cpp/test_argus_native_loader.cpp \
             -L"$PWD/build-native/out" -L"$PWD/$GGML_LIB_DIR" \
             -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
             -lzwaan_native_core -lggml-base -o /tmp/test_native_loader
           /tmp/test_native_loader
+
+  native-wheel-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Fetch isolated GGML compute substrate (physically delete llama.cpp sources/headers)
+        run: |
+          set -euo pipefail
+          git init -q ggml-substrate
+          git -C ggml-substrate remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C ggml-substrate fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C ggml-substrate checkout -q FETCH_HEAD
+          rm -rf ggml-substrate/src ggml-substrate/include ggml-substrate/common ggml-substrate/tools ggml-substrate/examples
+      - name: Build manylinux_2_28_x86_64 native CPU wheel (ZERO libllama)
+        run: |
+          set -euo pipefail
+          mkdir -p dist-wheel
+          docker run --rm -v "$PWD:/work" -w /work quay.io/pypa/manylinux_2_28_x86_64 bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:/opt/python/cp312-cp312/bin:$PATH"
+            python3 -m pip install -q build setuptools wheel
+            cargo build --manifest-path rust/Cargo.toml --target-dir /tmp/rust-target --release --bins
+            cmake -S engine/cmake/ggml_substrate -B /tmp/ggml-build \
+              -DZWAAN_GGML_SRC_DIR=/work/ggml-substrate/ggml \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH="\$ORIGIN" \
+              -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=ON \
+              -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF
+            cmake --build /tmp/ggml-build -j4
+            GGML_LIB_DIR="$(dirname "$(find /tmp/ggml-build -name "libggml.so" | head -n1)")"
+            cmake -S engine -B /tmp/engine-build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DZWAAN_BUILD_REFERENCE=OFF -DZWAAN_BUILD_LEGACY_ARGUS_LIBS=OFF \
+              -DZWAAN_GGML_INCLUDE_DIR=/work/ggml-substrate/ggml/include \
+              -DZWAAN_GGML_LIB_DIR="$GGML_LIB_DIR" \
+              -DZWAAN_OUTPUT_DIR=/tmp/engine-out
+            cmake --build /tmp/engine-build -j4
+            python3 tools/packaging/build_native_wheel.py \
+              --repo-root /work \
+              --zwaan-lib-dir /tmp/engine-out \
+              --ggml-lib-dir "$GGML_LIB_DIR" \
+              --rust-bin-dir /tmp/rust-target/release \
+              --variant cpu \
+              --plat-name manylinux_2_28_x86_64 \
+              --out-dir /work/dist-wheel
+            auditwheel show /work/dist-wheel/zwaan_inference-*.whl
+            rm -rf /work/build /work/zwaan_inference.egg-info
+            chmod -R a+rX /work/dist-wheel
+          '
+      - name: Strict twine check & clean-venv runtime verification on Ubuntu host
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip twine
+          python -m twine check --strict dist-wheel/*.whl
+          python -m venv /tmp/zwaan-wheel-ci-venv
+          /tmp/zwaan-wheel-ci-venv/bin/pip install --no-deps --no-index dist-wheel/zwaan_inference-*.whl
+          (
+            cd /tmp
+            /tmp/zwaan-wheel-ci-venv/bin/zwaan --version
+            /tmp/zwaan-wheel-ci-venv/bin/zwaand --version
+            /tmp/zwaan-wheel-ci-venv/bin/python - <<'EOF'
+            import importlib.metadata, importlib.util
+            from pathlib import Path
+            import zwaan
+            from zwaan import NativeEngine, ZwaanClient
+            meta = importlib.metadata.metadata("zwaan-inference")
+            assert meta["Name"] == "zwaan-inference"
+            assert meta["Version"] == zwaan.__version__
+            assert importlib.util.find_spec("argus_cache") is None
+            with NativeEngine() as eng:
+                caps = eng.capabilities()
+                devs = eng.devices()
+                print("NativeEngine:", caps, "devices:", len(devs))
+                assert caps.implementation_name == "zwaan_native"
+                assert len(devs) >= 1
+                maps = Path("/proc/self/maps").read_text(encoding="utf-8")
+                assert "libllama" not in maps, "libllama leaked into runtime maps!"
+            print("PASS: manylinux_2_28_x86_64 native wheel verified on clean Ubuntu host (ZERO libllama)")
+            EOF
+          )
+          rm -rf /tmp/zwaan-wheel-ci-venv dist-wheel
 
   llama-cpp-patch-build:
     needs: [changes]
@@ -309,6 +400,7 @@ jobs:
       - c99-abi-and-docs
       - rust-ci
       - native-independence
+      - native-wheel-linux
       - llama-cpp-patch-build
       - vulkan-compile
       - dependency-review
@@ -319,6 +411,7 @@ jobs:
       RES_ABI: ${{ needs.c99-abi-and-docs.result }}
       RES_RUST: ${{ needs.rust-ci.result }}
       RES_NATIVE: ${{ needs.native-independence.result }}
+      RES_WHEEL: ${{ needs.native-wheel-linux.result }}
       RES_PATCH: ${{ needs.llama-cpp-patch-build.result }}
       RES_VULKAN: ${{ needs.vulkan-compile.result }}
       RES_DEPREV: ${{ needs.dependency-review.result }}
@@ -326,7 +419,7 @@ jobs:
       - name: Verify required and conditional CI results
         run: |
           set -euo pipefail
-          for req in "python-packaging:$RES_PY" "c99-abi-and-docs:$RES_ABI" "rust-ci:$RES_RUST" "native-independence:$RES_NATIVE"; do
+          for req in "python-packaging:$RES_PY" "c99-abi-and-docs:$RES_ABI" "rust-ci:$RES_RUST" "native-independence:$RES_NATIVE" "native-wheel-linux:$RES_WHEEL"; do
             name="${req%%:*}"; status="${req#*:}"
             echo "REQUIRED  $name = $status"
             if [ "$status" != "success" ]; then

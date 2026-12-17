@@ -32,4 +32,4 @@ Thank you for your interest in contributing to Zwaan Inference. This repository 
 
 ## Hardware & Benchmark Reports
 
-Even without writing code, hardware reports on GPUs/CPUs we do not own directly are highly valuable. Run `zwaan bench --hardware-only --markdown` and share it in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) (or open a **Hardware Compatibility Issue** if reporting a concrete bug).
+Even without writing code, hardware reports on GPUs/CPUs we do not own directly are highly valuable. Run `zwaan bench --share --hardware-only --markdown` (strictly local, zero automatic telemetry) and share it in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) (or open a **Hardware Compatibility Issue** if reporting a concrete bug).

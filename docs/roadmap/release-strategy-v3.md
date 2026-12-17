@@ -24,9 +24,9 @@
 | Artifact | Supported Platforms (`VERIFIED`) | Unsupported / Pending (`NOT TESTED`) |
 |---|---|---|
 | Source tarball + `SHA256SUMS` | All POSIX platforms | — |
-| Linux `x86_64` native Rust binaries (`zwaan`, `zwaand`, legacy aliases `argus`, `argusd`) | Linux `x86_64` glibc | Windows, macOS, Linux ARM64 (not claimed until built & tested in CI) |
-| Native C++ shared libraries (`libzwaan_native_{core,runtime,engine}.so`) | Linux `x86_64` CPU (CI-verified); Linux `x86_64` CUDA SM 8.6 (locally verified) | ROCm/HIP physical hardware, Apple Metal, Windows MSVC (NOT shipped as binaries until verified) |
-| Python sdist & pure-Python wheel (`zwaan-inference`) | Python `>= 3.10`, platform-independent pure stdlib client | — |
+| Linux `x86_64` native wheel (`zwaan-inference`, `manylinux_2_28_x86_64`, CPU AVX2, `ZERO libllama`) | Linux `x86_64` glibc `>= 2.28` (`NativeEngine` + `ZwaanClient` + `zwaan`/`zwaand` + `libzwaan_native_*` + `libggml` MIT) | Windows, macOS, Linux ARM64, ROCm, Metal (unsupported for prebuilt native binaries; sdist installs pure-Python `ZwaanClient` SDK only) |
+| Linux `x86_64` CUDA native wheel (`--variant cuda`) | Linux `x86_64` NVIDIA CUDA (built locally or via GitHub Releases; links user's CUDA runtime without redistributing NVIDIA proprietary libs) | AMD ROCm/HIP physical hardware, Apple Metal, NVIDIA Blackwell, Windows MSVC (`NOT TESTED`) |
+| Python sdist (`zwaan-inference`) | Python `>= 3.10`, zero runtime dependencies (`ZwaanClient` HTTP/SSE SDK) | — |
 | SPDX / CycloneDX SBOM | Generated from `rust/Cargo.lock` + `pyproject.toml` where tooling available | — |
 | Release Notes & Migration Guide | `CHANGELOG.md` + `docs/development/migration-from-argus.md` | — |
 

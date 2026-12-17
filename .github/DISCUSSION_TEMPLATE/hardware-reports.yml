@@ -9,7 +9,7 @@ body:
     id: hardware_env
     attributes:
       label: Hardware & OS Environment
-      description: CPU, GPU, RAM, VRAM, and OS/driver (or paste `zwaan bench --hardware-only --markdown`).
+      description: CPU, GPU, RAM, VRAM, and OS/driver (or paste `zwaan bench --share --hardware-only --markdown` — strictly local, zero automatic telemetry).
       placeholder: |
         - OS / Kernel:
         - CPU / RAM:

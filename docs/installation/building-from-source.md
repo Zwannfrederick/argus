@@ -7,7 +7,22 @@ Zwaan supports two distinct C++ build modes:
 
 ## 1. Native-Only Engine Build (Zero `libllama`)
 
-Assuming GGML (`libggml.so`, `libggml-base.so`, plus CPU or CUDA backend libraries) is built in `$GGML_BUILD/bin` and headers live in `$GGML_SRC/include`:
+Build the isolated `libggml` compute substrate using `engine/cmake/ggml_substrate` (pass `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="75;80;86;89"` to include NVIDIA CUDA support; omit for portable CPU-only):
+
+```bash
+cmake -S engine/cmake/ggml_substrate -B build-ggml \
+  -DZWAAN_GGML_SRC_DIR="$GGML_SRC" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON \
+  -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+  -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+  -DGGML_OPENMP=OFF \
+  -DGGML_BACKEND_DL=ON
+
+cmake --build build-ggml -j"$(nproc)"
+```
+
+Then build the Zwaan native libraries against `$GGML_SRC/include` and `build-ggml/bin` (**zero `llama.h` or `libllama.so`**):
 
 ```bash
 cmake -S engine -B build-native \
@@ -15,7 +30,7 @@ cmake -S engine -B build-native \
   -DZWAAN_BUILD_REFERENCE=OFF \
   -DZWAAN_BUILD_LEGACY_ARGUS_LIBS=OFF \
   -DZWAAN_GGML_INCLUDE_DIR="$GGML_SRC/include" \
-  -DZWAAN_GGML_LIB_DIR="$GGML_BUILD/bin" \
+  -DZWAAN_GGML_LIB_DIR="$PWD/build-ggml/bin" \
   -DZWAAN_OUTPUT_DIR="$PWD/build-native/out"
 
 cmake --build build-native -j"$(nproc)"
@@ -35,17 +50,46 @@ cargo build --manifest-path rust/Cargo.toml --release --bins
 ```
 
 Binaries emitted to `rust/target/release/`:
-- `zwaan` (canonical CLI) and `argus` (transition alias)
-- `zwaand` (canonical daemon) and `argusd` (transition alias)
+- `zwaan` (canonical CLI)
+- `zwaand` (canonical daemon)
 
-## 3. Temporary Reference Backend (`llama.cpp` Transition)
+Optional legacy `argus` / `argusd` symlinks can be created via `./scripts/install_zwaan.sh --with-legacy-aliases`.
+
+## 3. Building Local Native Python Wheels (CPU Base + Disjoint CUDA Plugin)
+
+```bash
+# 1. Base Linux x86_64 CPU wheel (`zwaan_inference-3.0.0a1-py3-none-linux_x86_64.whl`)
+python3 tools/packaging/build_native_wheel.py \
+  --zwaan-lib-dir "$PWD/build-native/out" \
+  --ggml-lib-dir "$PWD/build-ggml/bin" \
+  --rust-bin-dir "$PWD/rust/target/release" \
+  --variant cpu \
+  --plat-name linux_x86_64 \
+  --out-dir "$PWD/dist"
+
+# 2. Separate CUDA backend plugin wheel (`zwaan_inference_cuda-3.0.0a1-py3-none-linux_x86_64.whl`)
+#    Owns ONLY `zwaan_cuda/_lib/libggml-cuda.so` — zero filename collision, zero overlap:
+python3 tools/packaging/build_native_wheel.py \
+  --ggml-lib-dir "$PWD/build-ggml-cuda/bin" \
+  --variant cuda \
+  --plat-name linux_x86_64 \
+  --out-dir "$PWD/dist"
+
+# Install CPU-only OR CPU + CUDA via the `[cuda]` extra:
+pip install --no-index --find-links "$PWD/dist" zwaan-inference
+pip install --no-index --find-links "$PWD/dist" "zwaan-inference[cuda]"
+```
+
+Proprietary NVIDIA CUDA runtime libraries (`libcudart`, `libcublas`, `libcublasLt`) are never redistributed inside either wheel; at runtime `zwaan.NativeEngine` and the bundled `zwaan`/`zwaand` entry points discover your installed system CUDA runtime or official NVIDIA PyPI runtime wheels (`nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`). Uninstalling `zwaan-inference-cuda` cleanly returns `zwaan-inference` to CPU execution.
+
+## 4. Temporary Reference Backend (`llama.cpp` Transition)
 
 See [`integrations/llama.cpp/README.md`](../../integrations/llama.cpp/README.md) for the exact pinned revision (`1579b02545274244eb159d204218d8dfab37baf0`) and patch contract. Never rename or rewrite `integrations/llama.cpp/argus.patch` mechanically.
 
-## 4. Python Client SDK (Editable Development Install)
+## 5. Python Package (Editable Development Install)
 
 ```bash
 python3 -m pip install --no-build-isolation --no-deps -e .
 ```
 
-The Python package has zero runtime dependencies (`dependencies = []`).
+The Python package has zero third-party runtime dependencies (`dependencies = []`).

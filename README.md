@@ -17,7 +17,7 @@
 
 ---
 
-> **Transition Notice (ARGUS -> Zwaan Inference):** Formerly developed as **ARGUS**, the project has moved under [Zwaan Labs](https://github.com/zwaan-labs) as **Zwaan Inference**. Legacy `argus` / `argusd` binaries, `ARGUS_*` environment variables, and `~/.argus_runtime` remain supported during the transition; the Python SDK is now `zwaan-inference` (`import zwaan`). See [Migration from ARGUS](docs/development/migration-from-argus.md).
+> **Transition Notice (ARGUS -> Zwaan Inference):** Formerly developed as **ARGUS**, the project has moved under [Zwaan Labs](https://github.com/zwaan-labs) as **Zwaan Inference**. `zwaan` and `zwaand` are the canonical compiled binaries (optional `argus`/`argusd` symlinks via `./scripts/install_zwaan.sh --with-legacy-aliases`); legacy `ARGUS_*` environment variables and `~/.argus_runtime` remain supported during the transition. The Python package is `zwaan-inference` (`import zwaan`). See [Migration from ARGUS](docs/development/migration-from-argus.md).
 
 ## Why Zwaan?
 
@@ -29,49 +29,61 @@ Consumer GPUs (4–8 GB VRAM) sit awkwardly between small models that fit easily
 
 ## Quick Start
 
-### 1. Build the Rust CLI & Daemon (`zwaan`, `zwaand`)
+### 1. Install on Linux `x86_64` (Native Wheel — Zero `libllama`)
+
+The prebuilt Linux `x86_64` `zwaan-inference` wheel (`manylinux_2_28_x86_64`) bundles the `libzwaan_native_{core,runtime,engine}` C++/GGML CPU runtime (`ZERO libllama`), the `zwaan` CLI, the `zwaand` daemon, and both `NativeEngine` and `ZwaanClient` Python APIs with zero third-party Python dependencies:
+
+```bash
+pip install --pre zwaan-inference
+zwaan --version
+zwaan plan --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
+```
+
+Run native zero-`libllama` Qwen2 inference directly from Python:
+
+```python
+from zwaan import NativeEngine
+
+with NativeEngine() as engine:
+    with engine.load_model("/path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf") as model:
+        print(model.generate("Explain KV cache paging in 3 sentences:", max_tokens=64))
+```
+
+Or from the bundled CLI (pass `--temp 0` for greedy sampling, the only mode supported natively in `alpha.1`):
+
+```bash
+zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "Explain KV cache paging in 3 sentences."
+```
+
+> **Platform & CUDA scope:**
+> - **Linux `x86_64` CPU:** ships in the default PyPI `manylinux_2_28_x86_64` wheel (`pip install zwaan-inference==3.0.0a1`, `Apache-2.0` + GGML `MIT`, zero `libllama`).
+> - **Linux `x86_64` NVIDIA CUDA:** distributed as a separate, disjoint CUDA backend plugin package (`zwaan-inference-cuda`, owning only `zwaan_cuda/_lib/libggml-cuda.so` with zero file overlap and zero duplicate libraries) referenced by the `[cuda]` extra: `pip install --find-links <cuda-wheel-dir> "zwaan-inference[cuda]==3.0.0a1"` (built via `tools/packaging/build_native_wheel.py --variant cuda`; proprietary NVIDIA CUDA runtime libraries are never redistributed inside Apache-2.0 wheels).
+> - **macOS, Windows, Linux ARM64, ROCm, Metal:** unsupported for prebuilt native binaries — installing from sdist provides the pure-Python `ZwaanClient` HTTP/SSE client SDK only.
+
+### 2. Build from Source (CUDA, Reference Backend, or Development)
 
 ```bash
 git clone https://github.com/zwaan-labs/zwaan-inference.git
 cd zwaan-inference
 cargo build --manifest-path rust/Cargo.toml --release --bins
-```
-
-Or install into `~/.local/bin` (add `--with-legacy-aliases` for `argus`/`argusd` symlinks):
-
-```bash
 ./scripts/install_zwaan.sh
 ```
 
-### 2. Inspect a GGUF Model & Preview Hardware Placement
+See [Building from Source](docs/installation/building-from-source.md) for standalone native CUDA/CPU CMake builds and the optional temporary `llama.cpp` reference adapter.
+
+### 3. Start the OpenAI-Compatible Daemon (`zwaand`) & Connect via HTTP/SSE
 
 ```bash
-zwaan plan --model /path/to/model.gguf
+zwaan start --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --num-ctx 2048 --port 8090 --wait
 ```
-
-### 3. Run Native In-Process Inference (Zero `libllama`, Qwen2 Dense)
-
-Build `libzwaan_native_{core,runtime,engine}.so` (see [Building from Source](docs/installation/building-from-source.md)), then run:
-
-```bash
-zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
-```
-
-### 4. Start the OpenAI-Compatible Daemon (`zwaand`)
-
-```bash
-zwaan start --model /path/to/model.gguf --num-ctx auto
-```
-
-Or connect from Python with zero third-party runtime dependencies:
 
 ```python
 from zwaan import ZwaanClient
 
 client = ZwaanClient("http://127.0.0.1:8090")
-for ev in client.chat_stream([{"role": "user", "content": "Explain KV cache paging in 3 sentences."}]):
+for ev in client.chat_stream([{"role": "user", "content": "Explain KV cache paging in 3 sentences."}], temperature=0.0):
     if ev.event == "token":
-        print(ev.data["text"], end="", flush=True)
+        print(ev.data["content"], end="", flush=True)
 ```
 
 ## Supported Architectures

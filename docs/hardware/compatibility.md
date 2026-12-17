@@ -18,10 +18,13 @@ Zwaan selects execution policies via **runtime hardware capabilities** rather th
 
 When a single physical GPU is exposed simultaneously through CUDA and Vulkan, Zwaan normalizes its canonical lowercase PCI bus ID (`dddd:bb:dd.f`) and deduplicates VRAM accounting so the same memory pool is never budgeted twice.
 
-## Reporting Your Hardware
+## Reporting Your Hardware (Manual, Privacy-Friendly, Zero Telemetry)
 
-Help expand verified hardware coverage by sharing anonymized output in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) (or open a **Hardware Compatibility Issue** for concrete bugs):
+Zwaan Inference includes **zero automatic telemetry** and never sends data over the network. Help expand verified hardware coverage by generating a local anonymized report, reviewing it yourself, and pasting it into [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports) (or opening a **Hardware Compatibility Issue** for concrete bugs):
 
 ```bash
-zwaan bench --hardware-only --markdown
+# Hardware topology + DDR bandwidth only (local-only, strips paths, usernames, PCI IDs, tokens)
+zwaan bench --share --hardware-only --markdown
 ```
+
+To include an anonymized model benchmark alongside your hardware profile, pass `--model /path/to/model.gguf` (review the printed Markdown before posting manually).

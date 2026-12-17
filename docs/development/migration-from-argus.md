@@ -14,8 +14,8 @@ This document is the authoritative **ARGUS → Zwaan Migration Manifest** and ba
 |---|---|---|---|
 | Organization | `Zwannfrederick` / `Zwann Labs` | **Zwaan Labs** (`zwaan-labs`) | GitHub repo transfer preserves redirects |
 | Repository | `argus` | **`zwaan-inference`** | In-place GitHub rename preserves history, tags, releases, stars, issues |
-| CLI Binary | `argus` | **`zwaan`** | Legacy `argus` binary alias shipped during `v3.0` transition |
-| Daemon Binary | `argusd` | **`zwaand`** | Legacy `argusd` binary alias shipped during `v3.0` transition |
+| CLI Binary | `argus` | **`zwaan`** | Single compiled binary (`zwaan`); optional `argus` symlink via `./scripts/install_zwaan.sh --with-legacy-aliases` |
+| Daemon Binary | `argusd` | **`zwaand`** | Single compiled binary (`zwaand`); optional `argusd` symlink via `./scripts/install_zwaan.sh --with-legacy-aliases` |
 | Public C ABI Header | `include/argus_engine.h` | **`include/zwaan_engine.h`** | Both headers coexist; `argus_engine.h` remains ABI-compatible v1 |
 | Public C ABI Symbols | `argus_*` | **`zwaan_*`** | `libzwaan_native_engine.so` & `libzwaan_engine.so` export `zwaan_*` via thin zero-overhead shim |
 | Native Shared Libraries | `libargus_native_{core,runtime,engine}.so` | **`libzwaan_native_{core,runtime,engine}.so`** | Loader checks `libzwaan_*` first, falls back to `libargus_*` (within same backend class; NEVER Native → Reference) |

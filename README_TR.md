@@ -17,7 +17,7 @@
 
 ---
 
-> **Geçiş Notu (ARGUS -> Zwaan Inference):** Önceki adıyla **ARGUS**, artık [Zwaan Labs](https://github.com/zwaan-labs) organizasyonu altında **Zwaan Inference** olarak geliştirilmektedir. Geçiş sürecinde eski `argus` / `argusd` ikili dosyaları, `ARGUS_*` ortam değişkenleri ve `~/.argus_runtime` dizini korunur; Python SDK artık `zwaan-inference` (`import zwaan`) olarak dağıtılır. Ayrıntılar: [ARGUS'tan Geçiş Rehberi](docs/development/migration-from-argus.md).
+> **Geçiş Notu (ARGUS -> Zwaan Inference):** Önceki adıyla **ARGUS**, artık [Zwaan Labs](https://github.com/zwaan-labs) organizasyonu altında **Zwaan Inference** olarak geliştirilmektedir. Derlenen ana ikili dosyalar `zwaan` ve `zwaand`'dir (isteğe bağlı `argus`/`argusd` sembolik bağları `./scripts/install_zwaan.sh --with-legacy-aliases` ile oluşturulabilir); eski `ARGUS_*` ortam değişkenleri ve `~/.argus_runtime` dizini geçiş sürecinde korunur. Python paketi `zwaan-inference` (`import zwaan`) olarak dağıtılır. Ayrıntılar: [ARGUS'tan Geçiş Rehberi](docs/development/migration-from-argus.md).
 
 ## Neden Zwaan?
 
@@ -29,49 +29,61 @@ Tüketici sınıfı ekran kartları (4–8 GB VRAM), kolayca sığan küçük mo
 
 ## Hızlı Başlangıç
 
-### 1. Rust CLI ve Daemon Derleme (`zwaan`, `zwaand`)
+### 1. Linux `x86_64` Kurulumu (Yerel Wheel — `libllama` Yok)
+
+Ön derlenmiş Linux `x86_64` `zwaan-inference` wheel paketi (`manylinux_2_28_x86_64`); `libzwaan_native_{core,runtime,engine}` C++/GGML CPU çalışma zamanını (`ZERO libllama`), `zwaan` CLI'ını, `zwaand` daemon'ını ve sıfır dış bağımlılıklı `NativeEngine` / `ZwaanClient` Python API'lerini tek pakette sunar:
+
+```bash
+pip install --pre zwaan-inference
+zwaan --version
+zwaan plan --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf
+```
+
+Python üzerinden doğrudan yerel (`libllama`'sız) Qwen2 çıkarımı:
+
+```python
+from zwaan import NativeEngine
+
+with NativeEngine() as engine:
+    with engine.load_model("/yol/qwen2.5-0.5b-instruct-q4_k_m.gguf") as model:
+        print(model.generate("KV önbellek sayfalama mantığını 3 cümlede açıkla:", max_tokens=64))
+```
+
+Veya paketle gelen CLI üzerinden (`alpha.1` yerel motorunda yalnızca greedy örnekleme desteklendiği için `--temp 0` verin):
+
+```bash
+zwaan chat --engine inprocess --engine-backend native --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "KV önbellek sayfalama mantığını 3 cümlede açıkla."
+```
+
+> **Platform ve CUDA kapsamı:**
+> - **Linux `x86_64` CPU:** Varsayılan PyPI `manylinux_2_28_x86_64` wheel içinde gelir (`pip install zwaan-inference==3.0.0a1`, `Apache-2.0` + GGML `MIT`, sıfır `libllama`).
+> - **Linux `x86_64` NVIDIA CUDA:** Dosya çakışması ve tekrar eden kütüphane olmadan ayrı CUDA backend eklenti paketi (`zwaan-inference-cuda`, yalnızca `zwaan_cuda/_lib/libggml-cuda.so`) olarak `[cuda]` extras'ı ile sunulur: `pip install --find-links <cuda-wheel-dizini> "zwaan-inference[cuda]==3.0.0a1"` (`tools/packaging/build_native_wheel.py --variant cuda`; özel mülk NVIDIA CUDA kütüphaneleri Apache-2.0 wheel içinde yeniden dağıtılmaz).
+> - **macOS, Windows, Linux ARM64, ROCm, Metal:** Ön derlenmiş yerel ikililer desteklenmez — sdist kurulumu yalnızca saf Python `ZwaanClient` HTTP/SSE istemci SDK'sını kurar.
+
+### 2. Kaynaktan Derleme (CUDA, Referans Backend veya Geliştirme)
 
 ```bash
 git clone https://github.com/zwaan-labs/zwaan-inference.git
 cd zwaan-inference
 cargo build --manifest-path rust/Cargo.toml --release --bins
-```
-
-`~/.local/bin` kurulumu için (eski `argus`/`argusd` takma adları için `--with-legacy-aliases` ekleyin):
-
-```bash
 ./scripts/install_zwaan.sh
 ```
 
-### 2. GGUF Model İnceleme ve Donanım Planı Önizleme
+Bağımsız yerel CUDA/CPU CMake derlemeleri ve isteğe bağlı geçici `llama.cpp` referans adaptörü için [Kaynaktan Derleme](docs/installation/building-from-source.md) rehberine bakın.
+
+### 3. OpenAI Uyumlu Daemon (`zwaand`) ve HTTP/SSE İstemcisi
 
 ```bash
-zwaan plan --model /yol/model.gguf
+zwaan start --engine inprocess --engine-backend native --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf --num-ctx 2048 --port 8090 --wait
 ```
-
-### 3. Yerel In-Process Çalıştırma (`libllama` Yok, Qwen2 Dense)
-
-`libzwaan_native_{core,runtime,engine}.so` kütüphanelerini derledikten sonra ([Kaynaktan Derleme](docs/installation/building-from-source.md)):
-
-```bash
-zwaan chat --engine inprocess --engine-backend native --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf
-```
-
-### 4. OpenAI Uyumlu Daemon Başlatma (`zwaand`)
-
-```bash
-zwaan start --model /yol/model.gguf --num-ctx auto
-```
-
-Sıfır dış bağımlılıklı Python SDK kullanımı:
 
 ```python
 from zwaan import ZwaanClient
 
 client = ZwaanClient("http://127.0.0.1:8090")
-for ev in client.chat_stream([{"role": "user", "content": "KV önbellek sayfalama mantığını 3 cümlede açıkla."}]):
+for ev in client.chat_stream([{"role": "user", "content": "KV önbellek sayfalama mantığını 3 cümlede açıkla."}], temperature=0.0):
     if ev.event == "token":
-        print(ev.data["text"], end="", flush=True)
+        print(ev.data["content"], end="", flush=True)
 ```
 
 ## Desteklenen Mimariler

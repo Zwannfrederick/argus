@@ -1,0 +1,82 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/zwaan-labs/zwaan-inference/main/assets/branding/zwaan.png" width="144" alt="Zwaan Inference swan mascot">
+
+# Zwaan Inference (`zwaan-inference`)
+
+**Hardware-adaptive native LLM inference engine — zero-`libllama` GGUF execution, Rust CLI/daemon (`zwaan`, `zwaand`), and zero-dependency Python API & HTTP/SSE SDK.**
+
+[![CI](https://github.com/zwaan-labs/zwaan-inference/actions/workflows/ci.yml/badge.svg)](https://github.com/zwaan-labs/zwaan-inference/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://github.com/zwaan-labs/zwaan-inference/blob/main/LICENSE)
+[![C99 ABI](https://img.shields.io/badge/C%20ABI-v1%20(zero%20libllama)-0a1633.svg)](https://github.com/zwaan-labs/zwaan-inference/blob/main/include/zwaan_engine.h)
+
+[GitHub Repository](https://github.com/zwaan-labs/zwaan-inference) · [Building from Source](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/installation/building-from-source.md) · [Hardware Matrix](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/hardware/compatibility.md) · [Release Notes](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/releases/v3.0.0-alpha.1.md)
+
+</div>
+
+---
+
+## Platform & Distribution Scope (`v3.0.0-alpha.1`)
+
+| Target Platform | `pip install zwaan-inference` Behavior | What Is Included |
+| --- | --- | --- |
+| **Linux `x86_64` (CPU — PyPI default wheel)** | `pip install zwaan-inference==3.0.0a1` (`manylinux_2_28_x86_64`, `ZERO libllama`) | In-process `NativeEngine` (`libzwaan_native_{core,runtime,engine}.so.1` + `libggml` CPU AVX2), `zwaan` CLI, `zwaand` daemon, `ZwaanClient` HTTP/SSE SDK |
+| **Linux `x86_64` (NVIDIA CUDA — disjoint plugin)** | `pip install --find-links <cuda-wheel-dir> "zwaan-inference[cuda]==3.0.0a1"` (separate `zwaan-inference-cuda` wheel built via `--variant cuda`) | Installs `zwaan_cuda/_lib/libggml-cuda.so` in a disjoint namespace (zero file overlap, zero duplicate libs, cleanly uninstallable back to CPU). Dynamically links user's system CUDA runtime or `nvidia-cuda-runtime-cu12` / `nvidia-cublas-cu12` (proprietary NVIDIA libraries are **never** redistributed inside Apache-2.0 wheels) |
+| **macOS, Windows, Linux ARM64, ROCm, Metal** | **Unsupported for prebuilt native binaries** (sdist installs pure-Python `ZwaanClient` SDK only) | HTTP/SSE client SDK (`ZwaanClient`) for a remote `zwaand`; native engine & daemon require building from source on supported toolchains |
+
+## Quick Usage
+
+### 1. Direct In-Process Native Inference in Python (Linux `x86_64`, Zero `libllama`)
+
+```python
+from zwaan import NativeEngine
+
+with NativeEngine() as engine:
+    print(engine.capabilities(), engine.devices())
+    with engine.load_model("/path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf") as model:
+        print(model.generate("Explain KV cache paging in one sentence:", max_tokens=64))
+```
+
+### 2. Bundled CLI & OpenAI-Compatible Daemon (`zwaan`, `zwaand`)
+
+```bash
+zwaan --version
+zwaan plan --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
+zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "Explain KV cache paging in one sentence."
+```
+
+Or start the local OpenAI-compatible daemon and connect via the pure-stdlib HTTP/SSE client:
+
+```bash
+zwaan start --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --num-ctx 2048 --port 8090 --wait
+```
+
+```python
+from zwaan import ZwaanClient
+
+client = ZwaanClient("http://127.0.0.1:8090")
+for ev in client.chat_stream([{"role": "user", "content": "Hello!"}], temperature=0.0):
+    if ev.event == "token":
+        print(ev.data["content"], end="", flush=True)
+```
+
+## Supported Native Architectures & Known Limitations
+
+- **Supported native zero-`libllama` runtime (`libzwaan_native_engine`):** **Qwen2 dense (`F16`, `Q4_0`, `Q4_K_M`)** with **greedy sampling only** (`801/801` bit-exact intermediate tensors, `72/72` KV tensors, `22/22` tokenizer parity on `Qwen2.5-0.5B-Instruct`). Unsupported architectures explicitly return `ZWAAN_STATUS_UNSUPPORTED` (no silent fallback).
+- **MoE & other GGUF families:** Gemma 4, Qwen4 MoE, and other GGUF architectures are **not** yet implemented in the native engine (planned for G4+); they currently require the optional source-built patched `llama.cpp` reference adapter.
+- **`Q4_0` KV cache is experimental (not default):** native execution defaults to `F16` KV; `Q4_0` KV shows small-model quantization drift even with Walsh-Hadamard rotation.
+- **Zero automatic telemetry:** Zwaan never phones home. To help test additional hardware, run `zwaan bench --share --hardware-only --markdown`, review the anonymized output locally, and paste it manually into [Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports).
+
+## Verified Native Benchmark Snapshot (`Qwen2.5-0.5B-Instruct`, CUDA)
+
+Measured on **RTX 3050 Ti Laptop GPU (4 GB VRAM, SM 8.6), Intel i5-11300H (4 threads), 32 GiB RAM, Linux x86_64**, `n=5` rotated mirror trials, compared against vanilla `llama.cpp` revision `1579b02` ([raw JSON](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/measurements/v3-integration/v3_integration_perf_gate.json), [G3-P report](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md)):
+
+- **Decode (`Q4_0`, `256p/64d`, warm):** **`331.8 tok/s`** vs. `297.5 tok/s` vanilla (**`+11.5%`** GPU greedy; **`+5.4%`** at `312.4` vs. `296.4 tok/s` with full `608 KiB` logits D2H every token), **`7/7` integrated greedy hash parity** (`19/19` in G3-P C1).
+- **Prefill (transparent trade-off):** 1st-call warm prefill currently trails vanilla `1579b02` by `3.7%–11.9%` (`7,013.7` vs. `7,965.3 tok/s` `Q4_0` `256p`; `13,868–14,146 tok/s` steady-state), and cold-disk prefill trails (`1,860.3` vs. `3,307.5 tok/s`) due to lazy CPU `token_embd` mmap faulting while cold `load + TTFT` is `-4.0%` faster (`1,508.2` vs. `1,571.1 ms`).
+- **Peak VRAM (`Q4_0` / `Q4_K_M`, `n_ctx=2048`, `n_ubatch=512`):** `408 / 450 MiB` vs. `676 / 718 MiB` vanilla (**`~268 MiB` lower**), caused by reserving `n_outputs=1` instead of `n_ubatch=512` compute logits (`271.76 MiB` workspace delta on 151,936-vocab Qwen2.5; scales with `(n_ubatch - 1) * n_vocab * 4 B` and does not generalize as a fixed saving to smaller-vocab models).
+
+*Scope disclosure:* These CUDA numbers apply solely to `Qwen2.5-0.5B-Instruct` on RTX 3050 Ti 4 GB vs. `llama.cpp` `1579b02` and are not a general speed claim over `llama.cpp`.
+
+## License & Third-Party Attribution
+
+Zwaan Inference is licensed under the [Apache License 2.0](https://github.com/zwaan-labs/zwaan-inference/blob/main/LICENSE). Prebuilt Linux `x86_64` wheels bundle GGML under the MIT License; see [THIRD_PARTY_LICENSES.txt](https://github.com/zwaan-labs/zwaan-inference/blob/main/THIRD_PARTY_LICENSES.txt).

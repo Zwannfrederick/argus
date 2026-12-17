@@ -1,13 +1,37 @@
 # Quickstart
 
-## Prerequisites
+## Option A: Install Prebuilt Native Wheel (Linux `x86_64` CPU, Zero `libllama`)
+
+On Linux `x86_64`, the `zwaan-inference` native wheel bundles the Python API (`NativeEngine`, `ZwaanClient`), `zwaan` CLI, `zwaand` daemon, and `libzwaan_native_{core,runtime,engine}.so.1` + `libggml` CPU libraries with zero `libllama` dependency:
+
+```bash
+pip install zwaan-inference==3.0.0a1
+zwaan --version
+zwaan plan --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
+```
+
+Run native inference directly in Python (no daemon, no `LD_LIBRARY_PATH`):
+
+```python
+from zwaan import NativeEngine
+
+with NativeEngine() as engine:
+    with engine.load_model("/path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf") as model:
+        print(model.generate("Explain KV cache paging in one sentence:", max_tokens=64))
+```
+
+*(Note: `pip install zwaan-inference==3.0.0a1` from PyPI becomes live once `v3.0.0-alpha.1` is published. For NVIDIA CUDA acceleration or unsupported platforms — macOS, Windows, Linux ARM64 — build from source below or install a CUDA wheel built with `tools/packaging/build_native_wheel.py --variant cuda`.)*
+
+## Option B: Build from Source
+
+### Prerequisites
 
 - Linux `x86_64` (tested primary environment)
 - Rust `stable` (`cargo`, `rustc`) for `zwaan` CLI and `zwaand` daemon
 - CMake `>= 3.18` and C++17 compiler (`g++` or `clang++`) for native shared libraries
-- Optional: CUDA toolkit for GPU execution, Python `>= 3.10` for the stdlib SDK
+- Optional: CUDA toolkit for GPU execution, Python `>= 3.10` for the stdlib API/SDK
 
-## 1. Build and Install `zwaan` & `zwaand`
+### 1. Build and Install `zwaan` & `zwaand`
 
 ```bash
 cargo build --manifest-path rust/Cargo.toml --release --bins
@@ -38,13 +62,13 @@ Supported architectures on the native backend currently include **Qwen2 dense** 
 3. Run:
 
 ```bash
-zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
+zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "Explain KV cache paging in one sentence."
 ```
 
 ## 4. Start the OpenAI-Compatible Daemon
 
 ```bash
-zwaan start --model /path/to/model.gguf --num-ctx auto
+zwaan start --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --num-ctx 2048 --port 8090 --wait
 ```
 
 Query the running daemon:
