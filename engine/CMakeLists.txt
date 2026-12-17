@@ -43,6 +43,8 @@ set_target_properties(argus_native_core PROPERTIES
 add_library(argus_native_runtime SHARED
     src/argus_arch_desc.cpp
     src/argus_weight_loader.cpp
+    src/argus_kv_cache.cpp
+    src/argus_qwen2_runner.cpp
 )
 
 target_compile_options(argus_native_runtime PRIVATE -Wall -Wextra)
