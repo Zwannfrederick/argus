@@ -47,6 +47,9 @@ struct ArgusConfig {
     int mmap_policy = 0;             // ARGUS_MMAP_POLICY: 0=default(madv_random), 1=normal, 2=sequential
     bool dynamic_ram = true;         // ARGUS_DYNAMIC_RAM=1: elastic host MoE RAM window expanding/shrinking with MemAvailable
     size_t ram_reserve_bytes = size_t(3456) << 20; // ARGUS_RAM_RESERVE_MIB: non-MoE RAM reserve for IDE/OS Active(file) + prefetch cushion (3.375 GiB default)
+    bool moe_split_opt = true;       // ARGUS_MOE_SPLIT_OPT: default ON (0 disables CPU MoE decode split optimization)
+    bool rs_gpu_opt = true;          // ARGUS_RS_GPU_OPT: default ON (0 disables GPU recurrent state opt under -nkvo)
+    bool idx_gpu_opt = true;         // ARGUS_IDX_GPU_OPT: default ON (0 disables GPU indexer KV opt under -nkvo)
 };
 
 namespace argus_detail {
@@ -330,7 +333,44 @@ inline ArgusConfig argus_get_config() {
         cfg.ram_reserve_bytes = static_cast<size_t>(val) << 20;
     }
 
+    if (const char * ms = std::getenv("ARGUS_MOE_SPLIT_OPT"); ms && *ms) {
+        cfg.moe_split_opt = !str_eq(ms, "0") && !str_eq(ms, "off") && !str_eq(ms, "false");
+    }
+    if (const char * rs = std::getenv("ARGUS_RS_GPU_OPT"); rs && *rs) {
+        cfg.rs_gpu_opt = !str_eq(rs, "0") && !str_eq(rs, "off") && !str_eq(rs, "false");
+    }
+    if (const char * ix = std::getenv("ARGUS_IDX_GPU_OPT"); ix && *ix) {
+        cfg.idx_gpu_opt = !str_eq(ix, "0") && !str_eq(ix, "off") && !str_eq(ix, "false");
+    }
+
     return cfg;
+}
+
+namespace argus_detail {
+inline const ArgusConfig * & active_ctx_config_slot() {
+    thread_local const ArgusConfig * ptr = nullptr;
+    return ptr;
+}
+} // namespace argus_detail
+
+// Context-scoped zero-overhead config binding: eliminates mutex + getenv() on graph/prefill/decode hot paths.
+struct ArgusConfigScope {
+    const ArgusConfig * prev;
+    explicit ArgusConfigScope(const ArgusConfig * cfg) : prev(argus_detail::active_ctx_config_slot()) {
+        argus_detail::active_ctx_config_slot() = cfg;
+    }
+    ~ArgusConfigScope() { argus_detail::active_ctx_config_slot() = prev; }
+    ArgusConfigScope(const ArgusConfigScope &) = delete;
+    ArgusConfigScope & operator=(const ArgusConfigScope &) = delete;
+};
+
+inline const ArgusConfig * argus_active_config_ptr() {
+    return argus_detail::active_ctx_config_slot();
+}
+
+inline ArgusConfig argus_active_config() {
+    if (const ArgusConfig * p = argus_detail::active_ctx_config_slot()) { return *p; }
+    return argus_get_config();
 }
 
 inline bool argus_p3_coalesce_from_config(const ArgusConfig & cfg) {

@@ -19,6 +19,23 @@
 #include <cstdint>
 #include <memory>
 
+struct ArgusConfig;
+struct ArgusKvContext;
+
+// Context-owned KV tier mirror state: isolates each llama_context's mirror registry, detached
+// phase flag, and device arena so concurrent/multiple contexts never clobber one another.
+std::shared_ptr<ArgusKvContext> argus_kv_context_create(const ArgusConfig * cfg = nullptr);
+void argus_kv_context_shutdown(const std::shared_ptr<ArgusKvContext> & ctx);
+
+struct ArgusKvContextScope {
+    ArgusKvContext * prev;
+    explicit ArgusKvContextScope(ArgusKvContext * ctx);
+    explicit ArgusKvContextScope(const std::shared_ptr<ArgusKvContext> & ctx);
+    ~ArgusKvContextScope();
+    ArgusKvContextScope(const ArgusKvContextScope &) = delete;
+    ArgusKvContextScope & operator=(const ArgusKvContextScope &) = delete;
+};
+
 // ARGUS_KV_VRAM_BYTES is set: a byte budget for mirrors, or "auto" (the device's free memory
 // once the context has reserved its compute buffers, minus ARGUS_KV_VRAM_MARGIN, 256 MiB by
 // default).

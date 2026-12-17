@@ -1,4 +1,5 @@
-// P3 layer-major prefill: single- or double-buffered device cache of host-resident experts.
+// P3 layer-major prefill: context-owned single/double-buffered device cache of host-resident experts,
+// backed by a shared device-level pinned DMA pool (one 32 MiB bounce ring per physical device).
 // Host RAM watchdog, GGUF page reclaim, and looped-MoE priority pinning live in argus_dynamic_ram.cpp.
 #include "ggml_layer_prefill.h"
 #include "argus_backend.h"
@@ -24,7 +25,90 @@
 #endif
 
 namespace {
-struct Cache {
+// Shared device-level DMA resource pool: one 32 MiB pinned host bounce ring + CUDA copy stream
+// per physical GPU device, ref-counted across all ArgusP3Context instances on that device and
+// leased exclusively for one active double-buffered P3 session at a time.
+struct DeviceDmaSlot {
+    ArgusP3Dma * dma = nullptr;
+    size_t refs = 0;
+    bool leased = false;
+};
+
+std::mutex dma_pool_lock;
+std::unordered_map<ggml_backend_dev_t, DeviceDmaSlot> dma_pool;
+
+void dma_pool_add_ref(ggml_backend_dev_t dev) {
+    if (!dev) { return; }
+    std::lock_guard<std::mutex> g(dma_pool_lock);
+    dma_pool[dev].refs += 1;
+}
+
+ArgusP3Dma * dma_pool_try_lease(ggml_backend_dev_t dev) {
+    if (!dev) { return nullptr; }
+    std::lock_guard<std::mutex> g(dma_pool_lock);
+    auto & slot = dma_pool[dev];
+    if (slot.leased) { return nullptr; }
+    if (!slot.dma) {
+        slot.dma = argus_p3_dma_create();
+        if (!slot.dma) { return nullptr; }
+    }
+    slot.leased = true;
+    return slot.dma;
+}
+
+void dma_pool_unlease(ggml_backend_dev_t dev, ArgusP3Dma * dma) {
+    if (!dev || !dma) { return; }
+    argus_p3_dma_drain(dma);
+    std::lock_guard<std::mutex> g(dma_pool_lock);
+    auto it = dma_pool.find(dev);
+    if (it != dma_pool.end() && it->second.dma == dma) {
+        it->second.leased = false;
+    }
+}
+
+void dma_pool_release_ref(ggml_backend_dev_t dev) {
+    if (!dev) { return; }
+    ArgusP3Dma * to_destroy = nullptr;
+    {
+        std::lock_guard<std::mutex> g(dma_pool_lock);
+        auto it = dma_pool.find(dev);
+        if (it == dma_pool.end()) { return; }
+        if (it->second.refs > 0) { it->second.refs -= 1; }
+        if (it->second.refs == 0 && !it->second.leased) {
+            to_destroy = it->second.dma;
+            dma_pool.erase(it);
+        }
+    }
+    if (to_destroy) {
+        argus_p3_dma_destroy(to_destroy);
+    }
+}
+
+void dma_pool_shutdown_all() {
+    std::vector<ArgusP3Dma *> to_destroy;
+    {
+        std::lock_guard<std::mutex> g(dma_pool_lock);
+        for (auto & [dev, slot] : dma_pool) {
+            (void) dev;
+            if (slot.dma) {
+                to_destroy.push_back(slot.dma);
+                slot.dma = nullptr;
+            }
+        }
+        dma_pool.clear();
+    }
+    for (ArgusP3Dma * d : to_destroy) {
+        argus_p3_dma_drain(d);
+        argus_p3_dma_destroy(d);
+    }
+}
+
+std::atomic<uint64_t> stat_p3_engaged_calls{0};
+std::atomic<bool> stat_moe_uses_cpu_repack{false};
+} // namespace
+
+// Context-owned P3 staging state (one per llama_context; no global singleton collision).
+struct ArgusP3Context {
     size_t bytes = 0;                                          // the largest layer's experts
     ggml_backend_dev_t dev = nullptr;                          // device for on-demand prefill arena allocation
     bool on_demand = false;                                    // true when slot 0 buffer is leased only during prefill
@@ -35,17 +119,97 @@ struct Cache {
     std::unordered_map<const ggml_tensor *, ggml_tensor *> slot_copies[2];
     int active_slot = 0;                                       // slot currently bound to argus_expert_tensor()
     int active_buffers = 1;                                    // 1 = single-buffer sync, 2 = double-buffer async DMA
-    bool p3_session_active = false;                            // guards against unsupported concurrent P3 prefill
-    ArgusP3Dma * dma = nullptr;                                // persistent CUDA copy stream + 32 MiB pinned bounce ring
+    bool p3_session_active = false;                            // reentrancy guard within this context only
+    bool has_dma_ref = false;                                  // true while holding a refcount on dma_pool[dev]
+    ArgusP3Dma * leased_dma = nullptr;                         // borrowed from dma_pool[dev] during active buf=2 pass
     std::vector<uint8_t> sync_unrepack_buf;                    // reusable 16 MiB staging buffer for 1-slot CPU_REPACK fallback
-    // Lives until the process exits: freeing device memory from a static destructor would run
-    // after the CUDA backend may be gone.
+    ArgusConfig cfg;
+    bool has_cfg = false;
+    bool logged_single_fallback = false;
+    bool logged_double_active = false;
+
+    ggml_backend_buffer_t slot0_buffer() const {
+        return buffer ? buffer : argus_kv_arena(bytes);
+    }
+
+    ArgusConfig effective_cfg() const {
+        return has_cfg ? cfg : argus_active_config();
+    }
+
+    void unload() {
+        if (leased_dma) {
+            dma_pool_unlease(dev, leased_dma);
+            leased_dma = nullptr;
+        }
+        for (int s = 0; s < 2; ++s) {
+            slot_copies[s].clear();
+            if (slot_ctx[s]) {
+                ggml_free(slot_ctx[s]);
+                slot_ctx[s] = nullptr;
+            }
+        }
+        active_slot = 0;
+        active_buffers = 1;
+        p3_session_active = false;
+        if (buffer_slot1) {
+            ggml_backend_buffer_free(buffer_slot1);
+            buffer_slot1 = nullptr;
+        }
+        if (buffer && on_demand) {
+            ggml_backend_buffer_free(buffer);
+            buffer = nullptr;
+        } else if (ggml_backend_buffer_t b = slot0_buffer()) {
+            ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_ANY);
+        }
+    }
+
+    void shutdown() {
+        unload();
+        if (buffer) {
+            ggml_backend_buffer_free(buffer);
+            buffer = nullptr;
+        }
+        if (buffer_slot1) {
+            ggml_backend_buffer_free(buffer_slot1);
+            buffer_slot1 = nullptr;
+        }
+        if (dummy_buffer) {
+            ggml_backend_buffer_free(dummy_buffer);
+            dummy_buffer = nullptr;
+        }
+        if (has_dma_ref && dev) {
+            dma_pool_release_ref(dev);
+            has_dma_ref = false;
+        }
+        bytes = 0;
+        dev = nullptr;
+        on_demand = false;
+        active_slot = 0;
+        active_buffers = 1;
+        p3_session_active = false;
+        logged_single_fallback = false;
+        logged_double_active = false;
+        sync_unrepack_buf.clear();
+        sync_unrepack_buf.shrink_to_fit();
+    }
+
+    ~ArgusP3Context() {
+        shutdown();
+    }
 };
 
-std::mutex cache_lock;
-Cache cache;  // one per process: prefill runs one context at a time on this machine
-std::atomic<uint64_t> stat_p3_engaged_calls{0};
-std::atomic<bool> stat_moe_uses_cpu_repack{false};
+namespace {
+// Fallback context used ONLY when standalone unit tests call argus_expert_cache_* outside a llama_context.
+ArgusP3Context & fallback_p3_ctx() {
+    static ArgusP3Context ctx;
+    return ctx;
+}
+
+thread_local ArgusP3Context * tls_p3_ctx = nullptr;
+
+inline ArgusP3Context & active_p3() {
+    return tls_p3_ctx ? *tls_p3_ctx : fallback_p3_ctx();
+}
 
 bool is_layer_expert(const std::string & name, int layer) {
     const std::string prefix = "blk." + std::to_string(layer) + ".";
@@ -83,17 +247,37 @@ void p3_post_copy_host_advise(ggml_tensor * host, int /*layer_idx*/, bool releas
     (void) host; (void) release_overflow;
 #endif
 }
-
-ggml_backend_buffer_t slot0_buffer_locked() {
-    return cache.buffer ? cache.buffer : argus_kv_arena(cache.bytes);
-}
 } // namespace
 
+std::shared_ptr<ArgusP3Context> argus_p3_context_create(const ArgusConfig * cfg) {
+    auto ctx = std::make_shared<ArgusP3Context>();
+    if (cfg) {
+        ctx->cfg = *cfg;
+        ctx->has_cfg = true;
+    }
+    return ctx;
+}
+
+ArgusP3ContextScope::ArgusP3ContextScope(ArgusP3Context * ctx) : prev(tls_p3_ctx) {
+    tls_p3_ctx = ctx;
+}
+
+ArgusP3ContextScope::~ArgusP3ContextScope() {
+    tls_p3_ctx = prev;
+}
+
+size_t argus_p3_dma_pool_device_count() {
+    std::lock_guard<std::mutex> g(dma_pool_lock);
+    return dma_pool.size();
+}
+
 bool argus_layer_prefill_requested() {
+    if (const ArgusConfig * p = argus_active_config_ptr()) { return p->layer_prefill; }
     return argus_get_config().layer_prefill;
 }
 
 bool argus_p3_coalesce_enabled() {
+    if (const ArgusConfig * p = argus_active_config_ptr()) { return argus_p3_coalesce_from_config(*p); }
     return argus_p3_coalesce_from_config(argus_get_config());
 }
 
@@ -107,13 +291,13 @@ uint64_t argus_p3_engaged_calls() {
 
 bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
                             int32_t k_active, int32_t k_default) {
-    const ArgusConfig cfg = argus_get_config();
-    if (!argus_layer_prefill_requested()) {
+    ArgusP3Context & cache = active_p3();
+    const ArgusConfig cfg = cache.effective_cfg();
+    if (!cfg.layer_prefill) {
         return false;
     }
     if (!argus_expert_cache_ready()) {
         if (cfg.p3_log && n_tokens_all >= 64) {
-            std::lock_guard<std::mutex> guard(cache_lock);
             size_t free_vram = 0, total_vram = 0;
             if (cache.dev) {
                 ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
@@ -192,18 +376,16 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         std::fprintf(stderr, "ARGUS P3: skipping layer-major host->GPU copy on unified-memory (UMA) GPU\n");
         return false;
     }
-    std::lock_guard<std::mutex> guard(cache_lock);
+    ArgusP3Context & cache = active_p3();
     const size_t bytes = argus_expert_cache_bytes(model_tensors, n_layer, dev);
     if (cache.bytes) {
         if (cache.p3_session_active || cache.dev != dev || (bytes > 0 && bytes != cache.bytes)) {
             std::fprintf(stderr,
-                         "ARGUS P3 ERROR: global expert cache already reserved (%.1f MiB, dev=%p, active=%d); "
-                         "refusing mismatched or concurrent multi-context reservation (%.1f MiB, dev=%p). "
-                         "Use single-context (-np 1).\n",
+                         "ARGUS P3 ERROR: context expert cache already reserved (%.1f MiB, dev=%p, active=%d); "
+                         "refusing mismatched reservation (%.1f MiB, dev=%p).\n",
                          cache.bytes / 1048576.0, static_cast<void *>(cache.dev), cache.p3_session_active ? 1 : 0,
                          bytes / 1048576.0, static_cast<void *>(dev));
-            throw std::runtime_error(
-                "ARGUS P3 expert cache does not support multiple concurrent contexts or mismatched device/size; run with -np 1");
+            return false;
         }
         return true;
     }
@@ -218,11 +400,21 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         }
     }
     stat_moe_uses_cpu_repack.store(any_repack, std::memory_order_relaxed);
-    static std::once_flag p3_atexit_once;
-    std::call_once(p3_atexit_once, [] { std::atexit(argus_expert_cache_shutdown); });
+    if (&cache == &fallback_p3_ctx()) {
+        static std::once_flag p3_atexit_once;
+        std::call_once(p3_atexit_once, [] {
+            std::atexit([] {
+                fallback_p3_ctx().shutdown();
+                dma_pool_shutdown_all();
+            });
+        });
+    }
     cache.dev = dev;
+    if (!cache.has_dma_ref) {
+        dma_pool_add_ref(dev);
+        cache.has_dma_ref = true;
+    }
     auto & tel = argus_telemetry_state();
-    // On stderr whatever the log level: runs can prove which prefill path they took.
     if (argus_kv_arena(bytes)) {  // VRAM shared by phase: experts during prefill, KV mirrors during decode
         cache.bytes = bytes;
         cache.on_demand = false;
@@ -231,13 +423,16 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         std::fprintf(stderr, "ARGUS P3: layer-major prefill, %.1f MiB expert cache sharing the KV mirrors' memory\n", bytes / 1048576.0);
         return true;
     }
-    const ArgusConfig cfg = argus_get_config();
+    const ArgusConfig cfg = cache.effective_cfg();
     size_t free_vram = 0, total_vram = 0;
     ggml_backend_dev_memory(dev, &free_vram, &total_vram);
     if (cfg.vram_auto && total_vram > 0) {
         if (free_vram < bytes + cfg.vram_margin) {
             std::fprintf(stderr, "ARGUS P3: preserving %.1f MiB VRAM margin (free %.1f MiB, need %.1f MiB): batch-major prefill\n",
                          cfg.vram_margin / 1048576.0, free_vram / 1048576.0, (bytes + cfg.vram_margin) / 1048576.0);
+            dma_pool_release_ref(dev);
+            cache.has_dma_ref = false;
+            cache.dev = nullptr;
             return false;
         }
         cache.bytes = bytes;
@@ -250,6 +445,9 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
     cache.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), bytes);
     if (!cache.buffer) {
         std::fprintf(stderr, "ARGUS P3: no device memory for a %.1f MiB expert cache: batch-major prefill\n", bytes / 1048576.0);
+        dma_pool_release_ref(dev);
+        cache.has_dma_ref = false;
+        cache.dev = nullptr;
         return false;
     }
     cache.bytes = bytes;
@@ -261,13 +459,13 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
 }
 
 bool argus_expert_cache_ready() {
-    std::lock_guard<std::mutex> guard(cache_lock);
+    ArgusP3Context & cache = active_p3();
     if (!cache.bytes) { return false; }
     if (cache.buffer || argus_kv_arena(cache.bytes)) { return true; }
     if (cache.on_demand && cache.dev) {
         size_t free_vram = 0, total_vram = 0;
         ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
-        return total_vram == 0 || free_vram >= cache.bytes + argus_get_config().vram_margin;
+        return total_vram == 0 || free_vram >= cache.bytes + cache.effective_cfg().vram_margin;
     }
     return false;
 }
@@ -286,12 +484,10 @@ void argus_expert_cache_prefetch(const std::vector<ggml_tensor *> & experts) {
 }
 
 int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
-    std::lock_guard<std::mutex> guard(cache_lock);
+    ArgusP3Context & cache = active_p3();
     if (cache.p3_session_active) {
-        std::fprintf(stderr,
-                     "ARGUS P3 ERROR: concurrent P3 prefill session detected on global cache; "
-                     "multi-context/multi-slot P3 is unsupported (use -np 1).\n");
-        throw std::runtime_error("ARGUS P3 does not support concurrent prefill sessions; run with -np 1");
+        std::fprintf(stderr, "ARGUS P3 ERROR: reentrant P3 prefill on the same context\n");
+        return 0;
     }
     auto & tel = argus_telemetry_state();
     cache.p3_session_active = true;
@@ -299,7 +495,7 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
     cache.active_buffers = 1;
     tel.p3_buffers_active.store(1, std::memory_order_relaxed);
 
-    const ArgusConfig cfg = argus_get_config();
+    const ArgusConfig cfg = cache.effective_cfg();
     if (!cache.bytes || !cache.dev || !compute_backend) {
         cache.p3_session_active = false;
         tel.p3_buffers_active.store(0, std::memory_order_relaxed);
@@ -319,7 +515,7 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
         }
         cache.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(cache.dev), cache.bytes);
     }
-    if (!slot0_buffer_locked()) {
+    if (!cache.slot0_buffer()) {
         std::fprintf(stderr, "ARGUS P3: slot0 allocation failed (%.1f MiB); falling back to batch-major prefill\n",
                      cache.bytes / 1048576.0);
         cache.p3_session_active = false;
@@ -332,14 +528,23 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
 
     size_t free_vram = 0, total_vram = 0;
     ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
-    // Keep at least vram_margin (default 256 MiB, or explicit override) free when leasing slot 1.
     const size_t needed = cache.bytes + cfg.vram_margin;
     if (total_vram > 0 && free_vram < needed) {
-        static bool logged_fallback = false;
-        if (!logged_fallback) {
-            logged_fallback = true;
+        if (!cache.logged_single_fallback) {
+            cache.logged_single_fallback = true;
             std::fprintf(stderr, "ARGUS P3: single-buffer fallback (free %.1f MiB < slot1+margin %.1f MiB)\n",
                          free_vram / 1048576.0, needed / 1048576.0);
+        }
+        return 1;
+    }
+
+    // Lease the shared device-level DMA engine before committing slot 1 VRAM; if another
+    // concurrent context already holds the device copy engine, degrade cleanly to buf=1.
+    ArgusP3Dma * dma = dma_pool_try_lease(cache.dev);
+    if (!dma) {
+        if (!cache.logged_single_fallback) {
+            cache.logged_single_fallback = true;
+            std::fprintf(stderr, "ARGUS P3: single-buffer fallback (shared device DMA pool busy on concurrent context)\n");
         }
         return 1;
     }
@@ -347,24 +552,17 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
     if (!cache.buffer_slot1) {
         cache.buffer_slot1 = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(cache.dev), cache.bytes);
         if (!cache.buffer_slot1) {
+            dma_pool_unlease(cache.dev, dma);
             return 1;
         }
     }
-    if (!cache.dma) {
-        cache.dma = argus_p3_dma_create();
-        if (!cache.dma) {
-            ggml_backend_buffer_free(cache.buffer_slot1);
-            cache.buffer_slot1 = nullptr;
-            return 1;
-        }
-    }
-    ggml_backend_buffer_set_usage(slot0_buffer_locked(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    cache.leased_dma = dma;
+    ggml_backend_buffer_set_usage(cache.slot0_buffer(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     ggml_backend_buffer_set_usage(cache.buffer_slot1, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     cache.active_buffers = 2;
     tel.p3_buffers_active.store(2, std::memory_order_relaxed);
-    static bool logged_db = false;
-    if (!logged_db) {
-        logged_db = true;
+    if (!cache.logged_double_active) {
+        cache.logged_double_active = true;
         std::fprintf(stderr, "ARGUS P3: double-buffered async DMA active (2 x %.1f MiB, slot1 on-demand)\n",
                      cache.bytes / 1048576.0);
     }
@@ -373,24 +571,19 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
 
 void argus_expert_cache_prefetch_async(const std::vector<ggml_tensor *> & experts, int layer_idx, int slot) {
     if (slot < 0 || slot > 1) { return; }
+    ArgusP3Context & cache = active_p3();
+    if (cache.slot_ctx[slot]) {
+        ggml_free(cache.slot_ctx[slot]);
+        cache.slot_ctx[slot] = nullptr;
+    }
+    cache.slot_copies[slot].clear();
+    ArgusP3Dma * dma = cache.leased_dma;
+    if (!dma) { return; }
+
     std::vector<ArgusP3UploadItem> items;
-    ArgusP3Dma * dma = nullptr;
     bool release_overflow = false;
-    {
-        std::lock_guard<std::mutex> guard(cache_lock);
-        if (cache.slot_ctx[slot]) {
-            ggml_free(cache.slot_ctx[slot]);
-            cache.slot_ctx[slot] = nullptr;
-        }
-        cache.slot_copies[slot].clear();
-        dma = cache.dma;
-        if (!dma) {
-            return;
-        }
-        if (experts.empty()) {
-            // Release cache_lock before submitting empty job below.
-        } else {
-        ggml_backend_buffer_t buffer = (slot == 0) ? slot0_buffer_locked() : cache.buffer_slot1;
+    if (!experts.empty()) {
+        ggml_backend_buffer_t buffer = (slot == 0) ? cache.slot0_buffer() : cache.buffer_slot1;
         if (!buffer) { throw std::logic_error("ARGUS P3 double-buffer slot is not allocated"); }
         ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         cache.slot_ctx[slot] = ggml_init({ggml_tensor_overhead() * (experts.size() + 1), nullptr, true});
@@ -432,7 +625,6 @@ void argus_expert_cache_prefetch_async(const std::vector<ggml_tensor *> & expert
             cache.slot_copies[slot].emplace(host, copy);
             offset += aligned(alloc_sz, alignment);
         }
-        }
     }
     if (layer_idx > 0 && !items.empty()) {
         argus_telemetry_state().p3_dma_overlapped_layers.fetch_add(1, std::memory_order_relaxed);
@@ -442,43 +634,30 @@ void argus_expert_cache_prefetch_async(const std::vector<ggml_tensor *> & expert
 
 void argus_expert_cache_activate_slot(int slot, ggml_backend_t compute_backend) {
     if (slot < 0 || slot > 1) { return; }
-    ArgusP3Dma * dma = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(cache_lock);
-        dma = cache.dma;
+    ArgusP3Context & cache = active_p3();
+    if (cache.leased_dma) {
+        argus_p3_dma_wait_slot(cache.leased_dma, slot, compute_backend);
     }
-    if (dma) {
-        argus_p3_dma_wait_slot(dma, slot, compute_backend);
-    }
-    std::lock_guard<std::mutex> guard(cache_lock);
     cache.active_slot = slot;
 }
 
 void argus_expert_cache_mark_slot_done(int slot, ggml_backend_t compute_backend) {
     if (slot < 0 || slot > 1) { return; }
-    ArgusP3Dma * dma = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(cache_lock);
-        dma = cache.dma;
-    }
-    if (dma) {
-        argus_p3_dma_mark_compute_done(dma, slot, compute_backend);
+    ArgusP3Context & cache = active_p3();
+    if (cache.leased_dma) {
+        argus_p3_dma_mark_compute_done(cache.leased_dma, slot, compute_backend);
     }
 }
 
 void argus_expert_cache_dma_pause(bool pause) {
-    ArgusP3Dma * dma = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(cache_lock);
-        dma = cache.dma;
-    }
-    if (dma) {
-        argus_p3_dma_set_yield(dma, pause);
+    ArgusP3Context & cache = active_p3();
+    if (cache.leased_dma) {
+        argus_p3_dma_set_yield(cache.leased_dma, pause);
     }
 }
 
 void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int layer_idx) {
-    std::lock_guard<std::mutex> guard(cache_lock);
+    ArgusP3Context & cache = active_p3();
     cache.active_slot = 0;
     if (cache.slot_ctx[0]) { ggml_free(cache.slot_ctx[0]); cache.slot_ctx[0] = nullptr; }
     cache.slot_copies[0].clear();
@@ -486,7 +665,7 @@ void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int lay
     if (!cache.buffer && cache.on_demand && cache.dev && !argus_kv_arena(cache.bytes)) {
         cache.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(cache.dev), cache.bytes);
     }
-    ggml_backend_buffer_t buffer = slot0_buffer_locked();
+    ggml_backend_buffer_t buffer = cache.slot0_buffer();
     if (!buffer) { throw std::logic_error("ARGUS expert cache is not reserved"); }
     ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     cache.slot_ctx[0] = ggml_init({ggml_tensor_overhead() * (experts.size() + 1), nullptr, true});
@@ -573,35 +752,7 @@ void argus_expert_cache_load(const std::vector<ggml_tensor *> & experts, int lay
 }
 
 void argus_expert_cache_unload() {
-    ArgusP3Dma * dma = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(cache_lock);
-        dma = cache.dma;
-    }
-    if (dma) {
-        argus_p3_dma_drain(dma);
-    }
-    std::lock_guard<std::mutex> guard(cache_lock);
-    for (int s = 0; s < 2; ++s) {
-        cache.slot_copies[s].clear();
-        if (cache.slot_ctx[s]) {
-            ggml_free(cache.slot_ctx[s]);
-            cache.slot_ctx[s] = nullptr;
-        }
-    }
-    cache.active_slot = 0;
-    cache.active_buffers = 1;
-    cache.p3_session_active = false;
-    if (cache.buffer_slot1) {
-        ggml_backend_buffer_free(cache.buffer_slot1);
-        cache.buffer_slot1 = nullptr;
-    }
-    if (cache.buffer && cache.on_demand) {
-        ggml_backend_buffer_free(cache.buffer);
-        cache.buffer = nullptr;
-    } else if (ggml_backend_buffer_t buffer = slot0_buffer_locked()) {
-        ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_ANY);
-    }
+    active_p3().unload();
 }
 
 void argus_expert_cache_bind_dummy(const ArgusNamedTensors & model_tensors, int n_layer, ggml_backend_dev_t dev) {
@@ -613,7 +764,7 @@ void argus_expert_cache_bind_dummy(const ArgusNamedTensors & model_tensors, int 
         }
     }
     if (all_experts.empty()) { return; }
-    std::lock_guard<std::mutex> guard(cache_lock);
+    ArgusP3Context & cache = active_p3();
     cache.active_slot = 0;
     if (!cache.dummy_buffer) {
         cache.dummy_buffer = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), 4096);
@@ -633,7 +784,7 @@ void argus_expert_cache_bind_dummy(const ArgusNamedTensors & model_tensors, int 
 }
 
 void argus_expert_cache_unbind_dummy() {
-    std::lock_guard<std::mutex> guard(cache_lock);
+    ArgusP3Context & cache = active_p3();
     cache.slot_copies[0].clear();
     if (cache.slot_ctx[0]) {
         ggml_free(cache.slot_ctx[0]);
@@ -646,48 +797,13 @@ void argus_expert_cache_unbind_dummy() {
 }
 
 void argus_expert_cache_shutdown() {
-    argus_expert_cache_unload();
-    ArgusP3Dma * dma_to_destroy = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(cache_lock);
-        dma_to_destroy = cache.dma;
-        cache.dma = nullptr;
-        if (cache.buffer) {
-            ggml_backend_buffer_free(cache.buffer);
-            cache.buffer = nullptr;
-        }
-        if (cache.buffer_slot1) {
-            ggml_backend_buffer_free(cache.buffer_slot1);
-            cache.buffer_slot1 = nullptr;
-        }
-        if (cache.dummy_buffer) {
-            ggml_backend_buffer_free(cache.dummy_buffer);
-            cache.dummy_buffer = nullptr;
-        }
-        for (int s = 0; s < 2; ++s) {
-            cache.slot_copies[s].clear();
-            if (cache.slot_ctx[s]) {
-                ggml_free(cache.slot_ctx[s]);
-                cache.slot_ctx[s] = nullptr;
-            }
-        }
-        cache.bytes = 0;
-        cache.dev = nullptr;
-        cache.on_demand = false;
-        cache.active_slot = 0;
-        cache.active_buffers = 1;
-        cache.p3_session_active = false;
-        cache.sync_unrepack_buf.clear();
-        cache.sync_unrepack_buf.shrink_to_fit();
-    }
-    if (dma_to_destroy) {
-        argus_p3_dma_destroy(dma_to_destroy);
-    }
+    active_p3().shutdown();
 }
 
 ggml_tensor * argus_expert_tensor(ggml_tensor * tensor) {
     if (!tensor) { return tensor; }
-    std::lock_guard<std::mutex> guard(cache_lock);
+    // Lock-free context-local lookup on the graph build hot path.
+    const ArgusP3Context & cache = active_p3();
     const auto & copies = cache.slot_copies[cache.active_slot];
     const auto it = copies.find(tensor);
     return it == copies.end() ? tensor : it->second;

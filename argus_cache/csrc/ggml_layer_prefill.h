@@ -13,9 +13,28 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
+
+struct ArgusConfig;
+struct ArgusP3Context;
+
+// Context-owned P3 staging state: isolates per-context slot buffers, active slot bindings,
+// and config snapshot while sharing device-level pinned DMA pools across contexts on the same GPU.
+std::shared_ptr<ArgusP3Context> argus_p3_context_create(const ArgusConfig * cfg = nullptr);
+
+struct ArgusP3ContextScope {
+    ArgusP3Context * prev;
+    explicit ArgusP3ContextScope(ArgusP3Context * ctx);
+    ~ArgusP3ContextScope();
+    ArgusP3ContextScope(const ArgusP3ContextScope &) = delete;
+    ArgusP3ContextScope & operator=(const ArgusP3ContextScope &) = delete;
+};
+
+// Diagnostics for testing shared device-level DMA pool reuse (non-duplicated pinned bounce rings).
+size_t argus_p3_dma_pool_device_count();
 
 using ArgusNamedTensors = std::vector<std::pair<std::string, ggml_tensor *>>;
 

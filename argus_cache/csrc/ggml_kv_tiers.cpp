@@ -53,11 +53,95 @@ struct Mirror {
     ggml_tensor * device;
     int64_t cells;
 };
+} // namespace
 
-std::mutex registry_lock;
-bool detached = false;                            // under registry_lock: mirrors lent out (P3)
-std::weak_ptr<Allocation> arena;                  // under registry_lock: the device memory mirrors live in
-std::unordered_map<const ggml_tensor *, Entry> registry; // host tensor -> entry, under registry_lock
+struct ArgusKvContext {
+    std::mutex lock;
+    bool detached = false;
+    std::weak_ptr<Allocation> arena;
+    std::unordered_map<const ggml_tensor *, Entry> registry;
+    ArgusConfig cfg;
+    bool has_cfg = false;
+
+    void shutdown() {
+        std::vector<std::shared_ptr<Allocation>> to_free;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            to_free.reserve(registry.size());
+            for (auto & [host, entry] : registry) {
+                (void) host;
+                if (entry.allocation) {
+                    to_free.push_back(std::move(entry.allocation));
+                }
+                entry.device = nullptr;
+                entry.cells = 0;
+                entry.active_cells = 0;
+            }
+            registry.clear();
+            arena.reset();
+            detached = false;
+        }
+        to_free.clear();
+    }
+
+    ~ArgusKvContext() {
+        shutdown();
+    }
+};
+
+namespace {
+std::shared_ptr<ArgusKvContext> & fallback_kv_ctx_holder() {
+    static std::shared_ptr<ArgusKvContext> holder = std::make_shared<ArgusKvContext>();
+    return holder;
+}
+
+thread_local ArgusKvContext * tls_kv_ctx = nullptr;
+
+// Cold-path reverse owner index so out-of-scope llama_memory_clear / seq_rm calls
+// can still find the exact owning context for a host KV tensor.
+std::mutex owner_map_lock;
+std::unordered_map<const ggml_tensor *, std::weak_ptr<ArgusKvContext>> owner_map;
+
+ArgusKvContext * active_kv_ctx() {
+    return tls_kv_ctx ? tls_kv_ctx : fallback_kv_ctx_holder().get();
+}
+
+std::shared_ptr<ArgusKvContext> active_kv_ctx_shared_for_register() {
+    if (!tls_kv_ctx) {
+        return fallback_kv_ctx_holder();
+    }
+    return nullptr;
+}
+
+std::mutex ctx_live_lock;
+std::unordered_map<ArgusKvContext *, std::weak_ptr<ArgusKvContext>> ctx_live_map;
+
+std::shared_ptr<ArgusKvContext> lock_active_kv_shared() {
+    ArgusKvContext * cur = active_kv_ctx();
+    if (cur == fallback_kv_ctx_holder().get()) {
+        return fallback_kv_ctx_holder();
+    }
+    std::lock_guard<std::mutex> g(ctx_live_lock);
+    auto it = ctx_live_map.find(cur);
+    return it == ctx_live_map.end() ? nullptr : it->second.lock();
+}
+
+std::shared_ptr<ArgusKvContext> owner_for_tensor(const ggml_tensor * base) {
+    if (tls_kv_ctx) {
+        std::lock_guard<std::mutex> guard(tls_kv_ctx->lock);
+        if (tls_kv_ctx->registry.find(base) != tls_kv_ctx->registry.end()) {
+            return lock_active_kv_shared();
+        }
+    }
+    std::lock_guard<std::mutex> g(owner_map_lock);
+    auto it = owner_map.find(base);
+    return it == owner_map.end() ? nullptr : it->second.lock();
+}
+
+ArgusConfig kv_cfg_of(const ArgusKvContext * kctx) {
+    if (kctx && kctx->has_cfg) { return kctx->cfg; }
+    return argus_active_config();
+}
 
 // A Q8_0 / Q4_0 host is mirrored in its own blocks (the GPU kernels dequantize while loading their
 // tile, bit-identical to an F16 mirror of the same values) at a fraction of F16's VRAM. F16 stays
@@ -95,10 +179,10 @@ void sync_mirror_from_host(const ggml_tensor * host, ggml_tensor * device, int64
 }
 
 // Entries keep their mirror while the cache that registered them lives, so the copy is enough.
-bool find(const ggml_tensor * host, Mirror & mirror) {
-    std::lock_guard<std::mutex> guard(registry_lock);
-    const auto it = registry.find(host);
-    if (detached || it == registry.end() || !it->second.device) { return false; }
+bool find(ArgusKvContext * kctx, const ggml_tensor * host, Mirror & mirror) {
+    std::lock_guard<std::mutex> guard(kctx->lock);
+    const auto it = kctx->registry.find(host);
+    if (kctx->detached || it == kctx->registry.end() || !it->second.device) { return false; }
     mirror = {it->second.device, it->second.cells};
     return true;
 }
@@ -116,23 +200,32 @@ void clamp_rows(ggml_tensor * dst, int ith, int, void * userdata) {
     }
 }
 
-// Owned by the cache that registered the tensor; not copyable, so only it erases the entry.
+// Owned by the cache that registered the tensor; holds weak_ptr so teardown order with
+// ArgusKvContext is always safe (zero UAF even if context shuts down before memory resets).
 struct Registration {
-    explicit Registration(const ggml_tensor * tensor) : host(tensor) {}
+    Registration(const ggml_tensor * tensor, std::weak_ptr<ArgusKvContext> owner)
+        : host(tensor), owner(std::move(owner)) {}
     Registration(const Registration &) = delete;
     Registration & operator=(const Registration &) = delete;
     const ggml_tensor * host;
+    std::weak_ptr<ArgusKvContext> owner;
     ~Registration() {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        registry.erase(host);
+        {
+            std::lock_guard<std::mutex> g(owner_map_lock);
+            owner_map.erase(host);
+        }
+        if (auto kctx = owner.lock()) {
+            std::lock_guard<std::mutex> guard(kctx->lock);
+            kctx->registry.erase(host);
+        }
     }
 };
 
 // Mirrors for the entries of one device that have none yet, `cells` rows each (fewer for a
 // shorter tensor), filled from the host, in one arena of at least `shared` bytes (for what
 // borrows the memory while the mirrors are detached). False if the device cannot allocate it.
-bool allocate(ggml_backend_dev_t dev, std::vector<std::pair<const ggml_tensor *, Entry *>> & pending, int64_t cells,
-              size_t shared) {
+bool allocate(ArgusKvContext * kctx, ggml_backend_dev_t dev,
+              std::vector<std::pair<const ggml_tensor *, Entry *>> & pending, int64_t cells, size_t shared) {
     auto allocation = std::make_shared<Allocation>();
     allocation->ctx = ggml_init({ggml_tensor_overhead() * pending.size(), nullptr, true});
     if (!allocation->ctx) { return false; }
@@ -152,16 +245,16 @@ bool allocate(ggml_backend_dev_t dev, std::vector<std::pair<const ggml_tensor *,
     }
     allocation->buffer = ggml_backend_buft_alloc_buffer(type, std::max(size, shared));
     if (!allocation->buffer) { return false; }
-    // Register LIFO atexit teardown AFTER CUDA runtime init so even abnormal exit() frees
-    // mirror device buffers before libcudart shuts down.
-    static std::once_flag shutdown_atexit_once;
-    std::call_once(shutdown_atexit_once, [] { std::atexit(argus_kv_shutdown); });
+    if (kctx == fallback_kv_ctx_holder().get()) {
+        static std::once_flag shutdown_atexit_once;
+        std::call_once(shutdown_atexit_once, [] { std::atexit(argus_kv_shutdown); });
+    }
     char * base = static_cast<char *>(ggml_backend_buffer_get_base(allocation->buffer));
     for (size_t i = 0; i < mirrors.size(); ++i) {
         if (ggml_backend_tensor_alloc(allocation->buffer, mirrors[i], base + offsets[i]) != GGML_STATUS_SUCCESS) { return false; }
     }
     ggml_backend_buffer_clear(allocation->buffer, 0);
-    arena = allocation;
+    kctx->arena = allocation;
     for (size_t i = 0; i < pending.size(); ++i) {
         const ggml_tensor * host = pending[i].first;
         Entry & entry = *pending[i].second;
@@ -174,7 +267,42 @@ bool allocate(ggml_backend_dev_t dev, std::vector<std::pair<const ggml_tensor *,
 }
 } // namespace
 
+std::shared_ptr<ArgusKvContext> argus_kv_context_create(const ArgusConfig * cfg) {
+    auto sp = std::make_shared<ArgusKvContext>();
+    if (cfg) {
+        sp->cfg = *cfg;
+        sp->has_cfg = true;
+    }
+    {
+        std::lock_guard<std::mutex> g(ctx_live_lock);
+        ctx_live_map[sp.get()] = sp;
+    }
+    return sp;
+}
+
+void argus_kv_context_shutdown(const std::shared_ptr<ArgusKvContext> & ctx) {
+    if (!ctx) { return; }
+    {
+        std::lock_guard<std::mutex> g(ctx_live_lock);
+        ctx_live_map.erase(ctx.get());
+    }
+    ctx->shutdown();
+}
+
+ArgusKvContextScope::ArgusKvContextScope(ArgusKvContext * ctx) : prev(tls_kv_ctx) {
+    tls_kv_ctx = ctx;
+}
+ArgusKvContextScope::ArgusKvContextScope(const std::shared_ptr<ArgusKvContext> & ctx) : prev(tls_kv_ctx) {
+    tls_kv_ctx = ctx.get();
+}
+ArgusKvContextScope::~ArgusKvContextScope() {
+    tls_kv_ctx = prev;
+}
+
 bool argus_kv_tiers_requested() {
+    if (const ArgusConfig * p = argus_active_config_ptr()) {
+        return p->vram_auto || p->vram_bytes > 0;
+    }
     const ArgusConfig cfg = argus_get_config();
     return cfg.vram_auto || cfg.vram_bytes > 0;
 }
@@ -183,19 +311,28 @@ std::shared_ptr<void> argus_kv_register(const ggml_tensor * host, ggml_backend_d
     if (!host || !dev || host->ne[2] != 1 || host->nb[1] != ggml_row_size(host->type, host->ne[0])) {
         throw std::invalid_argument("ARGUS KV tiers need a single-stream KV tensor with packed rows");
     }
+    auto owner = lock_active_kv_shared();
+    if (!owner) { owner = fallback_kv_ctx_holder(); }
     {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        if (!registry.emplace(host, Entry{dev, nullptr, 0, 0, nullptr}).second) { throw std::logic_error("ARGUS KV tensor registered twice"); }
+        std::lock_guard<std::mutex> guard(owner->lock);
+        if (!owner->registry.emplace(host, Entry{dev, nullptr, 0, 0, nullptr}).second) {
+            throw std::logic_error("ARGUS KV tensor registered twice");
+        }
     }
-    return std::make_shared<Registration>(host);
+    {
+        std::lock_guard<std::mutex> g(owner_map_lock);
+        owner_map[host] = owner;
+    }
+    return std::make_shared<Registration>(host, owner);
 }
 
 void argus_kv_allocate_mirrors(size_t shared_bytes) {
-    std::lock_guard<std::mutex> guard(registry_lock);
-    const ArgusConfig cfg = argus_get_config();
+    ArgusKvContext * kctx = active_kv_ctx();
+    std::lock_guard<std::mutex> guard(kctx->lock);
+    const ArgusConfig cfg = kv_cfg_of(kctx);
     std::unordered_map<ggml_backend_dev_t, std::vector<std::pair<const ggml_tensor *, Entry *>>> pending;
     std::unordered_map<ggml_backend_dev_t, size_t> mirrored;
-    for (auto & [host, entry] : registry) {
+    for (auto & [host, entry] : kctx->registry) {
         if (entry.device) { mirrored[entry.dev] += ggml_nbytes(entry.device); }
         else { pending[entry.dev].emplace_back(host, &entry); }
     }
@@ -220,7 +357,6 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
                 const size_t alloc_1 = ggml_backend_buft_get_alloc_size(buft, probe);
                 if (alloc_1 > row_bytes) { trailing_pad = alloc_1 - row_bytes; }
             }
-            // One scratch row + device trailing padding (e.g. CUDA 512-elem quant pad) + alignment slack.
             fixed_overhead += row_bytes + trailing_pad + alignment;
             longest = std::max(longest, host->ne[1]);
         }
@@ -239,11 +375,10 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
         const int64_t fit = static_cast<int64_t>(usable_for_cells / bytes_per_cell);
         const int64_t cells = fit >= longest ? longest : std::max<int64_t>(0, fit / 256 * 256);
         const size_t shared = shared_bytes <= budget ? shared_bytes : 0;
-        // On stderr whatever the log level: runs can prove which tiers exist.
         auto & tel = argus_telemetry_state();
         tel.kv_total_cells.store(static_cast<uint64_t>(longest), std::memory_order_relaxed);
         tel.kv_budget_bytes.store(budget, std::memory_order_relaxed);
-        if (cells <= 0 || !allocate(dev, entries, cells, shared)) {
+        if (cells <= 0 || !allocate(kctx, dev, entries, cells, shared)) {
             tel.kv_mirror_cells.store(0, std::memory_order_relaxed);
             tel.kv_mirror_bytes.store(0, std::memory_order_relaxed);
             std::fprintf(stderr, "ARGUS KV tiers: no device mirror (budget %.1f MiB): host KV and K1 only\n",
@@ -259,39 +394,25 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
 }
 
 ggml_backend_buffer_t argus_kv_arena(size_t bytes) {
-    std::lock_guard<std::mutex> guard(registry_lock);
-    const auto allocation = arena.lock();
+    ArgusKvContext * kctx = active_kv_ctx();
+    std::lock_guard<std::mutex> guard(kctx->lock);
+    const auto allocation = kctx->arena.lock();
     return allocation && ggml_backend_buffer_get_size(allocation->buffer) >= bytes ? allocation->buffer : nullptr;
 }
 
 void argus_kv_mirrors_detach() {
-    std::lock_guard<std::mutex> guard(registry_lock);
-    detached = true;
+    ArgusKvContext * kctx = active_kv_ctx();
+    std::lock_guard<std::mutex> guard(kctx->lock);
+    kctx->detached = true;
 }
 
 void argus_kv_shutdown() {
-    std::vector<std::shared_ptr<Allocation>> to_free;
-    {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        to_free.reserve(registry.size());
-        for (auto & [host, entry] : registry) {
-            (void) host;
-            if (entry.allocation) {
-                to_free.push_back(std::move(entry.allocation));
-            }
-            entry.device = nullptr;
-            entry.cells = 0;
-            entry.active_cells = 0;
-        }
-        registry.clear();
-        arena.reset();
-        detached = false;
-    }
-    // Drop shared_ptr<Allocation> outside registry_lock while CUDA backend is still alive.
-    to_free.clear();
+    ArgusKvContext * kctx = active_kv_ctx();
+    kctx->shutdown();
 }
 
 void argus_kv_mirrors_attach() {
+    ArgusKvContext * kctx = active_kv_ctx();
     struct SyncItem {
         const ggml_tensor * host;
         ggml_tensor * device;
@@ -299,10 +420,10 @@ void argus_kv_mirrors_attach() {
     };
     std::vector<SyncItem> mirrors;
     {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        if (!detached) { return; }
-        detached = false;
-        for (const auto & [host, entry] : registry) {
+        std::lock_guard<std::mutex> guard(kctx->lock);
+        if (!kctx->detached) { return; }
+        kctx->detached = false;
+        for (const auto & [host, entry] : kctx->registry) {
             if (entry.device) {
                 const int64_t n_sync = std::min(entry.cells, entry.active_cells);
                 if (n_sync > 0) {
@@ -311,7 +432,6 @@ void argus_kv_mirrors_attach() {
             }
         }
     }
-    // Whatever used the arena overwrote the mirrors: restore only populated host rows [0, active_cells).
     for (const auto & item : mirrors) {
         sync_mirror_from_host(item.host, item.device, item.cells);
     }
@@ -333,23 +453,24 @@ ggml_backend_buffer_type_t argus_kv_host_buffer_type() {
 
 ggml_tensor * argus_kv_append(ggml_context * ctx, ggml_tensor * host, ggml_tensor * rows, ggml_tensor * indices,
                               int64_t n_kv, int64_t min_idx) {
+    ArgusKvContext * kctx = active_kv_ctx();
     Mirror mirror;
     {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        const auto it = registry.find(host);
-        if (it == registry.end() || !it->second.device) { return nullptr; }
+        std::lock_guard<std::mutex> guard(kctx->lock);
+        const auto it = kctx->registry.find(host);
+        if (it == kctx->registry.end() || !it->second.device) { return nullptr; }
         if (n_kv > 0) {
             it->second.active_cells = std::max(it->second.active_cells, std::min(it->second.cells, n_kv));
         } else {
-            // Fallback when caller does not supply n_kv (e.g. direct unit tests): conservatively track full mirror.
             it->second.active_cells = it->second.cells;
         }
-        if (detached) { return nullptr; }
+        if (kctx->detached) { return nullptr; }
         mirror = {it->second.device, it->second.cells};
     }
 #if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
-    const bool decode_batch = rows->ne[1] <= argus_k1_max_tokens();
-    const bool mirror_prefill = argus_get_config().prefill_on_gpu && n_kv > 0 && n_kv <= mirror.cells;
+    const ArgusConfig cfg = kv_cfg_of(kctx);
+    const bool decode_batch = rows->ne[1] <= cfg.k1_max_tokens;
+    const bool mirror_prefill = cfg.prefill_on_gpu && n_kv > 0 && n_kv <= mirror.cells;
     if (host->buffer && ggml_backend_buffer_get_type(host->buffer) == ggml_backend_cuda_host_buffer_type() &&
         (decode_batch || mirror_prefill)) {
         if (ggml_tensor * appended = argus_ggml_cuda_tier_append(ctx, mirror.device, rows, indices, host)) { return appended; }
@@ -362,7 +483,6 @@ ggml_tensor * argus_kv_append(ggml_context * ctx, ggml_tensor * host, ggml_tenso
     if (indices->type != GGML_TYPE_I64 && indices->type != GGML_TYPE_I32) {
         throw std::runtime_error("ARGUS KV mirror: unsupported row index type");
     }
-    // Depending on `stored` orders the mirror write after the host write.
     ggml_tensor * args[] = {indices, stored};
     ggml_tensor * clamped = ggml_custom_4d(ctx, GGML_TYPE_I64, indices->ne[0], 1, 1, 1, args, 2, clamp_rows, 1,
                                            reinterpret_cast<void *>(static_cast<intptr_t>(mirror.cells)));
@@ -371,11 +491,12 @@ ggml_tensor * argus_kv_append(ggml_context * ctx, ggml_tensor * host, ggml_tenso
 
 bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, ggml_tensor * & k, ggml_tensor * & v,
                                    bool unsupported_features) {
-    // Pure GGML view path: works across CUDA, ROCm/HIP, and Vulkan whenever device mirrors exist.
+    ArgusKvContext * kctx = active_kv_ctx();
+    const ArgusConfig cfg = kv_cfg_of(kctx);
     Mirror keys, values;
-    if (unsupported_features || !argus_get_config().prefill_on_gpu || q->ne[2] <= argus_k1_max_tokens() ||
+    if (unsupported_features || !cfg.prefill_on_gpu || q->ne[2] <= cfg.k1_max_tokens ||
         !k || !v || !k->view_src || !v->view_src || k->view_offs != 0 || v->view_offs != 0 ||
-        k->ne[3] != 1 || v->ne[3] != 1 || !find(k->view_src, keys) || !find(v->view_src, values) ||
+        k->ne[3] != 1 || v->ne[3] != 1 || !find(kctx, k->view_src, keys) || !find(kctx, v->view_src, values) ||
         k->ne[2] > keys.cells || v->ne[2] > values.cells) {
         return false;
     }
@@ -388,13 +509,15 @@ bool argus_kv_prefill_mirror_views(ggml_context * ctx, const ggml_tensor * q, gg
 
 void argus_kv_mirror_refresh(const ggml_tensor * host) {
     const ggml_tensor * base = (host && host->view_src) ? host->view_src : host;
+    auto owner = owner_for_tensor(base);
+    if (!owner) { return; }
     Mirror mirror;
     {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        const auto it = registry.find(base);
-        if (it == registry.end() || !it->second.device) { return; }
+        std::lock_guard<std::mutex> guard(owner->lock);
+        const auto it = owner->registry.find(base);
+        if (it == owner->registry.end() || !it->second.device) { return; }
         it->second.active_cells = it->second.cells;
-        if (detached) { return; }
+        if (owner->detached) { return; }
         mirror = {it->second.device, it->second.cells};
     }
     sync_mirror_from_host(base, mirror.device, mirror.cells);
@@ -402,15 +525,17 @@ void argus_kv_mirror_refresh(const ggml_tensor * host) {
 
 void argus_kv_mirror_clear(const ggml_tensor * host) {
     const ggml_tensor * base = (host && host->view_src) ? host->view_src : host;
+    auto owner = owner_for_tensor(base);
+    if (!owner) { return; }
     Mirror mirror;
     int64_t prev_active = 0;
     {
-        std::lock_guard<std::mutex> guard(registry_lock);
-        const auto it = registry.find(base);
-        if (it == registry.end() || !it->second.device) { return; }
+        std::lock_guard<std::mutex> guard(owner->lock);
+        const auto it = owner->registry.find(base);
+        if (it == owner->registry.end() || !it->second.device) { return; }
         prev_active = std::min(it->second.cells, it->second.active_cells);
         it->second.active_cells = 0;
-        if (detached || prev_active <= 0) { return; }
+        if (owner->detached || prev_active <= 0) { return; }
         mirror = {it->second.device, prev_active};
     }
     sync_mirror_from_host(base, mirror.device, mirror.cells);
@@ -442,17 +567,17 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
                                         ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_tensor * mask,
                                         bool unsupported_features, float scale, ggml_tensor * sinks) {
 #if defined(ARGUS_CUDA) || defined(ARGUS_HIP)
+    ArgusKvContext * kctx = active_kv_ctx();
+    const ArgusConfig cfg = kv_cfg_of(kctx);
     Mirror keys, values;
-    if (unsupported_features || !mask || !k->view_src || !v->view_src || q->ne[2] > argus_k1_max_tokens() ||
-        k->ne[3] != 1 || v->ne[3] != 1 || !cuda_backend(sched) || !find(k->view_src, keys) || !find(v->view_src, values)) {
+    if (unsupported_features || !mask || !k->view_src || !v->view_src || q->ne[2] > cfg.k1_max_tokens ||
+        k->ne[3] != 1 || v->ne[3] != 1 || !cuda_backend(sched) || !find(kctx, k->view_src, keys) || !find(kctx, v->view_src, values)) {
         return nullptr;
     }
     const int64_t n_kv = k->ne[2], mirror_cells = std::min({keys.cells, values.cells, n_kv});
-    // A mirror row is one cell (all heads) in the mirror's type: the host's blocks, or F16.
     const size_t k_nb1 = ggml_row_size(keys.device->type, k->ne[0]), k_nb2 = keys.device->nb[1];
     const size_t v_nb1 = ggml_row_size(values.device->type, v->ne[0]), v_nb2 = values.device->nb[1];
     const size_t cell_bytes = static_cast<size_t>(k->ne[1]) * k_nb1 + static_cast<size_t>(v->ne[1]) * v_nb1;
-    const ArgusConfig cfg = argus_get_config();
     const ArgusHeaPlan plan = argus_plan_hea_step(
         n_kv, mirror_cells, cell_bytes, static_cast<int>(keys.device->type),
         cfg.hea_parallel, cfg.hea_parallel_explicit && cfg.hea_parallel,
@@ -544,7 +669,10 @@ ggml_tensor * argus_kv_tiered_attention(ggml_context * ctx, ggml_backend_sched_t
 bool argus_kv_managed() { return argus_k1_enabled() || argus_kv_tiers_requested(); }
 
 bool argus_kv_prefill_on_gpu(const ggml_tensor * k, int64_t n_tokens) {
-    if (!argus_get_config().prefill_on_gpu) { return false; }
+    const ArgusConfig * p = argus_active_config_ptr();
+    const bool prefill_gpu = p ? p->prefill_on_gpu : argus_get_config().prefill_on_gpu;
+    if (!prefill_gpu) { return false; }
+    const int64_t max_tok = p ? p->k1_max_tokens : argus_k1_max_tokens();
     const ggml_tensor * storage = k->view_src ? k->view_src : k;
-    return n_tokens > argus_k1_max_tokens() && storage->buffer && ggml_backend_buffer_is_host(storage->buffer);
+    return n_tokens > max_tok && storage->buffer && ggml_backend_buffer_is_host(storage->buffer);
 }

@@ -364,10 +364,12 @@ void attend_chunk(const ArgusK1Problem & p, int64_t c0, int64_t c1, float * part
 }
 
 bool k1_enabled() {
+    if (const ArgusConfig * p = argus_active_config_ptr()) { return p->k1_enabled; }
     return argus_get_config().k1_enabled;
 }
 
 int64_t max_tokens() {
+    if (const ArgusConfig * p = argus_active_config_ptr()) { return p->k1_max_tokens; }
     return argus_get_config().k1_max_tokens;
 }
 

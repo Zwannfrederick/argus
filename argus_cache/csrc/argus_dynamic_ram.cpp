@@ -58,6 +58,8 @@ std::string moe_vma_path;
 std::atomic<int> moe_pinned_layers{-1};
 std::atomic<int64_t> last_rebalance_ms{0};
 std::atomic<int> active_decodes{0};
+std::atomic<bool> cached_dynamic_ram{true};
+std::atomic<size_t> cached_ram_reserve_bytes{size_t(3456) << 20};
 
 bool find_regular_file_vma(const void * ptr, uintptr_t & out_s, uintptr_t & out_e, off_t & out_off, std::string & out_path) {
 #ifdef __linux__
@@ -251,10 +253,9 @@ void warm_layer_active_pages(int slot_idx) {
 void rebalance_ram_locked(bool force) {
 #ifdef __linux__
     if (!moe_is_file_mapped || moe_pin_order.empty()) { return; }
-    const ArgusConfig cfg = argus_get_config();
-    if (!cfg.dynamic_ram) { return; }
+    if (!cached_dynamic_ram.load(std::memory_order_relaxed)) { return; }
     const size_t avail = query_mem_available_bytes();
-    const size_t reserve = cfg.ram_reserve_bytes;
+    const size_t reserve = cached_ram_reserve_bytes.load(std::memory_order_relaxed);
     const size_t usable = (avail > reserve) ? (avail - reserve) : 0;
 
     const int n_ordered = static_cast<int>(moe_pin_order.size());
@@ -348,7 +349,7 @@ struct DynamicRamWatchdog {
                 wlk.unlock();
                 if (moe_is_file_mapped && moe_pinned_layers.load(std::memory_order_relaxed) >= 0) {
                     const bool busy = active_decodes.load(std::memory_order_relaxed) > 0;
-                    if (!busy || query_mem_available_bytes() < (argus_get_config().ram_reserve_bytes * 3) / 4) {
+                    if (!busy || query_mem_available_bytes() < (cached_ram_reserve_bytes.load(std::memory_order_relaxed) * 3) / 4) {
                         std::unique_lock<std::mutex> mlk(moe_lock, std::try_to_lock);
                         if (mlk.owns_lock()) { rebalance_ram_locked(false); }
                     }
@@ -520,7 +521,9 @@ void argus_expert_cache_prepare_p3() {
 
 void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_layer,
                                  int loop_start, int loop_end, int loop_count) {
-    const ArgusConfig cfg = argus_get_config();
+    const ArgusConfig cfg = argus_active_config();
+    cached_dynamic_ram.store(cfg.dynamic_ram, std::memory_order_relaxed);
+    cached_ram_reserve_bytes.store(cfg.ram_reserve_bytes, std::memory_order_relaxed);
     bool start_watchdog = false;
     {
         std::lock_guard<std::mutex> guard(moe_lock);
