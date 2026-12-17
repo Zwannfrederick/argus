@@ -15,6 +15,7 @@ We intentionally avoid inventing formal steering committees before the contribut
 - **Routine fixes, tests, and documentation:** Reviewed directly via Pull Request against CI checks (`ci-gate`).
 - **Architectural, C99 ABI, or dependency changes:** Proposed through an Architecture RFC issue using [`docs/rfc/0000-template.md`](docs/rfc/0000-template.md) before implementation.
 - **Performance and correctness standards:** Claims require reproducible evidence and differential verification (see [Benchmark Methodology](docs/benchmarks/methodology.md)).
+- **Equal review standards & maintainer review rights:** Human-written, AI-assisted, and AI-generated PRs are evaluated under identical technical and verification criteria without automated AI detectors; maintainers may request changes or close unverified, unexplained, or non-compliant PRs per [AI_POLICY.md](AI_POLICY.md).
 
 ## Growing the Maintainer Team
 
