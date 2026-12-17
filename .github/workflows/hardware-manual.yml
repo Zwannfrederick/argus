@@ -1,0 +1,35 @@
+# Manual-only hardware verification workflow (NEVER auto-runs on public PRs).
+# Honestly reports NOT TESTED / SKIPPED when run on a GPU-less hosted runner.
+name: hardware-manual
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: "Target runner label (default ubuntu-latest; self-hosted GPU runners require maintainer dispatch)"
+        required: false
+        default: "ubuntu-latest"
+
+permissions:
+  contents: read
+
+jobs:
+  hardware-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Detect physical accelerators honestly (never fake GPU PASS)
+        run: |
+          set -euo pipefail
+          if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+            echo "VERIFIED: NVIDIA GPU detected:"
+            nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+          elif command -v rocminfo >/dev/null 2>&1; then
+            echo "VERIFIED: ROCm runtime detected"
+          else
+            echo "STATUS: NOT TESTED (SKIPPED) — No physical GPU present on this hosted runner."
+            echo "GPU runtime tests must be executed on real hardware and logged under docs/measurements/."
+          fi

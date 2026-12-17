@@ -1,0 +1,47 @@
+name: Hardware Compatibility Report
+description: Share verified test or benchmark results on a GPU, APU, CPU, or OS configuration.
+title: "[Hardware]: "
+labels: ["type: hardware", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Community hardware reports expand our verified hardware matrix!
+        Generate an anonymized report with `zwaan bench --hardware-only --markdown` (do not include private tokens, hostnames, or proprietary models).
+  - type: input
+    id: device
+    attributes:
+      label: Primary Accelerator / CPU
+      placeholder: "e.g. AMD Radeon RX 7900 XTX 24 GB (ROCm 6.3) or NVIDIA RTX 4060 8 GB (CUDA 12.6)"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Compute Backend
+      options:
+        - "CUDA"
+        - "ROCm / HIP"
+        - "Vulkan"
+        - "CPU only"
+        - "Metal"
+        - "Other"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Overall Result
+      options:
+        - "Pass (build + inference verified)"
+        - "Partial (compile or discovery works, runtime issue)"
+        - "Fail (build or runtime failure)"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Anonymized Hardware & Benchmark Output
+      description: Paste `zwaan bench --hardware-only --markdown` or `zwaan doctor --json` plus model/quant/KV/tok-s measurements if run.
+    validations:
+      required: true

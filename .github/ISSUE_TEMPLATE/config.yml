@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report Only)
+    url: https://github.com/zwaan-labs/zwaan-inference/blob/main/SECURITY.md
+    about: Never open a public issue for security bugs — follow SECURITY.md instead.
+  - name: Questions & General Discussion (Q&A)
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions/categories/q-a
+    about: Ask usage, configuration, or tuning questions in GitHub Discussions.
+  - name: Ideas & Show and Tell
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions
+    about: Share ideas, experiments, or hardware notes with the community.

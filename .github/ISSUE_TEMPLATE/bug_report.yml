@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a reproducible crash, correctness mismatch, memory leak, or unexpected behavior.
+title: "[Bug]: "
+labels: ["type: bug", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. **Do not include API tokens, private prompts, personal paths, or proprietary model weights.**
+        For security vulnerabilities, stop and follow [SECURITY.md](https://github.com/zwaan-labs/zwaan-inference/blob/main/SECURITY.md).
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the failure and expected behavior.
+    validations:
+      required: true
+  - type: dropdown
+    id: execution_mode
+    attributes:
+      label: Execution Mode
+      options:
+        - "Native in-process (--engine inprocess --engine-backend native)"
+        - "Reference in-process (--engine inprocess --engine-backend reference)"
+        - "Reference subprocess (--engine subprocess)"
+        - "C99 ABI consumer (include/zwaan_engine.h)"
+        - "CLI / Daemon / Python SDK"
+        - "Build / Packaging"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps & Exact Command
+      description: Exact flags, environment variables, and minimal prompt or fixture.
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Hardware & Software Environment
+      description: OS, kernel, GPU model & VRAM, driver/CUDA/ROCm/Vulkan version, RAM, commit SHA or release tag, and anonymized `zwaan doctor --json` output.
+      placeholder: |
+        - Commit / Version:
+        - OS / Kernel:
+        - CPU / RAM:
+        - GPU / Driver / Backend:
+        - Model (GGUF arch, quant, KV dtype, context):
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Error Output
+      description: Paste sanitized logs or error status codes (strip tokens and private paths).
+      render: text

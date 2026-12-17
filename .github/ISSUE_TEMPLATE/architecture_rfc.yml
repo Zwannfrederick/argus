@@ -1,0 +1,39 @@
+name: Architecture RFC
+description: Propose a major architectural change, C99 ABI update, memory subsystem change, or new dependency.
+title: "[RFC]: "
+labels: ["type: rfc", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form before opening large refactors, changing `include/zwaan_engine.h`, or introducing dependencies.
+        See [`docs/rfc/0000-template.md`](https://github.com/zwaan-labs/zwaan-inference/blob/main/docs/rfc/0000-template.md) for full sections.
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation & Non-Goals
+      description: Why does this change need to exist, and what is explicitly out of scope?
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Design & Ownership Model
+      description: Data structures, ABI/API boundary impact, memory ownership, lifetime, and thread safety.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Correctness, Safety & Benchmark Verification Plan
+      description: How will differential parity, rollback/OOM safety, and cold/warm performance be verified?
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Architectural Invariants
+      options:
+        - label: Preserves zero `llama_*`/`ggml_*` leakage in `include/zwaan_engine.h`
+        - label: Preserves zero `libllama` linkage in `libzwaan_native_*`
+        - label: Avoids hardcoded GPU/model name dispatch

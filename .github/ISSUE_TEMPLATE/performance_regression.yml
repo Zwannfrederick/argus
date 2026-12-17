@@ -1,0 +1,46 @@
+name: Performance Regression
+description: Report a measurable latency, throughput, or memory regression between revisions or backends.
+title: "[Perf]: "
+labels: ["type: perf", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please separate **cold** (dropped page-cache) and **warm** runs, keep configurations matched, and disclose any thermal/swap outliers.
+        Strip personal paths, tokens, or proprietary prompts before posting.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Regression Summary
+      description: Baseline commit/backend vs. candidate commit/backend and measured delta.
+    validations:
+      required: true
+  - type: dropdown
+    id: cache_state
+    attributes:
+      label: Cache Regime Measured
+      options:
+        - "Both cold and warm (separate)"
+        - "Warm RAM-resident only"
+        - "Cold disk/page-cache only"
+    validations:
+      required: true
+  - type: textarea
+    id: metrics
+    attributes:
+      label: Paired Measurements (Median, Range, Memory)
+      description: Include at least 3 trials per arm if possible (load ms, TTFT, prefill tok/s, decode tok/s, peak VRAM/RAM, output hash match).
+      placeholder: |
+        Baseline (<commit/arm>):
+        Candidate (<commit/arm>):
+        Delta:
+        Correctness / Output Hash Match:
+    validations:
+      required: true
+  - type: textarea
+    id: hardware_model
+    attributes:
+      label: Hardware, Model & Exact Command
+      description: GPU/VRAM, CPU/RAM, driver, model GGUF quant/SHA256, KV dtype, context, and full CLI flags.
+    validations:
+      required: true

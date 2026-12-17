@@ -1,0 +1,24 @@
+name: Documentation
+description: Report unclear, outdated, or missing documentation, examples, or translations.
+title: "[Docs]: "
+labels: ["type: docs", "status: needs-triage"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Affected File or Section
+      placeholder: "e.g. README.md, docs/installation/building-from-source.md, README_TR.md"
+    validations:
+      required: true
+  - type: textarea
+    id: issue
+    attributes:
+      label: What Is Unclear, Missing, or Incorrect?
+      description: Explain what you expected to find and what was confusing or inaccurate.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested Improvement
+      description: Optional proposed wording or link.
