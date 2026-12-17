@@ -547,22 +547,40 @@ async fn main() {
             max_tokens,
             url,
             api_token,
+            engine,
+            model,
         } => {
             let cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
-            let daemon_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
-            chat::run_chat(chat::ChatOptions {
-                daemon_url,
-                api_token: api_token.or(cfg.api_token),
-                prompt,
-                system,
-                temperature: temp,
-                routing,
-                moe_top_k,
-                lora_id: lora,
-                thinking: think,
-                max_tokens,
-            })
-            .await
+            let eff_engine = engine
+                .as_deref()
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| cfg.engine_mode.clone());
+            if eff_engine == "inprocess" && url.is_none() {
+                let model_path = model.or_else(|| cfg.llama_server_model.clone().map(PathBuf::from));
+                chat::run_chat_inprocess(
+                    &cfg,
+                    model_path,
+                    prompt,
+                    system,
+                    temp as f32,
+                    max_tokens,
+                )
+            } else {
+                let daemon_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
+                chat::run_chat(chat::ChatOptions {
+                    daemon_url,
+                    api_token: api_token.or(cfg.api_token),
+                    prompt,
+                    system,
+                    temperature: temp,
+                    routing,
+                    moe_top_k,
+                    lora_id: lora,
+                    thinking: think,
+                    max_tokens,
+                })
+                .await
+            }
         }
 
         Commands::Stop => {
@@ -625,6 +643,7 @@ async fn main() {
             wait,
             wait_timeout,
             foreground,
+            engine,
         } => {
             if let Some(existing_pid) = read_live_pid(&rt_dir.join("gateway.pid")) {
                 eprintln!(
@@ -732,6 +751,9 @@ async fn main() {
             if let Some(ps) = poll_secs {
                 cfg.telemetry_poll_secs = ps;
             }
+            if let Some(eng) = engine {
+                cfg.engine_mode = eng.to_ascii_lowercase();
+            }
             if let Err(e) = cfg.save_atomic(&cfg_path) {
                 eprintln!("Config kaydedilemedi: {e}");
                 std::process::exit(1);
@@ -741,6 +763,8 @@ async fn main() {
             if foreground {
                 let status = Command::new(&daemon_bin)
                     .arg("--manage-backend")
+                    .arg("--engine")
+                    .arg(&cfg.engine_mode)
                     .arg("--config")
                     .arg(&cfg_path)
                     .arg("--runtime-dir")

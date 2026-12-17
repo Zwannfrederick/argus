@@ -64,6 +64,7 @@ pub const LAZY_MODES: &[&str] = &["auto", "on", "off"];
 pub const TUNING_MODES: &[&str] = &["safe", "fast", "comprehensive"];
 pub const QUALITY_MODES: &[&str] = &["exact", "balanced_kv", "fast_k"];
 pub const NUMA_POLICIES: &[&str] = &["distribute", "isolate", "numactl"];
+pub const ENGINE_MODES: &[&str] = &["subprocess", "inprocess"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -241,6 +242,8 @@ pub struct ArgusConfig {
     pub numa_policy: Option<String>,
     /// Optional custom path for universal `calibration_store.json`.
     pub calibration_store_path: Option<String>,
+    /// Execution engine transport (`subprocess` = managed `llama-server` [default], `inprocess` = direct `libargus_engine`).
+    pub engine_mode: String,
 }
 
 impl Default for ArgusConfig {
@@ -321,6 +324,7 @@ impl Default for ArgusConfig {
             cpu_affinity: None,
             numa_policy: None,
             calibration_store_path: None,
+            engine_mode: "subprocess".into(),
         }
     }
 }
@@ -577,6 +581,13 @@ impl ArgusConfig {
         if let Some(ref cs) = self.calibration_store_path {
             validate_safe_path_str(cs, "calibration_store_path", false)?;
         }
+        if !ENGINE_MODES.contains(&self.engine_mode.as_str()) {
+            return Err(ArgusError::InvalidConfig(format!(
+                "engine_mode must be one of {}; got {:?}",
+                ENGINE_MODES.join(", "),
+                self.engine_mode
+            )));
+        }
         Ok(())
     }
 
@@ -632,6 +643,9 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("ARGUS_VRAM_PROFILE") {
             self.vram_profile = v;
+        }
+        if let Some(v) = non_empty("ARGUS_ENGINE_MODE") {
+            self.engine_mode = v.to_ascii_lowercase();
         }
         if let Some(v) = non_empty("ARGUS_UBATCH_SIZE") {
             self.ubatch_size = Some(v.parse::<u32>().map_err(|_| {

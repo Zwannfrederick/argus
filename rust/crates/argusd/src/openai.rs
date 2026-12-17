@@ -175,6 +175,23 @@ async fn resolve_active_model_entries(state: &AppState) -> Vec<Value> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    if let Some(ref rt) = state.inprocess {
+        let st = rt.status().await;
+        if st.ready && !st.model_name.is_empty() {
+            return vec![json!({
+                "id": st.model_name,
+                "object": "model",
+                "created": created,
+                "owned_by": "argus",
+                "meta": {
+                    "engine_mode": "inprocess",
+                    "n_ctx": st.n_ctx,
+                    "model_path": st.model_path,
+                }
+            })];
+        }
+        return Vec::new();
+    }
     if let Ok(r) = state
         .client
         .get(format!("{}/v1/models", state.upstream_base))
@@ -615,6 +632,18 @@ pub async fn v1_chat_completions(
         Ok(p) => p,
         Err(resp) => return resp,
     };
+    if let Some(ref rt) = state.inprocess {
+        return crate::inprocess_http::handle_openai_inprocess(
+            state.clone(),
+            rt.clone(),
+            obj,
+            true,
+            stream_mode,
+            include_usage,
+            permit,
+        )
+        .await;
+    }
     let url = format!("{}/chat/completions", state.upstream_v1);
     forward_openai_json_or_sse(
         state,
@@ -674,6 +703,18 @@ pub async fn v1_completions(State(state): State<AppState>, Json(body): Json<Valu
         Ok(p) => p,
         Err(resp) => return resp,
     };
+    if let Some(ref rt) = state.inprocess {
+        return crate::inprocess_http::handle_openai_inprocess(
+            state.clone(),
+            rt.clone(),
+            obj,
+            false,
+            stream_mode,
+            include_usage,
+            permit,
+        )
+        .await;
+    }
     let url = format!("{}/completions", state.upstream_v1);
     forward_openai_json_or_sse(
         state,

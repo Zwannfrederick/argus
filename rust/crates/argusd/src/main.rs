@@ -41,6 +41,9 @@ struct Cli {
     /// Emit structured JSON logs.
     #[arg(long, default_value_t = false)]
     json_logs: bool,
+    /// Execution engine transport (`subprocess` = managed llama-server [default], `inprocess` = libargus_engine).
+    #[arg(long)]
+    engine: Option<String>,
 }
 
 fn init_tracing(json_logs: bool) {
@@ -99,6 +102,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ps) = cli.poll_secs {
         cfg.telemetry_poll_secs = ps;
     }
+    if let Some(eng) = cli.engine {
+        cfg.engine_mode = eng.to_ascii_lowercase();
+    }
     cfg.validate()?;
 
     let upstream_v1 = cli
@@ -122,14 +128,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         switch_ready_timeout: Duration::from_secs(120),
     });
 
-    if cli.manage_backend {
+    let is_inprocess = cfg.engine_mode == "inprocess";
+    if cli.manage_backend && !is_inprocess {
         state.supervisor.cleanup_orphan_pid();
     }
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     state.spawn_telemetry_poller(shutdown_rx.clone());
 
-    if cli.manage_backend && cfg.llama_server_model.is_some() {
+    if let Some(ref rt) = state.inprocess {
+        if cfg.llama_server_model.is_some() {
+            let boot_state = state.clone();
+            let boot_rt = rt.clone();
+            let boot_cfg = cfg.clone();
+            let boot_shutdown = shutdown_rx.clone();
+            tokio::spawn(async move {
+                let _switch_guard = boot_state.switch_lock.lock().await;
+                if *boot_shutdown.borrow() {
+                    return;
+                }
+                let initial_tel = tokio::task::spawn_blocking(|| collect_host_telemetry(true))
+                    .await
+                    .unwrap_or_else(|_| argus_core::telemetry::HostTelemetry {
+                        gpu: argus_core::telemetry::GpuTelemetry::cpu_only(),
+                        ram: argus_core::telemetry::read_ram_metrics(),
+                        cpu: argus_core::telemetry::detect_cpu_features(),
+                    });
+                *boot_state.telemetry.write().await = initial_tel.clone();
+                match boot_rt
+                    .load_from_config(
+                        &boot_cfg,
+                        &initial_tel.gpu,
+                        initial_tel.ram.as_ref().map(|r| r.available_mib),
+                        boot_state.repo_root.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(summary) => info!(summary = %summary, "in-process engine ready"),
+                    Err(err) => error!(error = %err, "initial in-process model load failed"),
+                }
+            });
+        }
+    } else if cli.manage_backend && cfg.llama_server_model.is_some() {
         state.supervisor.mark_starting().await;
         let boot_state = state.clone();
         let boot_cfg = cfg.clone();
@@ -200,6 +240,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         warn!("received shutdown signal; draining active work and stopping backend");
         shutdown_state.trigger_cancel();
         let _ = shutdown_tx.send(true);
+        if let Some(ref rt) = shutdown_state.inprocess {
+            rt.unload().await;
+        }
         shutdown_state.supervisor.shutdown().await;
     };
 

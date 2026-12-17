@@ -96,6 +96,9 @@ pub enum Commands {
         wait_timeout: u64,
         #[arg(long, default_value_t = false)]
         foreground: bool,
+        /// Execution engine transport (`subprocess` = managed llama-server [default], `inprocess` = direct libargus_engine).
+        #[arg(long)]
+        engine: Option<String>,
     },
     /// Stop running ARGUS daemon and backend cleanly.
     Stop,
@@ -295,6 +298,12 @@ pub enum Commands {
         url: Option<String>,
         #[arg(long, env = "ARGUS_API_TOKEN")]
         api_token: Option<String>,
+        /// Execution engine (`subprocess` = talk to argusd [default], `inprocess` = direct libargus_engine).
+        #[arg(long)]
+        engine: Option<String>,
+        /// Direct GGUF model path when using `argus chat --engine inprocess`.
+        #[arg(long)]
+        model: Option<PathBuf>,
     },
     /// List discovered local GGUF models.
     #[command(visible_alias = "ls")]

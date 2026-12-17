@@ -317,3 +317,184 @@ pub async fn run_chat(opts: ChatOptions) -> i32 {
     }
     0
 }
+
+/// Direct one-shot in-process chat via `libargus_engine` (spawns zero `llama-server` subprocesses).
+pub fn run_chat_inprocess(
+    cfg: &argus_core::config::ArgusConfig,
+    model_path: Option<std::path::PathBuf>,
+    prompt: Vec<String>,
+    system: Option<String>,
+    temperature: f32,
+    max_tokens: u32,
+) -> i32 {
+    use argus_core::config::AUTO_NUM_CTX;
+    use argus_core::engine::{
+        ChatMessage, ContextParams, EngineParams, KvDtype, ModelParams, NativeEngine,
+        SamplingParams, StreamTextFilter,
+    };
+
+    let Some(path) = model_path else {
+        eprintln!("In-process chat için --model <gguf> veya config.json içinde model gerekli.");
+        return 1;
+    };
+    let user_text = prompt.join(" ");
+    if user_text.trim().is_empty() {
+        eprintln!("In-process chat için bir prompt metni verin.");
+        return 1;
+    }
+
+    let engine = match NativeEngine::open(&EngineParams {
+        quiet_logs: true,
+        enable_timing: false,
+    }) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("libargus_engine yüklenemedi: {e}");
+            return 1;
+        }
+    };
+    let mut plan_cfg = cfg.clone();
+    plan_cfg.llama_server_model = Some(path.to_string_lossy().into_owned());
+    let tel = argus_core::telemetry::collect_host_telemetry(true);
+    let launch_plan = argus_core::command::plan_llama_server_launch(
+        &plan_cfg,
+        &tel.gpu,
+        tel.ram.as_ref().map(|r| r.available_mib),
+        None,
+    )
+    .ok();
+    let pl = launch_plan.as_ref().and_then(|lp| lp.placement.as_ref());
+    let pci_bus_id = tel
+        .gpu
+        .select_gpu(plan_cfg.gpu_device.as_deref(), None)
+        .map(|g| g.bus_id.clone())
+        .filter(|s| !s.is_empty());
+
+    let model = match engine.load_model(
+        &path,
+        &ModelParams {
+            n_gpu_layers: pl
+                .map(|p| p.n_gpu_layers)
+                .unwrap_or_else(|| cfg.n_gpu_layers.unwrap_or(99)),
+            n_cpu_moe: pl
+                .and_then(|p| p.n_cpu_moe)
+                .map(|v| v as i32)
+                .unwrap_or_else(|| cfg.n_cpu_moe.map(|v| v as i32).unwrap_or(-1)),
+            no_host: pl.map(|p| p.no_host).unwrap_or(false),
+            pci_bus_id: pci_bus_id.clone(),
+            tensor_overrides: pl.map(|p| p.tensor_overrides.clone()).unwrap_or_default(),
+            ..ModelParams::default()
+        },
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Model yüklenemedi: {e}");
+            return 1;
+        }
+    };
+    let eff_kv = launch_plan
+        .as_ref()
+        .and_then(|lp| lp.effective_memory_config.as_ref())
+        .map(|e| e.kv_cache_type.as_str())
+        .unwrap_or(cfg.kv_cache_type.as_str());
+    let kv = KvDtype::parse(eff_kv);
+    let eff_ctx = launch_plan
+        .as_ref()
+        .and_then(|lp| lp.effective_memory_config.as_ref())
+        .map(|e| e.num_ctx)
+        .unwrap_or(if cfg.num_ctx == AUTO_NUM_CTX {
+            8192
+        } else {
+            cfg.num_ctx.max(512)
+        });
+    let mut ctx = match model.create_context(&ContextParams {
+        n_ctx: eff_ctx.max(512),
+        n_batch: cfg.batch_size.unwrap_or(eff_ctx.clamp(512, 4096)),
+        n_ubatch: cfg.ubatch_size.unwrap_or(512),
+        kv_offload: pl.map(|p| p.kv_offload).unwrap_or(true),
+        kv_type_k: kv,
+        kv_type_v: kv,
+        p3_buffers: pl.map(|p| u32::from(p.p3_buffers)).unwrap_or(0),
+        pci_bus_id,
+        ..ContextParams::default()
+    }) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Context oluşturulamadı: {e}");
+            return 1;
+        }
+    };
+
+    let mut msgs = Vec::new();
+    if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+        msgs.push(ChatMessage {
+            role: "system".into(),
+            content: sys,
+        });
+    }
+    msgs.push(ChatMessage {
+        role: "user".into(),
+        content: user_text,
+    });
+    let rendered = model
+        .apply_chat_template(None, &msgs, true)
+        .unwrap_or_else(|_| format!("user: {}\nassistant: ", msgs.last().unwrap().content));
+    let toks = match model.tokenize(&rendered, true, true) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Tokenize hatası: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = ctx.eval_prefill(0, &toks, 0, true) {
+        eprintln!("Prefill hatası: {e}");
+        return 1;
+    }
+
+    let sp = SamplingParams {
+        temperature,
+        ..SamplingParams::default()
+    };
+    let mut filter = StreamTextFilter::default();
+    let mut recent = Vec::new();
+    let mut pos = toks.len() as i32;
+    let t0 = Instant::now();
+    for step in 0..max_tokens {
+        let tok = match ctx.sample_next(-1, &sp, &recent) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("\nSample hatası: {e}");
+                return 1;
+            }
+        };
+        if model.is_eog(tok) {
+            break;
+        }
+        recent.push(tok);
+        if let Ok(bytes) = model.token_to_piece_bytes(tok, false) {
+            let chunk = filter.push_bytes(&bytes);
+            if !chunk.is_empty() {
+                print!("{chunk}");
+                let _ = io::stdout().flush();
+            }
+        }
+        if step + 1 < max_tokens {
+            if let Err(e) = ctx.eval_decode(0, tok, pos, true) {
+                eprintln!("\nDecode hatası: {e}");
+                return 1;
+            }
+            pos += 1;
+        }
+    }
+    let tail = filter.finish();
+    if !tail.is_empty() {
+        print!("{tail}");
+    }
+    println!(
+        "\n[inprocess: {} prompt + {} gen tok, {:.2}s]",
+        toks.len(),
+        recent.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    0
+}

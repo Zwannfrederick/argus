@@ -189,6 +189,15 @@ pub async fn api_chat(State(state): State<AppState>, Json(req): Json<ChatReq>) -
                 .into_response();
         }
     };
+    if let Some(ref rt) = state.inprocess {
+        return crate::inprocess_http::handle_api_chat_inprocess(
+            state.clone(),
+            rt.clone(),
+            req,
+            permit,
+        )
+        .await;
+    }
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let cancel_rx = state.cancel_tx.subscribe();

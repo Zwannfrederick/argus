@@ -25,8 +25,10 @@ use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 use tracing::{error, info, warn};
 
+use crate::api_ops::{api_get_loras, api_profile, api_profile_reset, api_set_loras};
 use crate::cache::MetadataCache;
 use crate::chat_proxy::{api_chat, api_chat_stop};
+use crate::inprocess::InProcessRuntime;
 use crate::openai::{
     openai_error, v1_chat_completions, v1_completions, v1_embeddings, v1_model_by_id, v1_models,
 };
@@ -55,6 +57,7 @@ pub struct AppState {
     pub upstream_base: String,
     pub client: reqwest::Client,
     pub supervisor: Arc<ProcessSupervisor>,
+    pub inprocess: Option<Arc<InProcessRuntime>>,
     pub telemetry: Arc<RwLock<HostTelemetry>>,
     pub hardware_profile: Arc<HardwareProfile>,
     pub queue_permits: Arc<Semaphore>,
@@ -79,11 +82,13 @@ impl AppState {
             ram: argus_core::telemetry::read_ram_metrics(),
             cpu: detect_cpu_features(),
         };
+        let is_inprocess = opts.config.engine_mode == "inprocess";
         let supervisor = ProcessSupervisor::new(
-            opts.manage_backend,
+            opts.manage_backend && !is_inprocess,
             opts.runtime_dir,
             opts.repo_root.clone(),
         );
+        let inprocess = is_inprocess.then(|| Arc::new(InProcessRuntime::new()));
         let mut client_builder =
             reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
         if let Some(key) = supervisor.backend_api_key() {
@@ -103,6 +108,7 @@ impl AppState {
             upstream_base: up_base,
             client,
             supervisor,
+            inprocess,
             telemetry: Arc::new(RwLock::new(initial_tel)),
             hardware_profile: Arc::new(discover_hardware_profile(false)),
             queue_permits: Arc::new(Semaphore::new(max_q)),
@@ -182,7 +188,12 @@ impl AppState {
     pub fn trigger_cancel(&self) -> bool {
         let next = self.cancel_tx.borrow().wrapping_add(1);
         let _ = self.cancel_tx.send(next);
-        self.active_requests.load(Ordering::SeqCst) > 0
+        let native_cancelled = self
+            .inprocess
+            .as_ref()
+            .map(|rt| rt.cancel_active())
+            .unwrap_or(false);
+        native_cancelled || self.active_requests.load(Ordering::SeqCst) > 0
     }
 
     /// Background hardware telemetry loop completely isolated from HTTP request latency.
@@ -325,11 +336,17 @@ pub(crate) fn enrich_loras(raw: &Value) -> Vec<Value> {
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
     let busy = state.active_requests.load(Ordering::Relaxed) > 0;
+    let engine_mode = if state.inprocess.is_some() {
+        "inprocess"
+    } else {
+        "subprocess"
+    };
     Json(json!({
         "status": "ok",
         "service": "argusd",
         "version": argus_core::VERSION,
-        "upstream": state.upstream_v1,
+        "engine_mode": engine_mode,
+        "upstream": if state.inprocess.is_some() { "inprocess://libargus_engine".to_string() } else { state.upstream_v1.clone() },
         "busy": busy,
     }))
 }
@@ -379,9 +396,19 @@ fn hardware_profile_summary(hw: &HardwareProfile) -> Value {
 }
 
 async fn api_capabilities(State(state): State<AppState>) -> Json<Value> {
-    let sup = state.supervisor.status().await;
     let active_layout = state.active_model_layout().await;
     let model_caps = active_layout.as_ref().map(model_capabilities_summary);
+    if let Some(ref rt) = state.inprocess {
+        let st = rt.status().await;
+        return Json(json!({
+            "ok": st.ready,
+            "engine_mode": "inprocess",
+            "capabilities": st.capabilities,
+            "model_capabilities": model_caps,
+            "calibrated": false,
+        }));
+    }
+    let sup = state.supervisor.status().await;
     if let Some(caps) = sup.capabilities {
         return Json(json!({
             "ok": true,
@@ -447,7 +474,22 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
     let mut loras: Vec<Value> = Vec::new();
     let mut inspected_layout: Option<GgufLayout> = None;
 
-    if let Ok(hr) = state
+    if let Some(ref rt) = state.inprocess {
+        let ist = rt.status().await;
+        backend_ok = ist.ready;
+        if !ist.model_name.is_empty() {
+            model_name = ist.model_name;
+        }
+        model_path = ist.model_path;
+        if ist.n_ctx > 0 {
+            n_ctx = Some(json!(ist.n_ctx));
+        }
+        n_layers = ist.n_layers.max(0) as usize;
+        if let Some(etel) = rt.telemetry_snapshot().await {
+            argus_tel = Some(json!(etel));
+        }
+        state.backend_healthy.store(backend_ok, Ordering::Relaxed);
+    } else if let Ok(hr) = state
         .client
         .get(format!("{}/health", state.upstream_base))
         .timeout(Duration::from_millis(1500))
@@ -458,7 +500,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
     }
     state.backend_healthy.store(backend_ok, Ordering::Relaxed);
 
-    if backend_ok {
+    if backend_ok && state.inprocess.is_none() {
         if let Ok(pr) = state
             .client
             .get(format!("{}/props", state.upstream_base))
@@ -572,6 +614,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
 
     Json(json!({
         "backend_ok": backend_ok,
+        "engine_mode": cfg.engine_mode,
         "model_name": model_name,
         "configured_model": configured_model,
         "model_path": model_path,
@@ -733,7 +776,30 @@ async fn api_switch_model(
     *state.last_lora_sig.lock().await = None;
     state.invalidate_all_caches().await;
 
-    if state.supervisor.is_managed() {
+    if let Some(ref rt) = state.inprocess {
+        let load_res = rt
+            .load_from_config(
+                &next_cfg,
+                &tel.gpu,
+                tel.ram.as_ref().map(|r| r.available_mib),
+                state.repo_root.as_deref(),
+            )
+            .await;
+        if let Err(err) = load_res {
+            error!(error = %err, "in-process model switch failed; rolling back");
+            let _ = prev_cfg.save_atomic(&state.config_path);
+            *state.config.write().await = prev_cfg.clone();
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "ok": false,
+                    "rolled_back": true,
+                    "detail": format!("In-process model yüklenemedi ({err}); önceki konfigürasyona dönüldü."),
+                })),
+            )
+                .into_response();
+        }
+    } else if state.supervisor.is_managed() {
         let launch_res = state
             .supervisor
             .launch_from_config(
@@ -797,149 +863,4 @@ async fn api_switch_model(
         })),
     )
         .into_response()
-}
-
-async fn api_get_loras(State(state): State<AppState>) -> Json<Value> {
-    let model_sig = state
-        .config
-        .read()
-        .await
-        .llama_server_model
-        .clone()
-        .unwrap_or_default();
-    if let Some(adapters) = state.cached_loras(&model_sig).await {
-        return Json(json!({ "adapters": adapters }));
-    }
-    Json(json!({ "adapters": [] }))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct LoraScaleReq {
-    pub adapters: Vec<Value>,
-}
-
-async fn api_set_loras(State(state): State<AppState>, Json(req): Json<LoraScaleReq>) -> Response {
-    state.trigger_cancel();
-    let _slot = state.slot_lock.lock().await;
-    let res = state
-        .client
-        .post(format!("{}/lora-adapters", state.upstream_base))
-        .json(&req.adapters)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await;
-
-    match res {
-        Ok(r) if r.status().is_success() => {
-            // Invalidate slot KV signature and LoRA registry cache on adapter mutation.
-            *state.last_lora_sig.lock().await = None;
-            state.invalidate_lora_cache().await;
-            let model_sig = state
-                .config
-                .read()
-                .await
-                .llama_server_model
-                .clone()
-                .unwrap_or_default();
-            let adapters = state.cached_loras(&model_sig).await.unwrap_or(req.adapters);
-            (
-                StatusCode::OK,
-                Json(json!({ "ok": true, "adapters": adapters })),
-            )
-                .into_response()
-        }
-        Ok(r) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "detail": format!("LoRA güncellenemedi: HTTP {}", r.status()) })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "detail": format!("LoRA güncellenemedi: {e}") })),
-        )
-            .into_response(),
-    }
-}
-
-async fn api_profile(State(state): State<AppState>) -> Response {
-    let props_res = state
-        .client
-        .get(format!("{}/props", state.upstream_base))
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await;
-    let props = match props_res {
-        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or_else(|_| json!({})),
-        Ok(r) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "detail": format!("Backend /props HTTP {}", r.status()) })),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({ "detail": format!("Backend /props erişilemedi: {e}") })),
-            )
-                .into_response();
-        }
-    };
-    let expert_stats = match state
-        .client
-        .get(format!("{}/argus/expert-stats", state.upstream_base))
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
-        _ => None,
-    };
-    let tel = state.telemetry.read().await.clone();
-    (
-        StatusCode::OK,
-        Json(json!({
-            "model_path": props.get("model_path").cloned().unwrap_or(Value::Null),
-            "argus": props.get("argus").cloned().unwrap_or(Value::Null),
-            "expert_stats": expert_stats,
-            "gpu": tel.gpu,
-            "ram": tel.ram,
-        })),
-    )
-        .into_response()
-}
-
-async fn api_profile_reset(State(state): State<AppState>, body: Option<Json<Value>>) -> Response {
-    let payload = body
-        .map(|Json(v)| v)
-        .filter(|v| v.is_object() && !v.as_object().map(|m| m.is_empty()).unwrap_or(true))
-        .unwrap_or_else(|| json!({ "profile": true }));
-    match state
-        .client
-        .post(format!("{}/argus/reset", state.upstream_base))
-        .json(&payload)
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => {
-            let v = r.json::<Value>().await.unwrap_or_else(|_| json!({}));
-            let argus = v.get("argus").cloned();
-            (
-                StatusCode::OK,
-                Json(json!({ "ok": true, "argus": argus, "response": v })),
-            )
-                .into_response()
-        }
-        Ok(r) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "detail": format!("Backend HTTP {}", r.status()) })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "detail": format!("Profiler sıfırlanamadı: {e}") })),
-        )
-            .into_response(),
-    }
 }
