@@ -1,15 +1,16 @@
-# libargus sources ship with the package; the README's build steps compile them into llama.cpp.
 include LICENSE
 include README.md
-include CHANGELOG.md
-recursive-include argus_cache/csrc *.h *.cpp *.cu
-# The llama.cpp integration: the patches and their contract travel with the sources
-# they compile, so a PyPI install has everything the README's build steps need.
 include README_TR.md
+include CHANGELOG.md
+recursive-include include *.h
+recursive-include engine CMakeLists.txt *.h *.cpp
+recursive-include argus_cache/csrc *.h *.cpp *.cu
+recursive-include zwaan *.py
 recursive-include integrations/llama.cpp *.patch *.md
 
-# Never ship build artifacts or local measurement scratch.
+# Never ship build artifacts, worktrees, or local measurement scratch.
 prune build
 prune dist
 prune scratch
+prune org-profile-zwaan-labs
 global-exclude *.so *.o *.pyc

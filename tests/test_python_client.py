@@ -1,4 +1,4 @@
-"""Tests for the thin zero-dependency Python `ArgusClient` SDK and import hygiene."""
+"""Tests for the thin zero-dependency Python `ZwaanClient` SDK and legacy `ArgusClient` shim."""
 
 from __future__ import annotations
 
@@ -6,20 +6,21 @@ import json
 import subprocess
 import sys
 import threading
+import warnings
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from argus_cache import ArgusClient, ArgusClientError
+from zwaan import ZwaanClient, ZwaanClientError
 
 REPO = Path(__file__).resolve().parent.parent
 
 
-def test_argus_client_imports_without_heavy_dependencies():
+def test_zwaan_client_imports_without_heavy_dependencies():
     code = (
-        "import sys; import argus_cache; "
-        "from argus_cache import ArgusClient; "
+        "import sys; import zwaan; "
+        "from zwaan import ZwaanClient; "
         "banned = {'fastapi', 'uvicorn', 'pydantic', 'numpy', 'torch', 'httpx'}; "
         "leaked = banned.intersection(sys.modules); "
         "assert not leaked, f'Unexpected runtime deps loaded: {leaked}'"
@@ -28,7 +29,16 @@ def test_argus_client_imports_without_heavy_dependencies():
     assert res.returncode == 0, res.stderr
 
 
-def test_argus_client_json_and_sse_streaming():
+def test_legacy_argus_client_aliases_zwaan_client():
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        from argus_cache import ArgusClient, ArgusClientError
+
+    assert ArgusClient is ZwaanClient
+    assert ArgusClientError is ZwaanClientError
+
+
+def test_zwaan_client_json_and_sse_streaming():
     seen_auth: list[str] = []
     seen_payloads: list[dict] = []
 
@@ -39,7 +49,7 @@ def test_argus_client_json_and_sse_streaming():
         def do_GET(self):
             seen_auth.append(self.headers.get("Authorization", ""))
             if self.path == "/health":
-                body = json.dumps({"status": "ok", "service": "argusd"}).encode()
+                body = json.dumps({"status": "ok", "service": "zwaand"}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -80,8 +90,8 @@ def test_argus_client_json_and_sse_streaming():
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
-        client = ArgusClient(f"http://127.0.0.1:{port}", api_token="secret_token_123456")
-        assert client.health()["service"] == "argusd"
+        client = ZwaanClient(f"http://127.0.0.1:{port}", api_token="secret_token_123456")
+        assert client.health()["service"] == "zwaand"
         assert client.models()[0]["name"] == "gemma4"
         assert seen_auth[0] == "Bearer secret_token_123456"
 
@@ -97,7 +107,7 @@ def test_argus_client_json_and_sse_streaming():
         assert seen_payloads[0]["lora_id"] == 0
         assert client.stop()["ok"] is True
 
-        with pytest.raises(ArgusClientError) as exc_info:
+        with pytest.raises(ZwaanClientError) as exc_info:
             client.reset_profile()
         assert exc_info.value.status_code == 429
     finally:

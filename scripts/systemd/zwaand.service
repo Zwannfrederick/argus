@@ -1,0 +1,17 @@
+[Unit]
+Description=Zwaan Inference Daemon & OpenAI-Compatible Gateway (:8090)
+After=network.target
+
+[Service]
+Type=simple
+# Set ZWAAN_REPO_ROOT if native libraries or reference backend binaries live in a repo checkout:
+# Environment="ZWAAN_REPO_ROOT=/path/to/zwaan-inference"
+ExecStart=%h/.local/bin/zwaand --manage-backend
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=25
+KillSignal=SIGTERM
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
