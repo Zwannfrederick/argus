@@ -1,0 +1,476 @@
+{
+  "summary": {
+    "subprocess": {
+      "n": 1,
+      "hashes": [
+        "ed7c51830a5b1654"
+      ],
+      "model_load_ms": {
+        "median": 7057.64,
+        "min": 7057.64,
+        "max": 7057.64,
+        "stdev": 0.0
+      },
+      "ctx_create_ms": null,
+      "ctx_destroy_ms": null,
+      "prefill_ms": {
+        "median": 1799.27,
+        "min": 1799.27,
+        "max": 1799.27,
+        "stdev": 0.0
+      },
+      "prefill_tps": {
+        "median": 476.3,
+        "min": 476.3,
+        "max": 476.3,
+        "stdev": 0.0
+      },
+      "ttft_ms": {
+        "median": 1801.83,
+        "min": 1801.83,
+        "max": 1801.83,
+        "stdev": 0.0
+      },
+      "decode_tps": {
+        "median": 13.32,
+        "min": 13.32,
+        "max": 13.32,
+        "stdev": 0.0
+      },
+      "e2e_ms": {
+        "median": 6530.32,
+        "min": 6530.32,
+        "max": 6530.32,
+        "stdev": 0.0
+      },
+      "ffi_logits_view_ns": null,
+      "logits_head_d2h_delta_ms_per_tok": null,
+      "cancel_ms": null,
+      "peak_rss_mib": {
+        "median": 5301.1,
+        "min": 5301.1,
+        "max": 5301.1,
+        "stdev": 0.0
+      },
+      "vram_used_mib": {
+        "median": 1758.0,
+        "min": 1758.0,
+        "max": 1758.0,
+        "stdev": 0.0
+      }
+    },
+    "libllama": {
+      "n": 1,
+      "hashes": [
+        "ed7c51830a5b1654"
+      ],
+      "model_load_ms": {
+        "median": 5542.09,
+        "min": 5542.09,
+        "max": 5542.09,
+        "stdev": 0.0
+      },
+      "ctx_create_ms": {
+        "median": 93.65,
+        "min": 93.65,
+        "max": 93.65,
+        "stdev": 0.0
+      },
+      "ctx_destroy_ms": {
+        "median": 13.96,
+        "min": 13.96,
+        "max": 13.96,
+        "stdev": 0.0
+      },
+      "prefill_ms": {
+        "median": 1709.22,
+        "min": 1709.22,
+        "max": 1709.22,
+        "stdev": 0.0
+      },
+      "prefill_tps": {
+        "median": 501.4,
+        "min": 501.4,
+        "max": 501.4,
+        "stdev": 0.0
+      },
+      "ttft_ms": {
+        "median": 1715.72,
+        "min": 1715.72,
+        "max": 1715.72,
+        "stdev": 0.0
+      },
+      "decode_tps": {
+        "median": 13.72,
+        "min": 13.72,
+        "max": 13.72,
+        "stdev": 0.0
+      },
+      "e2e_ms": {
+        "median": 6307.44,
+        "min": 6307.44,
+        "max": 6307.44,
+        "stdev": 0.0
+      },
+      "ffi_logits_view_ns": {
+        "median": 613.39,
+        "min": 613.39,
+        "max": 613.39,
+        "stdev": 0.0
+      },
+      "logits_head_d2h_delta_ms_per_tok": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "cancel_ms": null,
+      "peak_rss_mib": {
+        "median": 5287.1,
+        "min": 5287.1,
+        "max": 5287.1,
+        "stdev": 0.0
+      },
+      "vram_used_mib": {
+        "median": 1761.5,
+        "min": 1761.5,
+        "max": 1761.5,
+        "stdev": 0.0
+      }
+    },
+    "c_abi": {
+      "n": 1,
+      "hashes": [
+        "ed7c51830a5b1654"
+      ],
+      "model_load_ms": {
+        "median": 5564.22,
+        "min": 5564.22,
+        "max": 5564.22,
+        "stdev": 0.0
+      },
+      "ctx_create_ms": {
+        "median": 95.65,
+        "min": 95.65,
+        "max": 95.65,
+        "stdev": 0.0
+      },
+      "ctx_destroy_ms": {
+        "median": 11.63,
+        "min": 11.63,
+        "max": 11.63,
+        "stdev": 0.0
+      },
+      "prefill_ms": {
+        "median": 1707.19,
+        "min": 1707.19,
+        "max": 1707.19,
+        "stdev": 0.0
+      },
+      "prefill_tps": {
+        "median": 501.99,
+        "min": 501.99,
+        "max": 501.99,
+        "stdev": 0.0
+      },
+      "ttft_ms": {
+        "median": 1714.36,
+        "min": 1714.36,
+        "max": 1714.36,
+        "stdev": 0.0
+      },
+      "decode_tps": {
+        "median": 13.6,
+        "min": 13.6,
+        "max": 13.6,
+        "stdev": 0.0
+      },
+      "e2e_ms": {
+        "median": 6347.66,
+        "min": 6347.66,
+        "max": 6347.66,
+        "stdev": 0.0
+      },
+      "ffi_logits_view_ns": {
+        "median": 681.64,
+        "min": 681.64,
+        "max": 681.64,
+        "stdev": 0.0
+      },
+      "logits_head_d2h_delta_ms_per_tok": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "cancel_ms": null,
+      "peak_rss_mib": {
+        "median": 5287.2,
+        "min": 5287.2,
+        "max": 5287.2,
+        "stdev": 0.0
+      },
+      "vram_used_mib": {
+        "median": 1761.5,
+        "min": 1761.5,
+        "max": 1761.5,
+        "stdev": 0.0
+      }
+    },
+    "rust_abi": {
+      "n": 1,
+      "hashes": [
+        "ed7c51830a5b1654"
+      ],
+      "model_load_ms": {
+        "median": 5544.87,
+        "min": 5544.87,
+        "max": 5544.87,
+        "stdev": 0.0
+      },
+      "ctx_create_ms": {
+        "median": 94.47,
+        "min": 94.47,
+        "max": 94.47,
+        "stdev": 0.0
+      },
+      "ctx_destroy_ms": {
+        "median": 11.94,
+        "min": 11.94,
+        "max": 11.94,
+        "stdev": 0.0
+      },
+      "prefill_ms": {
+        "median": 1739.09,
+        "min": 1739.09,
+        "max": 1739.09,
+        "stdev": 0.0
+      },
+      "prefill_tps": {
+        "median": 492.79,
+        "min": 492.79,
+        "max": 492.79,
+        "stdev": 0.0
+      },
+      "ttft_ms": {
+        "median": 1746.75,
+        "min": 1746.75,
+        "max": 1746.75,
+        "stdev": 0.0
+      },
+      "decode_tps": {
+        "median": 13.5,
+        "min": 13.5,
+        "max": 13.5,
+        "stdev": 0.0
+      },
+      "e2e_ms": {
+        "median": 6413.74,
+        "min": 6413.74,
+        "max": 6413.74,
+        "stdev": 0.0
+      },
+      "ffi_logits_view_ns": {
+        "median": 729.54,
+        "min": 729.54,
+        "max": 729.54,
+        "stdev": 0.0
+      },
+      "logits_head_d2h_delta_ms_per_tok": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "cancel_ms": null,
+      "peak_rss_mib": {
+        "median": 5287.1,
+        "min": 5287.1,
+        "max": 5287.1,
+        "stdev": 0.0
+      },
+      "vram_used_mib": {
+        "median": 1761.5,
+        "min": 1761.5,
+        "max": 1761.5,
+        "stdev": 0.0
+      }
+    }
+  },
+  "trials": [
+    {
+      "mode": "subprocess",
+      "enable_timing": true,
+      "model_load_ms": 7057.64,
+      "prompt_tokens": 857,
+      "prefill_ms": 1799.27,
+      "prefill_tps": 476.3,
+      "ttft_ms": 1801.83,
+      "decode_tokens": 64,
+      "decode_ms": 4728.65,
+      "decode_tps": 13.32,
+      "e2e_ms": 6530.32,
+      "peak_rss_mib": 5301.1,
+      "fnv16": "ed7c51830a5b1654",
+      "output": " The exact calibration code is ORBIT-7319.\n\nLayer-major scheduling and PCIe asynchronous DMA significantly reduce prompt latency by optimizing the data movement pipeline between the host (CPU/DDR) and the accelerator (GPU/VRAM).\n\n**1. Layer-Major Scheduling for Computational Efficiency:**\nLayer",
+      "vram_used_mib": 1758.0,
+      "gpu_temp_c": 58.72,
+      "gpu_clock_mhz": 1485.0,
+      "decode_profile": {
+        "level": 2,
+        "decode_tokens": 63,
+        "decode_wall_ms": 73.819,
+        "graph_build_ms": 0.078,
+        "event_sync_ms": 0.0,
+        "h2d_copy_ms": 1.488,
+        "d2h_copy_ms": 0.199,
+        "d2h_sync_ms": 7.189,
+        "gpu_pre_submit_ms": 0.0,
+        "cpu_split_ms": 60.71,
+        "gpu_split_submit_ms": 0.751,
+        "final_sync_ms": 3.257,
+        "other_host_ms": 0.146,
+        "h2d_kib_per_tok": 729.0,
+        "d2h_kib_per_tok": 328.0,
+        "gpu_pre_hw_ms": 0.0,
+        "gpu_post_hw_ms": 10.279,
+        "last_gpu_split_hw_ms": 2.956,
+        "lm_head_hw_ms": 2.036,
+        "lm_head_hw_samples": 1,
+        "lm_head_hw_skipped_cuda_graph": 62,
+        "lm_head_status": "ok",
+        "logits_d2h_hw_ms": 0.326,
+        "logits_d2h_hw_samples": 63,
+        "logits_d2h_hw_skipped_cuda_graph": 0,
+        "logits_d2h_status": "ok",
+        "logits_d2h_kib_per_tok": 1024.0,
+        "gpu_active_hw_ms": 10.604,
+        "gpu_idle_ms": 63.214,
+        "sample_ms": 0.248,
+        "sample_tokens": 63,
+        "overlap_upper_bound_ms": 0.0,
+        "hea_gpu_pre_hw_ms": 0.0,
+        "hea_cpu_paired_ms": 0.0,
+        "hea_overlap_upper_bound_ms": 0.0,
+        "hea_overlap_launches_per_tok": 0.0,
+        "hea_merge_hw_ms": 0.0,
+        "hea_merge_samples": 0,
+        "event_ring_overflows": 0,
+        "splits_per_tok": 78.0,
+        "cpu_splits_per_tok": 39.0,
+        "gpu_splits_per_tok": 39.0,
+        "overlap_launches_per_tok": 0.0,
+        "cpu_mmid_prep_ms": 0.0,
+        "cpu_mmid_compute_ms": 0.0,
+        "cpu_mmid_calls_per_tok": 0.0,
+        "cpu_mm_compute_ms": 49.041,
+        "cpu_mm_calls_per_tok": 292.0,
+        "cpu_barrier_ms": 4.957,
+        "cpu_barrier_calls_per_tok": 850.0,
+        "cpu_other_ops_ms": 6.307
+      },
+      "repeat": 1
+    },
+    {
+      "mode": "libllama",
+      "enable_timing": true,
+      "model_load_ms": 5542.09,
+      "ctx_create_ms": 93.65,
+      "ctx_destroy_ms": 13.96,
+      "prompt_tokens": 857,
+      "prefill_ms": 1709.22,
+      "prefill_tps": 501.4,
+      "ttft_ms": 1715.72,
+      "decode_tokens": 64,
+      "decode_ms": 4591.72,
+      "decode_tps": 13.72,
+      "e2e_ms": 6307.44,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 613.39,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 12272,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 5287.1,
+      "vram_free_mib": 2031.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": -1,
+      "fnv16": "ed7c51830a5b1654",
+      "output": " The exact calibration code is ORBIT-7319.\n\nLayer-major scheduling and PCIe asynchronous DMA significantly reduce prompt latency by optimizing the data movement pipeline between the host (CPU/DDR) and the accelerator (GPU/VRAM).\n\n**1. Layer-Major Scheduling for Computational Efficiency:**\nLayer",
+      "gpu_temp_c": 58.84,
+      "gpu_clock_mhz": 1485.0,
+      "vram_used_mib": 1761.5,
+      "repeat": 1
+    },
+    {
+      "mode": "c_abi",
+      "enable_timing": true,
+      "model_load_ms": 5564.22,
+      "ctx_create_ms": 95.65,
+      "ctx_destroy_ms": 11.63,
+      "prompt_tokens": 857,
+      "prefill_ms": 1707.19,
+      "prefill_tps": 501.99,
+      "ttft_ms": 1714.36,
+      "decode_tokens": 64,
+      "decode_ms": 4633.3,
+      "decode_tps": 13.6,
+      "e2e_ms": 6347.66,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 681.64,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 12192,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 5287.2,
+      "vram_free_mib": 2031.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": 0,
+      "fnv16": "ed7c51830a5b1654",
+      "output": " The exact calibration code is ORBIT-7319.\n\nLayer-major scheduling and PCIe asynchronous DMA significantly reduce prompt latency by optimizing the data movement pipeline between the host (CPU/DDR) and the accelerator (GPU/VRAM).\n\n**1. Layer-Major Scheduling for Computational Efficiency:**\nLayer",
+      "gpu_temp_c": 60.06,
+      "gpu_clock_mhz": 1485.0,
+      "vram_used_mib": 1761.5,
+      "repeat": 1
+    },
+    {
+      "cancel_ms": -1.0,
+      "ctx_create_ms": 94.47,
+      "ctx_destroy_ms": 11.94,
+      "decode_ms": 4666.99,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "decode_tokens": 64,
+      "decode_tps": 13.5,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "e2e_ms": 6413.74,
+      "enable_timing": true,
+      "extra_tensor_copies": 0,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 729.54,
+      "fnv16": "ed7c51830a5b1654",
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "mode": "rust_abi",
+      "model_load_ms": 5544.87,
+      "output": " The exact calibration code is ORBIT-7319.\n\nLayer-major scheduling and PCIe asynchronous DMA significantly reduce prompt latency by optimizing the data movement pipeline between the host (CPU/DDR) and the accelerator (GPU/VRAM).\n\n**1. Layer-Major Scheduling for Computational Efficiency:**\nLayer",
+      "p3_buffers_active": 0,
+      "peak_rss_mib": 5287.1,
+      "prefill_ms": 1739.09,
+      "prefill_tps": 492.79,
+      "prompt_tokens": 857,
+      "ttft_ms": 1746.75,
+      "vram_free_mib": 2031.1,
+      "vram_total_mib": 3792.6,
+      "gpu_temp_c": 60.38,
+      "gpu_clock_mhz": 1485.0,
+      "vram_used_mib": 1761.5,
+      "repeat": 1
+    }
+  ]
+}

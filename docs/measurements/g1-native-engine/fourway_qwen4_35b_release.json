@@ -1,0 +1,675 @@
+{
+  "summary": {
+    "subprocess": {
+      "n": 3,
+      "hashes": [
+        "6e5be52076566995"
+      ],
+      "model_load_ms": {
+        "median": 12509.47,
+        "min": 9521.53,
+        "max": 79823.21,
+        "stdev": 39754.23
+      },
+      "ctx_create_ms": null,
+      "ctx_destroy_ms": null,
+      "prefill_ms": {
+        "median": 11042.49,
+        "min": 10780.46,
+        "max": 27356.2,
+        "stdev": 9495.27
+      },
+      "prefill_tps": {
+        "median": 149.79,
+        "min": 60.46,
+        "max": 153.43,
+        "stdev": 52.66
+      },
+      "ttft_ms": {
+        "median": 11046.65,
+        "min": 10785.03,
+        "max": 27451.3,
+        "stdev": 9547.65
+      },
+      "decode_tps": {
+        "median": 17.64,
+        "min": 10.82,
+        "max": 17.72,
+        "stdev": 3.96
+      },
+      "e2e_ms": {
+        "median": 14617.63,
+        "min": 14339.85,
+        "max": 33188.55,
+        "stdev": 10803.01
+      },
+      "ffi_logits_view_ns": null,
+      "logits_head_d2h_delta_ms_per_tok": null,
+      "cancel_ms": null,
+      "peak_rss_mib": {
+        "median": 18841.3,
+        "min": 18558.7,
+        "max": 18842.2,
+        "stdev": 163.42
+      },
+      "vram_used_mib": {
+        "median": 3184.0,
+        "min": 3184.0,
+        "max": 3184.0,
+        "stdev": 0.0
+      }
+    },
+    "libllama": {
+      "n": 3,
+      "hashes": [
+        "6e5be52076566995"
+      ],
+      "model_load_ms": {
+        "median": 4042.32,
+        "min": 3841.86,
+        "max": 11003.82,
+        "stdev": 4078.32
+      },
+      "ctx_create_ms": {
+        "median": 1631.78,
+        "min": 1487.07,
+        "max": 12855.29,
+        "stdev": 6522.07
+      },
+      "ctx_destroy_ms": {
+        "median": 16.16,
+        "min": 14.58,
+        "max": 47.17,
+        "stdev": 18.38
+      },
+      "prefill_ms": {
+        "median": 9822.86,
+        "min": 9796.92,
+        "max": 10924.74,
+        "stdev": 643.79
+      },
+      "prefill_tps": {
+        "median": 168.38,
+        "min": 151.4,
+        "max": 168.83,
+        "stdev": 9.94
+      },
+      "ttft_ms": {
+        "median": 9827.25,
+        "min": 9801.25,
+        "max": 10929.0,
+        "stdev": 643.73
+      },
+      "decode_tps": {
+        "median": 16.92,
+        "min": 15.78,
+        "max": 18.73,
+        "stdev": 1.49
+      },
+      "e2e_ms": {
+        "median": 13549.86,
+        "min": 13164.82,
+        "max": 14922.14,
+        "stdev": 923.72
+      },
+      "ffi_logits_view_ns": {
+        "median": 398.72,
+        "min": 392.78,
+        "max": 400.54,
+        "stdev": 4.06
+      },
+      "logits_head_d2h_delta_ms_per_tok": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "cancel_ms": null,
+      "peak_rss_mib": {
+        "median": 18737.2,
+        "min": 18735.8,
+        "max": 18743.9,
+        "stdev": 4.33
+      },
+      "vram_used_mib": {
+        "median": 3183.5,
+        "min": 3183.5,
+        "max": 3183.5,
+        "stdev": 0.0
+      }
+    },
+    "c_abi": {
+      "n": 3,
+      "hashes": [
+        "6e5be52076566995"
+      ],
+      "model_load_ms": {
+        "median": 4214.2,
+        "min": 4133.05,
+        "max": 4337.28,
+        "stdev": 102.83
+      },
+      "ctx_create_ms": {
+        "median": 1578.49,
+        "min": 1474.96,
+        "max": 7718.56,
+        "stdev": 3575.23
+      },
+      "ctx_destroy_ms": {
+        "median": 15.82,
+        "min": 14.48,
+        "max": 23.24,
+        "stdev": 4.72
+      },
+      "prefill_ms": {
+        "median": 10095.55,
+        "min": 9697.21,
+        "max": 10323.51,
+        "stdev": 316.99
+      },
+      "prefill_tps": {
+        "median": 163.83,
+        "min": 160.22,
+        "max": 170.56,
+        "stdev": 5.25
+      },
+      "ttft_ms": {
+        "median": 10100.84,
+        "min": 9710.93,
+        "max": 10328.34,
+        "stdev": 312.24
+      },
+      "decode_tps": {
+        "median": 18.33,
+        "min": 18.0,
+        "max": 18.35,
+        "stdev": 0.2
+      },
+      "e2e_ms": {
+        "median": 13537.86,
+        "min": 13210.87,
+        "max": 13760.97,
+        "stdev": 276.68
+      },
+      "ffi_logits_view_ns": {
+        "median": 492.01,
+        "min": 448.4,
+        "max": 533.83,
+        "stdev": 42.72
+      },
+      "logits_head_d2h_delta_ms_per_tok": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "cancel_ms": {
+        "median": 99.95,
+        "min": 99.95,
+        "max": 99.95,
+        "stdev": 0.0
+      },
+      "peak_rss_mib": {
+        "median": 18748.6,
+        "min": 18744.7,
+        "max": 18749.0,
+        "stdev": 2.38
+      },
+      "vram_used_mib": {
+        "median": 3183.5,
+        "min": 3183.5,
+        "max": 3183.5,
+        "stdev": 0.0
+      }
+    },
+    "rust_abi": {
+      "n": 3,
+      "hashes": [
+        "6e5be52076566995"
+      ],
+      "model_load_ms": {
+        "median": 5497.91,
+        "min": 4023.24,
+        "max": 6179.77,
+        "stdev": 1102.29
+      },
+      "ctx_create_ms": {
+        "median": 1600.53,
+        "min": 1447.45,
+        "max": 6720.94,
+        "stdev": 3001.44
+      },
+      "ctx_destroy_ms": {
+        "median": 16.98,
+        "min": 14.73,
+        "max": 23.51,
+        "stdev": 4.56
+      },
+      "prefill_ms": {
+        "median": 10296.36,
+        "min": 9759.59,
+        "max": 11193.58,
+        "stdev": 724.51
+      },
+      "prefill_tps": {
+        "median": 160.64,
+        "min": 147.76,
+        "max": 169.47,
+        "stdev": 10.92
+      },
+      "ttft_ms": {
+        "median": 10300.84,
+        "min": 9771.64,
+        "max": 11200.98,
+        "stdev": 722.65
+      },
+      "decode_tps": {
+        "median": 18.46,
+        "min": 18.4,
+        "max": 20.36,
+        "stdev": 1.11
+      },
+      "e2e_ms": {
+        "median": 13395.05,
+        "min": 13195.41,
+        "max": 14614.13,
+        "stdev": 767.98
+      },
+      "ffi_logits_view_ns": {
+        "median": 705.32,
+        "min": 411.59,
+        "max": 873.36,
+        "stdev": 233.72
+      },
+      "logits_head_d2h_delta_ms_per_tok": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0,
+        "stdev": 0.0
+      },
+      "cancel_ms": {
+        "median": 99.9,
+        "min": 99.9,
+        "max": 99.9,
+        "stdev": 0.0
+      },
+      "peak_rss_mib": {
+        "median": 18740.1,
+        "min": 18739.6,
+        "max": 18742.9,
+        "stdev": 1.78
+      },
+      "vram_used_mib": {
+        "median": 3183.5,
+        "min": 3183.5,
+        "max": 3183.5,
+        "stdev": 0.0
+      }
+    }
+  },
+  "trials": [
+    {
+      "mode": "subprocess",
+      "enable_timing": false,
+      "model_load_ms": 79823.21,
+      "prompt_tokens": 1654,
+      "prefill_ms": 27356.2,
+      "prefill_tps": 60.46,
+      "ttft_ms": 27451.3,
+      "decode_tokens": 64,
+      "decode_ms": 5822.02,
+      "decode_tps": 10.82,
+      "e2e_ms": 33188.55,
+      "peak_rss_mib": 18558.7,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "vram_used_mib": 3184.0,
+      "gpu_temp_c": 59.31,
+      "gpu_clock_mhz": 1485.0,
+      "repeat": 1
+    },
+    {
+      "mode": "libllama",
+      "enable_timing": false,
+      "model_load_ms": 11003.82,
+      "ctx_create_ms": 12855.29,
+      "ctx_destroy_ms": 47.17,
+      "prompt_tokens": 1654,
+      "prefill_ms": 10924.74,
+      "prefill_tps": 151.4,
+      "ttft_ms": 10929.0,
+      "decode_tokens": 64,
+      "decode_ms": 3993.13,
+      "decode_tps": 15.78,
+      "e2e_ms": 14922.14,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 392.78,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 13712,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 18737.2,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": -1,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "gpu_temp_c": 60.94,
+      "gpu_clock_mhz": 1485.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 1
+    },
+    {
+      "mode": "c_abi",
+      "enable_timing": false,
+      "model_load_ms": 4214.2,
+      "ctx_create_ms": 7718.56,
+      "ctx_destroy_ms": 23.24,
+      "prompt_tokens": 1654,
+      "prefill_ms": 10095.55,
+      "prefill_tps": 163.83,
+      "ttft_ms": 10100.84,
+      "decode_tokens": 64,
+      "decode_ms": 3437.02,
+      "decode_tps": 18.33,
+      "e2e_ms": 13537.86,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 492.01,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 14224,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 18749.0,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": 99.95,
+      "p3_buffers_active": 1,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "gpu_temp_c": 64.19,
+      "gpu_clock_mhz": 1942.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 1
+    },
+    {
+      "cancel_ms": 99.9,
+      "ctx_create_ms": 6720.94,
+      "ctx_destroy_ms": 23.51,
+      "decode_ms": 3413.15,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "decode_tokens": 64,
+      "decode_tps": 18.46,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "e2e_ms": 14614.13,
+      "enable_timing": false,
+      "extra_tensor_copies": 0,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 705.32,
+      "fnv16": "6e5be52076566995",
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "mode": "rust_abi",
+      "model_load_ms": 4023.24,
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "p3_buffers_active": 1,
+      "peak_rss_mib": 18740.1,
+      "prefill_ms": 11193.58,
+      "prefill_tps": 147.76,
+      "prompt_tokens": 1654,
+      "ttft_ms": 11200.98,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "gpu_temp_c": 65.34,
+      "gpu_clock_mhz": 1942.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 1
+    },
+    {
+      "mode": "subprocess",
+      "enable_timing": false,
+      "model_load_ms": 12509.47,
+      "prompt_tokens": 1654,
+      "prefill_ms": 10780.46,
+      "prefill_tps": 153.43,
+      "ttft_ms": 10785.03,
+      "decode_tokens": 64,
+      "decode_ms": 3555.04,
+      "decode_tps": 17.72,
+      "e2e_ms": 14339.85,
+      "peak_rss_mib": 18842.2,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "vram_used_mib": 3184.0,
+      "gpu_temp_c": 67.5,
+      "gpu_clock_mhz": 1755.0,
+      "repeat": 2
+    },
+    {
+      "mode": "libllama",
+      "enable_timing": false,
+      "model_load_ms": 3841.86,
+      "ctx_create_ms": 1487.07,
+      "ctx_destroy_ms": 16.16,
+      "prompt_tokens": 1654,
+      "prefill_ms": 9822.86,
+      "prefill_tps": 168.38,
+      "ttft_ms": 9827.25,
+      "decode_tokens": 64,
+      "decode_ms": 3722.6,
+      "decode_tps": 16.92,
+      "e2e_ms": 13549.86,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 400.54,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 13744,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 18735.8,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": -1,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "gpu_temp_c": 66.12,
+      "gpu_clock_mhz": 1942.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 2
+    },
+    {
+      "mode": "c_abi",
+      "enable_timing": false,
+      "model_load_ms": 4133.05,
+      "ctx_create_ms": 1578.49,
+      "ctx_destroy_ms": 15.82,
+      "prompt_tokens": 1654,
+      "prefill_ms": 9697.21,
+      "prefill_tps": 170.56,
+      "ttft_ms": 9710.93,
+      "decode_tokens": 64,
+      "decode_ms": 3499.94,
+      "decode_tps": 18.0,
+      "e2e_ms": 13210.87,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 533.83,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 13712,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 18744.7,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": 1,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "gpu_temp_c": 67.34,
+      "gpu_clock_mhz": 1942.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 2
+    },
+    {
+      "cancel_ms": -1.0,
+      "ctx_create_ms": 1600.53,
+      "ctx_destroy_ms": 16.98,
+      "decode_ms": 3423.77,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "decode_tokens": 64,
+      "decode_tps": 18.4,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "e2e_ms": 13195.41,
+      "enable_timing": false,
+      "extra_tensor_copies": 0,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 873.36,
+      "fnv16": "6e5be52076566995",
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "mode": "rust_abi",
+      "model_load_ms": 5497.91,
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "p3_buffers_active": 1,
+      "peak_rss_mib": 18739.6,
+      "prefill_ms": 9759.59,
+      "prefill_tps": 169.47,
+      "prompt_tokens": 1654,
+      "ttft_ms": 9771.64,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "gpu_temp_c": 67.56,
+      "gpu_clock_mhz": 1935.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 2
+    },
+    {
+      "mode": "subprocess",
+      "enable_timing": false,
+      "model_load_ms": 9521.53,
+      "prompt_tokens": 1654,
+      "prefill_ms": 11042.49,
+      "prefill_tps": 149.79,
+      "ttft_ms": 11046.65,
+      "decode_tokens": 64,
+      "decode_ms": 3570.99,
+      "decode_tps": 17.64,
+      "e2e_ms": 14617.63,
+      "peak_rss_mib": 18841.3,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "vram_used_mib": 3184.0,
+      "gpu_temp_c": 68.53,
+      "gpu_clock_mhz": 1635.0,
+      "repeat": 3
+    },
+    {
+      "mode": "libllama",
+      "enable_timing": false,
+      "model_load_ms": 4042.32,
+      "ctx_create_ms": 1631.78,
+      "ctx_destroy_ms": 14.58,
+      "prompt_tokens": 1654,
+      "prefill_ms": 9796.92,
+      "prefill_tps": 168.83,
+      "ttft_ms": 9801.25,
+      "decode_tokens": 64,
+      "decode_ms": 3363.57,
+      "decode_tps": 18.73,
+      "e2e_ms": 13164.82,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 398.72,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": 14112,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 18743.9,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": -1,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "gpu_temp_c": 68.0,
+      "gpu_clock_mhz": 1935.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 3
+    },
+    {
+      "mode": "c_abi",
+      "enable_timing": false,
+      "model_load_ms": 4337.28,
+      "ctx_create_ms": 1474.96,
+      "ctx_destroy_ms": 14.48,
+      "prompt_tokens": 1654,
+      "prefill_ms": 10323.51,
+      "prefill_tps": 160.22,
+      "ttft_ms": 10328.34,
+      "decode_tokens": 64,
+      "decode_ms": 3432.63,
+      "decode_tps": 18.35,
+      "e2e_ms": 13760.97,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 448.4,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "decode_heap_bytes_delta": -506944,
+      "extra_tensor_copies": 0,
+      "peak_rss_mib": 18748.6,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "cancel_ms": -1.0,
+      "p3_buffers_active": 1,
+      "fnv16": "6e5be52076566995",
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "gpu_temp_c": 68.47,
+      "gpu_clock_mhz": 1935.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 3
+    },
+    {
+      "cancel_ms": -1.0,
+      "ctx_create_ms": 1447.45,
+      "ctx_destroy_ms": 14.73,
+      "decode_ms": 3094.21,
+      "decode_no_logits_ms_per_tok": 0.0,
+      "decode_tokens": 64,
+      "decode_tps": 20.36,
+      "decode_with_logits_ms_per_tok": 0.0,
+      "e2e_ms": 13395.05,
+      "enable_timing": false,
+      "extra_tensor_copies": 0,
+      "ffi_calls_eval": 64,
+      "ffi_calls_sample": 64,
+      "ffi_logits_view_ns": 411.59,
+      "fnv16": "6e5be52076566995",
+      "logits_head_d2h_delta_ms_per_tok": 0.0,
+      "mode": "rust_abi",
+      "model_load_ms": 6179.77,
+      "output": " ORBIT-7319\nHeterogeneous LLM inference splits weights between discrete GPU VRAM and host DDR memory. Layer-major scheduling amortizes PCIe H2D transfers across prompt ubatches while preserving exact KV cache and recurrent state coherence across all attention and DeltaNet layers.\nHeterogeneous LLM inference",
+      "p3_buffers_active": 1,
+      "peak_rss_mib": 18742.9,
+      "prefill_ms": 10296.36,
+      "prefill_tps": 160.64,
+      "prompt_tokens": 1654,
+      "ttft_ms": 10300.84,
+      "vram_free_mib": 609.1,
+      "vram_total_mib": 3792.6,
+      "gpu_temp_c": 69.28,
+      "gpu_clock_mhz": 1935.0,
+      "vram_used_mib": 3183.5,
+      "repeat": 3
+    }
+  ]
+}
