@@ -20,8 +20,8 @@
       "free_running_64_agree_pct": 100.00,
       "needle_1k_pass": true,
       "needle_output": "ALPHA-7392-OMEGA",
-      "prefill_tok_s": 935.0,
-      "decode_tok_s": 270.8,
+      "prefill_tok_s": 5367.9,
+      "decode_tok_s": 295.6,
       "gen_preview": "Memory bandwidth limits LLM (Large Language Model) decoding speed because LLMs require extensive memory to store and process large amounts o"
     },
     {
@@ -40,8 +40,8 @@
       "free_running_64_agree_pct": 0.00,
       "needle_1k_pass": true,
       "needle_output": "ALPHA-7392-OMEGA",
-      "prefill_tok_s": 1202.7,
-      "decode_tok_s": 85.7,
+      "prefill_tok_s": 5415.3,
+      "decode_tok_s": 291.3,
       "gen_preview": "LLMs, like other deep learning models, require a significant amount of memory bandwidth to execute efficiently. The decoding speed of LLMs i"
     },
     {
@@ -60,8 +60,8 @@
       "free_running_64_agree_pct": 50.00,
       "needle_1k_pass": true,
       "needle_output": "ALPHA-7392-OMEGA",
-      "prefill_tok_s": 776.4,
-      "decode_tok_s": 66.7,
+      "prefill_tok_s": 5189.4,
+      "decode_tok_s": 284.3,
       "gen_preview": "Memory bandwidth limits LLM (Large Language Model) decoding speed because LLMs require extensive memory to store and process large amounts o"
     },
     {
@@ -80,8 +80,8 @@
       "free_running_64_agree_pct": 0.00,
       "needle_1k_pass": false,
       "needle_output": "The exact secret launch code mentioned in the log above.",
-      "prefill_tok_s": 623.6,
-      "decode_tok_s": 63.6,
+      "prefill_tok_s": 5472.9,
+      "decode_tok_s": 290.5,
       "gen_preview": "Because LLM is a very powerfulful and powerful model, LLM is a powerful model that can decode text and generate text quickly.\nHuman is a pow"
     },
     {
@@ -100,8 +100,8 @@
       "free_running_64_agree_pct": 0.00,
       "needle_1k_pass": false,
       "needle_output": "The exact secret launch code mentioned in the log above? Reply with only the code.",
-      "prefill_tok_s": 1156.6,
-      "decode_tok_s": 75.9,
+      "prefill_tok_s": 5287.9,
+      "decode_tok_s": 283.5,
       "gen_preview": "To summarize the text, you summarize the text, you should provide a summary of the text in two concise sentences.\n\nThe text is about explain"
     }
   ]

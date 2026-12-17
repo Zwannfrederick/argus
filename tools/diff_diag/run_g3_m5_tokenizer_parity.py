@@ -6,6 +6,7 @@ Compares standalone zero-libllama `test_argus_g3_m5_tokenizer` against reference
 math, whitespace/newlines, special/added tokens, chat template boundaries, and streaming UTF-8.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
 MODEL = ROOT / "scratch" / "models" / "qwen2.5-0.5b" / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 WORK = ROOT / "scratch" / "g3-m5-tok"
-OUT_JSON = ROOT / "docs" / "measurements" / "g3-native-inference" / "m5_tokenizer_parity.json"
+OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m5_tokenizer_parity.json")))
 
 CORPUS = [
     ("golden_en_prompt", 0, "Explain in one clear sentence why memory bandwidth limits LLM token generation:"),

@@ -35,6 +35,7 @@ struct AbiSyms {
     decltype(&argus_context_reset)           ctx_reset = nullptr;
     decltype(&argus_eval_prefill)            eval_prefill = nullptr;
     decltype(&argus_eval_decode)             eval_decode = nullptr;
+    decltype(&argus_context_get_logits_view) get_logits_view = nullptr;
     decltype(&argus_sample_next)             sample_next = nullptr;
     decltype(&argus_context_get_telemetry)   get_tel = nullptr;
     decltype(&argus_tokenize)                tokenize = nullptr;
@@ -64,6 +65,7 @@ static bool load_syms(const std::string & so_path, AbiSyms & s) {
         && get(s.ctx_reset, "argus_context_reset")
         && get(s.eval_prefill, "argus_eval_prefill")
         && get(s.eval_decode, "argus_eval_decode")
+        && get(s.get_logits_view, "argus_context_get_logits_view")
         && get(s.sample_next, "argus_sample_next")
         && get(s.get_tel, "argus_context_get_telemetry")
         && get(s.tokenize, "argus_tokenize")
@@ -208,11 +210,22 @@ int main(int argc, char ** argv) {
 
     auto sp = s.sampling_default_params();
     sp.temperature = 0.0f;
+    const bool fetch_full_logits = (std::getenv("ARGUS_BENCH_FETCH_LOGITS") != nullptr
+        && std::strcmp(std::getenv("ARGUS_BENCH_FETCH_LOGITS"), "0") != 0);
+    double logits_checksum = 0.0;
 
     const auto t_e2e0 = std::chrono::steady_clock::now();
     if (s.eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true) != ARGUS_STATUS_OK) {
         std::cerr << "prefill fail: " << s.last_err() << "\n";
         return 1;
+    }
+    if (fetch_full_logits) {
+        argus_logits_view_t lv{};
+        if (s.get_logits_view(ctx, -1, &lv) != ARGUS_STATUS_OK || !lv.data || lv.vocab_size <= 0) {
+            std::cerr << "get_logits_view0 fail: " << s.last_err() << "\n";
+            return 1;
+        }
+        logits_checksum += static_cast<double>(lv.data[0]);
     }
     argus_token_t first_tok = -1;
     if (s.sample_next(ctx, -1, &sp, nullptr, 0, &first_tok) != ARGUS_STATUS_OK) {
@@ -233,6 +246,14 @@ int main(int argc, char ** argv) {
             std::cerr << "decode fail: " << s.last_err() << "\n";
             return 1;
         }
+        if (fetch_full_logits) {
+            argus_logits_view_t lv{};
+            if (s.get_logits_view(ctx, -1, &lv) != ARGUS_STATUS_OK || !lv.data || lv.vocab_size <= 0) {
+                std::cerr << "get_logits_view fail: " << s.last_err() << "\n";
+                return 1;
+            }
+            logits_checksum += static_cast<double>(lv.data[0]);
+        }
         argus_token_t nt = -1;
         if (s.sample_next(ctx, -1, &sp, nullptr, 0, &nt) != ARGUS_STATUS_OK) {
             std::cerr << "sample fail\n";
@@ -241,6 +262,7 @@ int main(int argc, char ** argv) {
         gen.push_back(nt);
         ++pos;
     }
+    (void)logits_checksum;
     const auto t_dec1 = std::chrono::steady_clock::now();
     const double decode_ms = std::chrono::duration<double, std::milli>(t_dec1 - t_dec0).count();
     const double e2e_ms    = std::chrono::duration<double, std::milli>(t_dec1 - t_e2e0).count();

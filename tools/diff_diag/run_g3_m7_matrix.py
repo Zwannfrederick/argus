@@ -13,21 +13,23 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
 MODELS = ROOT / "scratch" / "models" / "qwen2.5-0.5b"
 WORK = ROOT / "scratch" / "g3-m7-matrix"
-OUT_JSON = ROOT / "docs" / "measurements" / "g3-native-inference" / "m7_quant_kv_dispatch.json"
+OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m7_quant_kv_dispatch.json")))
 
 PROMPT_CSV = "840,20772,304,825,2797,11652,3170,4938,33394,13388,444,10994,3950,9471,25"
 TURN2_CSV = "4695,61938,429,304,4236,4244,25"
 
 MATRIX = [
-    # (case_id, model_file, ngl, use_fa, kv_type, n_steps)
-    ("cuda_f16_kv_f16_fa",    "qwen2.5-0.5b-instruct-fp16.gguf",   99, 1, "f16",  64),
-    ("cuda_q4_0_kv_f16_fa",   "qwen2.5-0.5b-instruct-q4_0.gguf",   99, 1, "f16",  64),
-    ("cuda_q4_k_m_kv_f16_fa", "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "f16",  64),
-    ("cuda_q4_k_m_kv_q8_fa",  "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "q8_0", 64),
-    ("cuda_q4_k_m_kv_q4_fa",  "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "q4_0", 64),
-    ("cuda_q4_k_m_kv_f16_std","qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 0, "f16",  32),
-    ("cpu_q4_k_m_kv_f16_fa",  "qwen2.5-0.5b-instruct-q4_k_m.gguf",  0, 1, "f16",  16),
-    ("cpu_q4_k_m_kv_f16_std", "qwen2.5-0.5b-instruct-q4_k_m.gguf",  0, 0, "f16",  16),
+    # (case_id, model_file, ngl, use_fa, kv_type, n_steps, disable_rot)
+    ("cuda_f16_kv_f16_fa",         "qwen2.5-0.5b-instruct-fp16.gguf",   99, 1, "f16",  64, False),
+    ("cuda_q4_0_kv_f16_fa",        "qwen2.5-0.5b-instruct-q4_0.gguf",   99, 1, "f16",  64, False),
+    ("cuda_q4_k_m_kv_f16_fa",      "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "f16",  64, False),
+    ("cuda_q4_k_m_kv_q8_fa_rot",   "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "q8_0", 64, False),
+    ("cuda_q4_k_m_kv_q4_fa_rot",   "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "q4_0", 64, False),
+    ("cuda_q4_k_m_kv_q8_fa_unrot", "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "q8_0", 64, True),
+    ("cuda_q4_k_m_kv_q4_fa_unrot", "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 1, "q4_0", 64, True),
+    ("cuda_q4_k_m_kv_f16_std",     "qwen2.5-0.5b-instruct-q4_k_m.gguf", 99, 0, "f16",  32, False),
+    ("cpu_q4_k_m_kv_f16_fa",       "qwen2.5-0.5b-instruct-q4_k_m.gguf",  0, 1, "f16",  16, False),
+    ("cpu_q4_k_m_kv_f16_std",      "qwen2.5-0.5b-instruct-q4_k_m.gguf",  0, 0, "f16",  16, False),
 ]
 
 
@@ -64,21 +66,23 @@ def main():
     results = []
     all_ok = True
 
-    for cid, mfile, ngl, fa, kv, steps in MATRIX:
+    for cid, mfile, ngl, fa, kv, steps, disable_rot in MATRIX:
         mpath = str(MODELS / mfile)
         rdir = WORK / f"ref_{cid}"
         ndir = WORK / f"nat_{cid}"
-        # Match unrotated quantized KV directly (llama.cpp v240 applies Hadamard KV rotation by default when kv != f16).
+        # Match Hadamard KV rotation policy symmetrically between reference and native (P8 default ON).
         ref_env = os.environ.copy()
-        if kv in ("q8_0", "q4_0"):
+        nat_env = os.environ.copy()
+        if disable_rot and kv in ("q8_0", "q4_0"):
             ref_env["LLAMA_ATTN_ROT_DISABLE"] = "1"
+            nat_env["ARGUS_KV_ROT_DISABLE"] = "1"
         subprocess.run(
             [str(BIN / "argus_g3_ref_trace"), mpath, PROMPT_CSV, TURN2_CSV, str(steps), str(ngl), str(fa), kv, str(rdir)],
             check=True, env=ref_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         subprocess.run(
             [str(BIN / "argus_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV, str(steps), str(ngl), str(fa), kv, str(ndir)],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=True, env=nat_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         rt = json.loads((rdir / "trace.json").read_text())
         nt = json.loads((ndir / "trace.json").read_text())

@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
 MODEL = ROOT / "scratch" / "models" / "qwen2.5-0.5b" / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
-OUT_JSON = ROOT / "docs" / "measurements" / "g3-native-inference" / "g312_independence_proof.json"
+OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "g312_independence_proof.json")))
 
 STAGE_PATTERNS = [
     "libargus_native_core.so*",

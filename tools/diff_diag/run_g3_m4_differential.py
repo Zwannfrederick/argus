@@ -8,6 +8,7 @@ Compares standalone zero-libllama `argus_g3_native_diff` against:
 """
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -18,7 +19,7 @@ BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
 MODELS = ROOT / "scratch" / "models" / "qwen2.5-0.5b"
 GOLDEN = ROOT / "scratch" / "g3-golden"
 WORK = ROOT / "scratch" / "g3-m4-traces"
-OUT_JSON = ROOT / "docs" / "measurements" / "g3-native-inference" / "m4_differential_report.json"
+OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m4_differential_report.json")))
 
 PROMPT_CSV = "840,20772,304,825,2797,11652,3170,4938,33394,13388,444,10994,3950,9471,25"
 # Turn-2 continuation token IDs (" Now summarize that in five words:")
