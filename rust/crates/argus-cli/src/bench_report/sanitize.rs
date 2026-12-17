@@ -9,7 +9,8 @@ use argus_core::hw_discovery::HardwareProfile;
 use serde_json::{json, Map, Value};
 
 pub const REPORT_SCHEMA: &str = "argus.hardware_report.v1";
-pub const DISCUSSIONS_URL: &str = "https://github.com/Zwannfrederick/argus/discussions";
+pub const DISCUSSIONS_URL: &str =
+    "https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports";
 
 pub(crate) fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0

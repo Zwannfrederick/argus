@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.18)
-project(zwaan_engine LANGUAGES C CXX)
+# Product release version (SemVer) is strictly decoupled from the C ABI SONAME/SOVERSION (1.0.0 / 1).
+project(zwaan_engine VERSION 3.0.0 LANGUAGES C CXX)
+set(ZWAAN_PRODUCT_VERSION "3.0.0-alpha.1")
+set(ZWAAN_ABI_SO_VERSION "1.0.0")
+set(ZWAAN_ABI_SOVERSION "1")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -75,8 +79,8 @@ add_library(zwaan_native_core SHARED $<TARGET_OBJECTS:zwaan_native_core_objs>)
 target_link_directories(zwaan_native_core PRIVATE "${ZWAAN_GGML_LIB_DIR}")
 target_link_libraries(zwaan_native_core PRIVATE ggml-base)
 set_target_properties(zwaan_native_core PROPERTIES
-    VERSION 1.0.0
-    SOVERSION 1
+    VERSION ${ZWAAN_ABI_SO_VERSION}
+    SOVERSION ${ZWAAN_ABI_SOVERSION}
     LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
@@ -87,8 +91,8 @@ add_library(zwaan_native_runtime SHARED $<TARGET_OBJECTS:zwaan_native_runtime_ob
 target_link_directories(zwaan_native_runtime PRIVATE "${ZWAAN_GGML_LIB_DIR}")
 target_link_libraries(zwaan_native_runtime PUBLIC zwaan_native_core PRIVATE ggml ggml-base)
 set_target_properties(zwaan_native_runtime PROPERTIES
-    VERSION 1.0.0
-    SOVERSION 1
+    VERSION ${ZWAAN_ABI_SO_VERSION}
+    SOVERSION ${ZWAAN_ABI_SOVERSION}
     LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
@@ -100,8 +104,8 @@ target_link_options(zwaan_native_engine PRIVATE -Wl,--allow-shlib-undefined)
 target_link_directories(zwaan_native_engine PRIVATE "${ZWAAN_GGML_LIB_DIR}")
 target_link_libraries(zwaan_native_engine PRIVATE zwaan_native_runtime zwaan_native_core ggml ggml-base)
 set_target_properties(zwaan_native_engine PROPERTIES
-    VERSION 1.0.0
-    SOVERSION 1
+    VERSION ${ZWAAN_ABI_SO_VERSION}
+    SOVERSION ${ZWAAN_ABI_SOVERSION}
     LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
@@ -115,8 +119,8 @@ if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
     target_link_directories(argus_native_core PRIVATE "${ZWAAN_GGML_LIB_DIR}")
     target_link_libraries(argus_native_core PRIVATE ggml-base)
     set_target_properties(argus_native_core PROPERTIES
-        VERSION 1.0.0
-        SOVERSION 1
+        VERSION ${ZWAAN_ABI_SO_VERSION}
+        SOVERSION ${ZWAAN_ABI_SOVERSION}
         LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN"
@@ -126,8 +130,8 @@ if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
     target_link_directories(argus_native_runtime PRIVATE "${ZWAAN_GGML_LIB_DIR}")
     target_link_libraries(argus_native_runtime PUBLIC argus_native_core PRIVATE ggml ggml-base)
     set_target_properties(argus_native_runtime PROPERTIES
-        VERSION 1.0.0
-        SOVERSION 1
+        VERSION ${ZWAAN_ABI_SO_VERSION}
+        SOVERSION ${ZWAAN_ABI_SOVERSION}
         LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN"
@@ -138,8 +142,8 @@ if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
     target_link_directories(argus_native_engine PRIVATE "${ZWAAN_GGML_LIB_DIR}")
     target_link_libraries(argus_native_engine PRIVATE argus_native_runtime argus_native_core ggml ggml-base)
     set_target_properties(argus_native_engine PROPERTIES
-        VERSION 1.0.0
-        SOVERSION 1
+        VERSION ${ZWAAN_ABI_SO_VERSION}
+        SOVERSION ${ZWAAN_ABI_SOVERSION}
         LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN"
@@ -177,8 +181,8 @@ if(ZWAAN_BUILD_REFERENCE)
     target_link_directories(zwaan_engine PRIVATE "${ARGUS_LLAMA_BIN}")
     target_link_libraries(zwaan_engine PRIVATE llama ggml ggml-base)
     set_target_properties(zwaan_engine PROPERTIES
-        VERSION 1.0.0
-        SOVERSION 1
+        VERSION ${ZWAAN_ABI_SO_VERSION}
+        SOVERSION ${ZWAAN_ABI_SOVERSION}
         LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
         BUILD_RPATH "$ORIGIN"
         INSTALL_RPATH "$ORIGIN"
@@ -190,8 +194,8 @@ if(ZWAAN_BUILD_REFERENCE)
         target_link_directories(argus_engine PRIVATE "${ARGUS_LLAMA_BIN}")
         target_link_libraries(argus_engine PRIVATE llama ggml ggml-base)
         set_target_properties(argus_engine PROPERTIES
-            VERSION 1.0.0
-            SOVERSION 1
+            VERSION ${ZWAAN_ABI_SO_VERSION}
+            SOVERSION ${ZWAAN_ABI_SOVERSION}
             LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
             BUILD_RPATH "$ORIGIN"
             INSTALL_RPATH "$ORIGIN"

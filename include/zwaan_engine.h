@@ -74,7 +74,10 @@ extern "C" {
 #  define ZWAAN_API __attribute__((visibility("default")))
 #endif
 
+/* Binary C ABI contract version (independent of product release versions). */
 #define ZWAAN_ENGINE_ABI_VERSION 1u
+/* Product release version string (distinct from ZWAAN_ENGINE_ABI_VERSION). */
+#define ZWAAN_PRODUCT_VERSION "3.0.0-alpha.1"
 
 /* Opaque handles */
 typedef struct zwaan_engine  zwaan_engine_t;

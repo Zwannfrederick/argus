@@ -46,6 +46,10 @@ static int check_static_abi(void) {
         fprintf(stderr, "FAIL: invalid engine_params ABI header\n");
         return 1;
     }
+    if (strcmp(ZWAAN_PRODUCT_VERSION, "3.0.0-alpha.1") != 0) {
+        fprintf(stderr, "FAIL: unexpected ZWAAN_PRODUCT_VERSION: %s\n", ZWAAN_PRODUCT_VERSION);
+        return 1;
+    }
     if (ZWAAN_STATUS_OK != 0 || ZWAAN_STATUS_ABI_MISMATCH != 3 || ZWAAN_STATUS_CONTEXT_INVALID != 7) {
         fprintf(stderr, "FAIL: enum ordinals drifted\n");
         return 1;

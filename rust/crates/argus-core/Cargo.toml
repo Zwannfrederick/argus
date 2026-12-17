@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Core GGUF layout parser, adaptive VRAM/RAM planner, Multi-LoRA verifier, config, and hardware telemetry for ARGUS"
+description = "Core GGUF layout parser, adaptive VRAM/RAM planner, Multi-LoRA verifier, config, and hardware telemetry for Zwaan Inference"
 
 [dependencies]
 libloading.workspace = true
