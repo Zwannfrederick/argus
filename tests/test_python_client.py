@@ -103,3 +103,23 @@ def test_zwaan_client_json_and_sse_streaming():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_native_bindings_import_and_missing_library_error(monkeypatch):
+    from zwaan import NativeEngine, NativeEngineError, native_library_path
+    from zwaan.native import _discover_cuda_runtime_dirs
+    import zwaan._cli as zwaan_cli
+
+    assert callable(zwaan_cli.run_zwaan)
+    assert callable(zwaan_cli.run_zwaand)
+    assert isinstance(_discover_cuda_runtime_dirs(), list)
+
+    monkeypatch.delenv("ZWAAN_NATIVE_ENGINE_LIB", raising=False)
+    monkeypatch.delenv("ARGUS_NATIVE_ENGINE_LIB", raising=False)
+    assert native_library_path("/nonexistent/libzwaan_native_engine.so") == Path(
+        "/nonexistent/libzwaan_native_engine.so"
+    )
+
+    with pytest.raises(NativeEngineError) as exc_info:
+        NativeEngine(library_path="/nonexistent/libzwaan_native_engine.so")
+    assert "Unable to load libzwaan_native_engine.so" in str(exc_info.value)

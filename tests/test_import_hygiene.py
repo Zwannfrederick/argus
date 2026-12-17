@@ -50,6 +50,39 @@ def test_python_version_matches_pyproject():
     assert pyproject["project"]["dependencies"] == []
     assert zwaan.__version__ == pyproject["project"]["version"]
     assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+|\.dev\d+)?", zwaan.__version__)
+    cuda_extra = pyproject["project"]["optional-dependencies"]["cuda"]
+    assert any(
+        req.startswith(f"zwaan-inference-cuda=={zwaan.__version__}")
+        and "sys_platform == 'linux'" in req
+        and "platform_machine == 'x86_64'" in req
+        for req in cuda_extra
+    ), f"cuda extra must pin disjoint zwaan-inference-cuda=={zwaan.__version__} on Linux x86_64: {cuda_extra}"
+
+
+def test_pypi_readme_uses_absolute_urls_and_discloses_platform_scope():
+    """PyPI description must have zero relative links/images and state platform & license scope clearly."""
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    readme_rel = pyproject["project"]["readme"]
+    readme_path = REPO / readme_rel
+    assert readme_path.is_file(), f"Missing PyPI readme: {readme_rel}"
+    text = readme_path.read_text(encoding="utf-8")
+
+    rel_md = [
+        m.group(1)
+        for m in re.finditer(r"!?\[[^\]]*\]\(([^)#\s]+)", text)
+        if not m.group(1).startswith(("http://", "https://", "mailto:", "#"))
+    ]
+    rel_img = [
+        m.group(1)
+        for m in re.finditer(r'<img[^>]+src="([^"]+)"', text)
+        if not m.group(1).startswith(("http://", "https://"))
+    ]
+    assert not rel_md, f"Relative markdown links break on PyPI: {rel_md}"
+    assert not rel_img, f"Relative <img> src breaks on PyPI: {rel_img}"
+    low = text.lower()
+    assert "manylinux_2_28_x86_64" in low and "zwaand" in low
+    assert "unsupported" in low and "macos" in low and "windows" in low
+    assert "zero" in low and "libllama" in low
 
 
 def test_scratch_is_excluded_from_test_collection():

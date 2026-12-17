@@ -1,10 +1,35 @@
 """Zwaan Inference: hardware-adaptive native LLM inference engine.
 
-This package provides the thin, zero-dependency Python HTTP/SSE client SDK
-for the Rust control-plane daemon (`zwaand`, legacy alias `argusd`).
+Provides both:
+- Direct in-process native inference (`NativeEngine`, `NativeModel`, `NativeContext`)
+  over `libzwaan_native_engine.so` (zero `libllama`, pure stdlib `ctypes`).
+- Zero-dependency HTTP/SSE client SDK (`ZwaanClient`) for the `zwaand` daemon.
 """
 
 from zwaan.client import SseEvent, ZwaanClient, ZwaanClientError
+from zwaan.native import (
+    DeviceInfo,
+    EngineCapabilities,
+    ModelInfo,
+    NativeContext,
+    NativeEngine,
+    NativeEngineError,
+    NativeModel,
+    native_library_path,
+)
 
-__all__ = ["ZwaanClient", "ZwaanClientError", "SseEvent", "__version__"]
+__all__ = [
+    "DeviceInfo",
+    "EngineCapabilities",
+    "ModelInfo",
+    "NativeContext",
+    "NativeEngine",
+    "NativeEngineError",
+    "NativeModel",
+    "SseEvent",
+    "ZwaanClient",
+    "ZwaanClientError",
+    "__version__",
+    "native_library_path",
+]
 __version__ = "3.0.0a1"
