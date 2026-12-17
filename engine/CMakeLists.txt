@@ -13,6 +13,29 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# G2 independent ARGUS native core: ZERO libllama include path or link dependency.
+add_library(argus_native_core SHARED
+    src/argus_gguf_loader.cpp
+)
+
+target_compile_options(argus_native_core PRIVATE -Wall -Wextra)
+target_include_directories(argus_native_core
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include_internal"
+    PRIVATE
+        "${ARGUS_REPO_ROOT}/argus_cache/csrc"
+        "${ARGUS_LLAMA_SRC}/ggml/include"
+)
+target_link_directories(argus_native_core PRIVATE "${ARGUS_LLAMA_BIN}")
+target_link_libraries(argus_native_core PRIVATE ggml-base)
+set_target_properties(argus_native_core PROPERTIES
+    VERSION 1.0.0
+    SOVERSION 1
+    LIBRARY_OUTPUT_DIRECTORY "${ARGUS_LLAMA_BIN}"
+    BUILD_RPATH "$ORIGIN"
+    INSTALL_RPATH "$ORIGIN"
+)
+
 add_library(argus_engine SHARED
     src/llama_ref_lifecycle.cpp
     src/llama_ref_exec.cpp
