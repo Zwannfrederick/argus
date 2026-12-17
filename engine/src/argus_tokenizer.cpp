@@ -498,7 +498,7 @@ std::vector<int32_t> ArgusTokenizer::encode(
         return out;
     }
 
-    // Partition text by special/added tokens (longest-first), matching llama_vocab::tokenizer_st_partition.
+    // Partition text by special/added tokens (longest-first greedy partition).
     struct Frag {
         bool        is_token = false;
         int32_t     token_id = -1;

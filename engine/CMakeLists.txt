@@ -68,7 +68,8 @@ set_target_properties(argus_native_runtime PROPERTIES
 
 # G3.9 independent ARGUS native C ABI engine: ZERO libllama include path or link dependency!
 add_library(argus_native_engine SHARED
-    src/argus_native_abi.cpp
+    src/argus_native_abi_lifecycle.cpp
+    src/argus_native_abi_exec.cpp
 )
 
 target_compile_definitions(argus_native_engine PRIVATE ARGUS_ENGINE_BUILD=1)

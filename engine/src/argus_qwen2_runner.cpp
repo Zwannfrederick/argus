@@ -618,14 +618,24 @@ ExecResult Qwen2Runner::eval_ubatch(
     // Upload inputs: tokens, positions, KV row indices (I64), output indices, and causal mask.
     ggml_backend_tensor_set(gh.inp_tokens, tokens, 0, static_cast<size_t>(n_tokens) * sizeof(int32_t));
 
-    std::vector<int32_t> pos_vec(static_cast<size_t>(n_tokens));
-    std::vector<int64_t> idx_vec(static_cast<size_t>(n_tokens));
-    for (int32_t i = 0; i < n_tokens; ++i) {
-        pos_vec[static_cast<size_t>(i)] = pos_start + i;
-        idx_vec[static_cast<size_t>(i)] = static_cast<int64_t>(pos_start + i);
+    int32_t pos_stack[16];
+    int64_t idx_stack[16];
+    std::vector<int32_t> pos_heap;
+    std::vector<int64_t> idx_heap;
+    int32_t * pos_ptr = pos_stack;
+    int64_t * idx_ptr = idx_stack;
+    if (n_tokens > 16) {
+        pos_heap.resize(static_cast<size_t>(n_tokens));
+        idx_heap.resize(static_cast<size_t>(n_tokens));
+        pos_ptr = pos_heap.data();
+        idx_ptr = idx_heap.data();
     }
-    ggml_backend_tensor_set(gh.inp_pos, pos_vec.data(), 0, pos_vec.size() * sizeof(int32_t));
-    ggml_backend_tensor_set(gh.inp_kv_idxs, idx_vec.data(), 0, idx_vec.size() * sizeof(int64_t));
+    for (int32_t i = 0; i < n_tokens; ++i) {
+        pos_ptr[i] = pos_start + i;
+        idx_ptr[i] = static_cast<int64_t>(pos_start + i);
+    }
+    ggml_backend_tensor_set(gh.inp_pos, pos_ptr, 0, static_cast<size_t>(n_tokens) * sizeof(int32_t));
+    ggml_backend_tensor_set(gh.inp_kv_idxs, idx_ptr, 0, static_cast<size_t>(n_tokens) * sizeof(int64_t));
 
     if (gh.inp_out_id) {
         ggml_backend_tensor_set(gh.inp_out_id, out_ids.data(), 0, out_ids.size() * sizeof(int32_t));
@@ -634,23 +644,32 @@ ExecResult Qwen2Runner::eval_ubatch(
     const int32_t mask_rows = static_cast<int32_t>(gh.inp_mask->ne[1]);
     const size_t  mask_elems = static_cast<size_t>(n_kv) * static_cast<size_t>(mask_rows);
     if (use_flash_attn_) {
-        mask_f16_scratch_.resize(mask_elems);
         const uint16_t h_zero = f32_to_f16_mask(0.0f);
         const uint16_t h_ninf = f32_to_f16_mask(-INFINITY);
-        for (int32_t i = 0; i < mask_rows; ++i) {
-            uint16_t * row = mask_f16_scratch_.data() + static_cast<size_t>(i) * n_kv;
-            if (i < n_tokens) {
-                const int32_t q_pos = pos_start + i;
-                for (int32_t j = 0; j < n_kv; ++j) {
-                    row[j] = (j <= q_pos) ? h_zero : h_ninf;
-                }
-            } else {
-                // Padded query rows: keep col 0 valid (0.0) so softmax never divides by zero.
-                row[0] = h_zero;
-                for (int32_t j = 1; j < n_kv; ++j) { row[j] = h_ninf; }
+        if (reusing_cached && n_tokens == 1 && mask_f16_scratch_.size() >= static_cast<size_t>(n_kv)) {
+            // Fast path: padded rows 1..63 on device are already valid; update ONLY active row 0!
+            uint16_t * row0 = mask_f16_scratch_.data();
+            for (int32_t j = 0; j < n_kv; ++j) {
+                row0[j] = (j <= pos_start) ? h_zero : h_ninf;
             }
+            ggml_backend_tensor_set(gh.inp_mask, row0, 0, static_cast<size_t>(n_kv) * sizeof(uint16_t));
+        } else {
+            mask_f16_scratch_.resize(mask_elems);
+            for (int32_t i = 0; i < mask_rows; ++i) {
+                uint16_t * row = mask_f16_scratch_.data() + static_cast<size_t>(i) * n_kv;
+                if (i < n_tokens) {
+                    const int32_t q_pos = pos_start + i;
+                    for (int32_t j = 0; j < n_kv; ++j) {
+                        row[j] = (j <= q_pos) ? h_zero : h_ninf;
+                    }
+                } else {
+                    // Padded query rows: keep col 0 valid (0.0) so softmax never divides by zero.
+                    row[0] = h_zero;
+                    for (int32_t j = 1; j < n_kv; ++j) { row[j] = h_ninf; }
+                }
+            }
+            ggml_backend_tensor_set(gh.inp_mask, mask_f16_scratch_.data(), 0, mask_elems * sizeof(uint16_t));
         }
-        ggml_backend_tensor_set(gh.inp_mask, mask_f16_scratch_.data(), 0, mask_elems * sizeof(uint16_t));
     } else {
         mask_f32_scratch_.resize(mask_elems);
         for (int32_t i = 0; i < mask_rows; ++i) {
