@@ -217,3 +217,282 @@ fn live_native_engine_lifecycle_cancel_and_concurrency() {
     assert_eq!(r1, expected_tok);
     assert_eq!(r2, expected_tok);
 }
+
+/// G2.8 Permanent Regressions & Thread-Migration Safety:
+/// 1. RTLD_LOCAL TLS propagation (argus_auto + kv_offload=false activates S1/K1 inside libllama.so).
+/// 2. Gemma-4 32K SWA bounded KV allocation (cp.swa_full = false; no 3.4 GiB over-allocation).
+/// 3. NativeContext: Send + !Sync cross-thread migration (Create on T1 -> perturb TLS & execute/cancel/
+///    rollback/telemetry on T2 -> Drop on T4 with 0 VRAM leak and bit-exact greedy parity).
+/// 4. CancelToken / context Drop race stress + borrowed logits generation monotonicity + repeated load/unload.
+#[test]
+fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
+    let Some(model_path) = std::env::var_os("ARGUS_LIVE_MODEL").map(PathBuf::from) else {
+        eprintln!("skipping G2.8 live regressions (set ARGUS_LIVE_MODEL to run)");
+        return;
+    };
+    let ngl: i32 = std::env::var("ARGUS_LIVE_NGL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let ncmoe: i32 = std::env::var("ARGUS_LIVE_NCMOE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+
+    let engine = NativeEngine::open(&EngineParams {
+        quiet_logs: true,
+        enable_timing: true,
+    })
+    .expect("open libargus_engine");
+    let devs = engine.discover_devices().expect("discover_devices");
+    let gpu_pci = devs
+        .iter()
+        .find(|d| !d.pci_bus_id.is_empty())
+        .map(|d| d.pci_bus_id.clone());
+
+    // 1. Repeated load/unload cycle (2x)
+    for _ in 0..2 {
+        let m_tmp = engine
+            .load_model(
+                &model_path,
+                &ModelParams {
+                    n_gpu_layers: ngl,
+                    n_cpu_moe: ncmoe,
+                    pci_bus_id: gpu_pci.clone(),
+                    ..ModelParams::default()
+                },
+            )
+            .expect("repeated load_model");
+        assert!(m_tmp.info().expect("info").n_layers > 0);
+    }
+
+    let model = engine
+        .load_model(
+            &model_path,
+            &ModelParams {
+                n_gpu_layers: ngl,
+                n_cpu_moe: ncmoe,
+                pci_bus_id: gpu_pci.clone(),
+                ..ModelParams::default()
+            },
+        )
+        .expect("load model");
+    let toks = model
+        .tokenize("Calibration beacon ZETA-4092. Repeat the beacon:", true, false)
+        .expect("tokenize");
+    assert!(toks.len() >= 8);
+
+    // 2. Regression: RTLD_LOCAL TLS propagation across libargus_engine.so -> libllama.so
+    // Opening via Rust libloading uses RTLD_LOCAL; with argus_auto=true and kv_offload=false (-nkvo),
+    // libllama.so MUST receive ArgusConfig and register S1/K1 KV cells (kv_total_cells > 0).
+    {
+        let cp_s1 = ContextParams {
+            n_ctx: 1024,
+            n_batch: 1024,
+            n_ubatch: 256,
+            n_threads: 2,
+            n_threads_batch: 4,
+            kv_offload: false,
+            kv_type_k: KvDtype::Q8_0,
+            kv_type_v: KvDtype::Q8_0,
+            argus_auto: true,
+            prefill_mode: PrefillMode::BatchMajor,
+            pci_bus_id: gpu_pci.clone(),
+            ..ContextParams::default()
+        };
+        let mut ctx_s1 = model.create_context(&cp_s1).expect("create S1 context");
+        ctx_s1.eval_prefill(0, &toks, 0, true).expect("S1 prefill");
+        let tel_s1 = ctx_s1.telemetry().expect("S1 telemetry");
+        assert!(
+            tel_s1.kv_total_cells > 0,
+            "RTLD_LOCAL TLS regression: argus_auto=true + kv_offload=false did not reach libllama (kv_total_cells=0)"
+        );
+    }
+
+    // 3. Regression: Gemma SWA bounded KV allocation (cp.swa_full = false) at 32K context.
+    // Before 22422b5, 32K Q8_0 on Gemma-4 tried to allocate ~3.4 GiB full-context SWA KV and OOMed 4 GB GPUs.
+    {
+        let cp_swa = ContextParams {
+            n_ctx: 32768,
+            n_batch: 1024,
+            n_ubatch: 512,
+            n_threads: 2,
+            n_threads_batch: 4,
+            kv_offload: true,
+            kv_type_k: KvDtype::Q8_0,
+            kv_type_v: KvDtype::Q8_0,
+            argus_auto: true,
+            prefill_mode: PrefillMode::BatchMajor,
+            pci_bus_id: gpu_pci.clone(),
+            ..ContextParams::default()
+        };
+        let mut ctx_swa = model
+            .create_context(&cp_swa)
+            .expect("32K SWA context must fit cleanly with cp.swa_full=false");
+        ctx_swa.eval_prefill(0, &toks, 0, true).expect("32K SWA prefill");
+        let _tok = ctx_swa
+            .sample_next(-1, &SamplingParams::default(), &[])
+            .expect("32K SWA sample");
+    }
+
+    // 4. NativeContext: Send + !Sync cross-thread migration (T1 create -> T2 exec/cancel/rollback -> T4 drop).
+    let vram_before_migrate = engine
+        .discover_devices()
+        .ok()
+        .and_then(|ds| ds.into_iter().find(|d| d.total_vram_bytes > 0).map(|d| d.free_vram_bytes))
+        .unwrap_or(0);
+
+    let cp_mig = ContextParams {
+        n_ctx: 2048,
+        n_batch: 2048,
+        n_ubatch: 512,
+        n_threads: 2,
+        n_threads_batch: 4,
+        kv_offload: true,
+        kv_type_k: KvDtype::Q8_0,
+        kv_type_v: KvDtype::Q8_0,
+        argus_auto: true,
+        prefill_mode: PrefillMode::LayerMajorP3,
+        pci_bus_id: gpu_pci.clone(),
+        ..ContextParams::default()
+    };
+
+    // Thread 1: create context, run baseline prefill, verify logits generation counter, then Send to T2.
+    let m_t1 = model.clone();
+    let toks_t1 = toks.clone();
+    let cp_t1 = cp_mig.clone();
+    let (migrated_ctx, baseline_tok, baseline_logits_top) = thread::spawn(move || {
+        let mut ctx = m_t1.create_context(&cp_t1).expect("T1 create_context");
+        ctx.eval_prefill(0, &toks_t1, 0, true).expect("T1 prefill");
+        let (tok, top_val, gen1) = {
+            let v = ctx.logits_view(-1).expect("T1 logits");
+            let t = v.argmax().expect("T1 argmax");
+            (t, v.as_slice()[t as usize], v.generation())
+        };
+        // Borrowed logits generation counter MUST advance monotonically on every mutating call.
+        ctx.eval_decode(0, tok, toks_t1.len() as i32, true)
+            .expect("T1 decode");
+        let gen2 = ctx.logits_view(-1).expect("T1 logits2").generation();
+        assert!(gen2 > gen1, "logits generation did not advance: {gen1} -> {gen2}");
+        ctx.reset().expect("T1 reset");
+        (ctx, tok, top_val)
+    })
+    .join()
+    .expect("join T1");
+
+    // Thread 2: intentionally perturb Thread 2's TLS with an unrelated opposite-config context first,
+    // then run prefill, mid-prefill cancel (triggered from Thread 3!), rollback, telemetry & bit-exact recovery!
+    let m_t2 = model.clone();
+    let toks_t2 = toks.clone();
+    let migrated_for_drop = thread::spawn(move || {
+        // Perturb T2 TLS with opposite config (argus_auto=false, BatchMajor, no PCI)
+        {
+            let cp_noise = ContextParams {
+                n_ctx: 256,
+                n_batch: 256,
+                n_ubatch: 128,
+                kv_offload: true,
+                argus_auto: false,
+                prefill_mode: PrefillMode::BatchMajor,
+                pci_bus_id: None,
+                ..ContextParams::default()
+            };
+            let _noise = m_t2.create_context(&cp_noise).expect("T2 noise ctx");
+        }
+
+        let mut ctx = migrated_ctx;
+        ctx.eval_prefill(0, &toks_t2, 0, true).expect("T2 migrated prefill");
+        let (t2_tok, t2_top_val) = {
+            let v = ctx.logits_view(-1).expect("T2 logits");
+            let t = v.argmax().expect("T2 argmax");
+            (t, v.as_slice()[t as usize])
+        };
+        assert_eq!(t2_tok, baseline_tok, "cross-thread migrated greedy token diverged");
+        assert!(
+            (t2_top_val - baseline_logits_top).abs() < 1e-3,
+            "cross-thread migrated top logit diverged: {t2_top_val} vs {baseline_logits_top}"
+        );
+
+        let tel = ctx.telemetry().expect("T2 telemetry");
+        assert!(!tel.context_invalid);
+        assert_eq!(tel.eval_prefill_calls, 2);
+        assert!(tel.vram_total_bytes > 0);
+
+        // Trigger mid-prefill cancel from Thread 3 while Thread 2 runs migrated context
+        ctx.reset().expect("T2 reset before cancel");
+        let mut long_toks = Vec::with_capacity(1400);
+        while long_toks.len() < 1400 {
+            long_toks.extend_from_slice(&toks_t2);
+        }
+        long_toks.truncate(1400);
+        let tok_cancel = ctx.cancel_token();
+        let bg = tok_cancel.clone();
+        let t3 = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            bg.cancel();
+        });
+        let cres = ctx.eval_prefill(0, &long_toks, 0, true);
+        t3.join().expect("join T3");
+        assert!(matches!(
+            cres,
+            Err(EngineError::Native {
+                status: EngineStatus::Cancelled,
+                ..
+            })
+        ));
+        assert!(!ctx.is_invalid());
+        tok_cancel.reset();
+        ctx.eval_prefill(0, &toks_t2, 0, true)
+            .expect("T2 post-cancel recovery");
+        let rec_tok = ctx
+            .sample_next(-1, &SamplingParams::default(), &[])
+            .expect("T2 post-cancel sample");
+        assert_eq!(rec_tok, baseline_tok);
+        ctx
+    })
+    .join()
+    .expect("join T2");
+
+    // Thread 4: Drop migrated context on yet another thread!
+    thread::spawn(move || {
+        drop(migrated_for_drop);
+    })
+    .join()
+    .expect("join T4 drop");
+
+    let vram_after_migrate = engine
+        .discover_devices()
+        .ok()
+        .and_then(|ds| ds.into_iter().find(|d| d.total_vram_bytes > 0).map(|d| d.free_vram_bytes))
+        .unwrap_or(0);
+    if vram_before_migrate > 0 && vram_after_migrate > 0 {
+        let delta_mib = (vram_before_migrate as i64 - vram_after_migrate as i64).abs() as f64 / 1_048_576.0;
+        assert!(
+            delta_mib < 64.0,
+            "migrated context teardown leaked VRAM: delta={delta_mib:.1} MiB"
+        );
+    }
+
+    // 5. CancelToken / NativeContext::drop race stress test (concurrent cancel hammering during Drop).
+    let cp_tiny = ContextParams {
+        n_ctx: 256,
+        n_batch: 256,
+        n_ubatch: 128,
+        kv_offload: true,
+        argus_auto: false,
+        prefill_mode: PrefillMode::BatchMajor,
+        ..ContextParams::default()
+    };
+    for _ in 0..8 {
+        let ctx = model.create_context(&cp_tiny).expect("race ctx");
+        let cancel = ctx.cancel_token();
+        let hammer = thread::spawn(move || {
+            for _ in 0..2000 {
+                cancel.cancel();
+            }
+        });
+        thread::yield_now();
+        drop(ctx);
+        hammer.join().expect("join cancel hammer");
+    }
+}

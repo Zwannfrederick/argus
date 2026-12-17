@@ -65,6 +65,7 @@ ARGUS_API argus_status_t argus_eval_prefill(
             return fail(ARGUS_STATUS_CANCELLED, "cancelled before prefill start");
         }
 
+        ContextThreadScope thread_scope(ctx);
         const uint64_t t0 = ctx->enable_timing ? now_us() : 0;
         llama_set_argus_exec_phase(ctx->lctx, 1 /* ARGUS_PHASE_PREFILL */);
         llama_batch_ext_clear(ctx->reusable_batch);
@@ -112,6 +113,7 @@ ARGUS_API argus_status_t argus_eval_decode(
             return fail(ARGUS_STATUS_CANCELLED, "cancelled before decode step");
         }
 
+        ContextThreadScope thread_scope(ctx);
         const uint64_t t0 = ctx->enable_timing ? now_us() : 0;
         // Zero-allocation single-token hot path: reuses pre-allocated llama_batch_ext.
         llama_set_argus_exec_phase(ctx->lctx, 2 /* ARGUS_PHASE_DECODE */);
@@ -164,6 +166,7 @@ ARGUS_API argus_status_t argus_eval_batch(
             return fail(ARGUS_STATUS_CANCELLED, "cancelled before batch eval");
         }
 
+        ContextThreadScope thread_scope(ctx);
         const uint64_t t0 = ctx->enable_timing ? now_us() : 0;
         llama_set_argus_exec_phase(ctx->lctx, batch->n_tokens == 1 ? 2 : 1);
         llama_batch_ext_clear(ctx->reusable_batch);
@@ -381,6 +384,7 @@ ARGUS_API argus_status_t argus_context_get_telemetry(
         if (!check_abi_struct(out_telemetry, sizeof(argus_telemetry_t), "argus_telemetry_t")) {
             return ARGUS_STATUS_ABI_MISMATCH;
         }
+        ContextThreadScope thread_scope(ctx);
         uint64_t kv_mirror = 0, kv_total = 0, p3_calls = 0, p3_arena = 0;
         int32_t p3_bufs = 0;
         bool p3_ready = false;

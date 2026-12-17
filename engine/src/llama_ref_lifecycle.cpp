@@ -14,6 +14,11 @@ std::string & tls_error_storage() {
     return buf;
 }
 
+const char * & tls_remote_pci_storage() {
+    thread_local const char * pci = nullptr;
+    return pci;
+}
+
 } // namespace argus_ref
 
 namespace {
@@ -71,17 +76,6 @@ bool llama_abort_trampoline(void * raw) {
     }
     return false;
 }
-
-struct RemoteConfigScope {
-    const void * prev = nullptr;
-    explicit RemoteConfigScope(const ArgusConfig * cfg) : prev(llama_argus_swap_thread_config(cfg)) {}
-    ~RemoteConfigScope() { llama_argus_swap_thread_config(prev); }
-};
-
-struct RemoteDeviceScope {
-    explicit RemoteDeviceScope(const char * pci) { llama_argus_set_thread_pci_bus_id(pci); }
-    ~RemoteDeviceScope() { llama_argus_set_thread_pci_bus_id(nullptr); }
-};
 
 ArgusConfig build_argus_config_from_params(const argus_context_params_t & p) {
     ArgusConfig cfg{};
@@ -674,6 +668,7 @@ ARGUS_API argus_status_t argus_context_create(
         ctx->reusable_batch = rbatch;
         ctx->primary_gpu    = argus_backend_find_primary_gpu();
         ctx->enable_timing  = model->engine ? model->engine->enable_timing : false;
+        ctx->acfg           = acfg;
         if (target_pci && *target_pci) {
             ctx->pci_bus_id = argus_normalize_pci_bus_id(target_pci);
         }
@@ -697,21 +692,24 @@ ARGUS_API void argus_context_free(argus_context_t * ctx) {
             return;
         }
         {
-            std::lock_guard<std::mutex> lk(ctx->abort_cb_mu);
-            ctx->abort_cb = nullptr;
-            ctx->abort_ud = nullptr;
-            ctx->has_user_cb.store(false, std::memory_order_release);
-        }
-        if (ctx->lctx) {
-            llama_set_abort_callback(ctx->lctx, nullptr, nullptr);
-        }
-        if (ctx->reusable_batch) {
-            llama_batch_ext_free(ctx->reusable_batch);
-            ctx->reusable_batch = nullptr;
-        }
-        if (ctx->lctx) {
-            llama_free(ctx->lctx);
-            ctx->lctx = nullptr;
+            ContextThreadScope thread_scope(ctx);
+            {
+                std::lock_guard<std::mutex> lk(ctx->abort_cb_mu);
+                ctx->abort_cb = nullptr;
+                ctx->abort_ud = nullptr;
+                ctx->has_user_cb.store(false, std::memory_order_release);
+            }
+            if (ctx->lctx) {
+                llama_set_abort_callback(ctx->lctx, nullptr, nullptr);
+            }
+            if (ctx->reusable_batch) {
+                llama_batch_ext_free(ctx->reusable_batch);
+                ctx->reusable_batch = nullptr;
+            }
+            if (ctx->lctx) {
+                llama_free(ctx->lctx);
+                ctx->lctx = nullptr;
+            }
         }
         if (ctx->model && ctx->model->magic == kMagicModel) {
             ctx->model->active_contexts.fetch_sub(1, std::memory_order_acq_rel);
@@ -735,6 +733,7 @@ ARGUS_API argus_status_t argus_context_reset(argus_context_t * ctx) {
         if (is_ctx_invalid(ctx)) {
             return fail(ARGUS_STATUS_CONTEXT_INVALID, "cannot reset an invalidated context; recreate it");
         }
+        ContextThreadScope thread_scope(ctx);
         ctx->cancel_flag.store(false, std::memory_order_release);
         llama_memory_t mem = llama_get_memory(ctx->lctx);
         if (mem) {
@@ -795,6 +794,7 @@ ARGUS_API argus_status_t argus_kv_rollback(
         if (is_ctx_invalid(ctx)) {
             return fail(ARGUS_STATUS_CONTEXT_INVALID, "context is invalid");
         }
+        ContextThreadScope thread_scope(ctx);
         llama_memory_t mem = llama_get_memory(ctx->lctx);
         if (!mem) {
             return ARGUS_STATUS_OK;

@@ -46,6 +46,7 @@ struct argus_context {
     ggml_backend_dev_t      primary_gpu = nullptr;
     bool                    enable_timing = false;
     bool                    invalidated_local = false;
+    ArgusConfig             acfg{};
     std::string             pci_bus_id;
 
     // Cancellation & teardown-safe callback state
@@ -80,6 +81,48 @@ constexpr uint64_t kMagicContext = 0x4152475553435458ULL;
 
 // Single thread-local error buffer shared across all private adapter translation units.
 std::string & tls_error_storage();
+
+// Thread-local mirror of the remote libllama PCI bus ID slot so nested scopes restore cleanly.
+const char * & tls_remote_pci_storage();
+
+struct RemoteConfigScope {
+    const void * prev = nullptr;
+    explicit RemoteConfigScope(const ArgusConfig * cfg) : prev(llama_argus_swap_thread_config(cfg)) {}
+    ~RemoteConfigScope() { llama_argus_swap_thread_config(prev); }
+    RemoteConfigScope(const RemoteConfigScope &) = delete;
+    RemoteConfigScope & operator=(const RemoteConfigScope &) = delete;
+};
+
+struct RemoteDeviceScope {
+    const char * prev = nullptr;
+    explicit RemoteDeviceScope(const char * pci) : prev(tls_remote_pci_storage()) {
+        const char * next = (pci && *pci) ? pci : nullptr;
+        tls_remote_pci_storage() = next;
+        llama_argus_set_thread_pci_bus_id(next);
+    }
+    ~RemoteDeviceScope() {
+        tls_remote_pci_storage() = prev;
+        llama_argus_set_thread_pci_bus_id(prev);
+    }
+    RemoteDeviceScope(const RemoteDeviceScope &) = delete;
+    RemoteDeviceScope & operator=(const RemoteDeviceScope &) = delete;
+};
+
+// Zero-allocation RAII guard ensuring migrated contexts (`NativeContext: Send + !Sync`)
+// always execute and tear down with their own ArgusConfig and PCI identity on ANY thread.
+struct ContextThreadScope {
+    ArgusConfigScope  local_cfg;
+    RemoteConfigScope remote_cfg;
+    ArgusDeviceScope  local_dev;
+    RemoteDeviceScope remote_dev;
+    explicit ContextThreadScope(const argus_context * ctx)
+        : local_cfg(ctx ? &ctx->acfg : nullptr),
+          remote_cfg(ctx ? &ctx->acfg : nullptr),
+          local_dev((ctx && !ctx->pci_bus_id.empty()) ? ctx->pci_bus_id.c_str() : nullptr),
+          remote_dev((ctx && !ctx->pci_bus_id.empty()) ? ctx->pci_bus_id.c_str() : nullptr) {}
+    ContextThreadScope(const ContextThreadScope &) = delete;
+    ContextThreadScope & operator=(const ContextThreadScope &) = delete;
+};
 
 inline void clear_err() {
     tls_error_storage().clear();
