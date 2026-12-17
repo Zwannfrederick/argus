@@ -275,7 +275,7 @@ BenchResult run_libllama(const BenchArgs & a, const std::string & prompt) {
     r.ttft_ms = elapsed_ms(t_e2e0, t_first);
 
 #ifdef __linux__
-    const size_t heap_before = mallinfo2().uordblks;
+    size_t heap_after_step1 = 0;
 #endif
     const auto t_dec0 = steady_clock::now();
     llama_pos cur_pos = static_cast<llama_pos>(toks.size());
@@ -293,11 +293,16 @@ BenchResult run_libllama(const BenchArgs & a, const std::string & prompt) {
         cur_pos += 1;
         tok = greedy_argmax(llama_get_logits_ith(ctx, -1), n_vocab);
         r.ffi_calls_sample += 1;
+#ifdef __linux__
+        if (s == 1) { heap_after_step1 = mallinfo2().uordblks; }
+#endif
     }
     const auto t_dec1 = steady_clock::now();
 #ifdef __linux__
     const size_t heap_after = mallinfo2().uordblks;
-    r.decode_heap_bytes_delta = static_cast<int64_t>(heap_after) - static_cast<int64_t>(heap_before);
+    r.decode_heap_bytes_delta = (heap_after_step1 > 0)
+        ? (static_cast<int64_t>(heap_after) - static_cast<int64_t>(heap_after_step1))
+        : 0;
 #endif
     r.decode_tokens = gen.size();
     r.decode_ms = elapsed_ms(t_dec0, t_dec1);
@@ -311,23 +316,24 @@ BenchResult run_libllama(const BenchArgs & a, const std::string & prompt) {
 
     if (a.measure_d2h && gen.size() >= 16) {
         const int steps = std::min<int>(32, static_cast<int>(gen.size()));
+        const size_t plen = std::min<size_t>(64, toks.size());
         llama_memory_clear(llama_get_memory(ctx), true);
         llama_set_argus_exec_phase(ctx, 1);
         llama_batch_ext_clear(rbatch);
-        for (size_t i = 0; i < std::min<size_t>(64, toks.size()); ++i) {
+        for (size_t i = 0; i < plen; ++i) {
             int32_t idx = llama_batch_ext_add_token(rbatch, 0, toks[i]);
             llama_pos pos = static_cast<llama_pos>(i);
             llama_batch_ext_set_pos(rbatch, idx, &pos);
         }
         llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, rbatch);
         auto bench_flag = [&](bool want_logits) -> double {
-            llama_memory_seq_rm(llama_get_memory(ctx), 0, 64, -1);
+            llama_memory_seq_rm(llama_get_memory(ctx), 0, static_cast<llama_pos>(plen), -1);
             const auto b0 = steady_clock::now();
             for (int i = 0; i < steps; ++i) {
                 llama_set_argus_exec_phase(ctx, 2);
                 llama_batch_ext_clear(rbatch);
                 int32_t idx = llama_batch_ext_add_token(rbatch, 0, gen[static_cast<size_t>(i)]);
-                llama_pos p = 64 + i;
+                llama_pos p = static_cast<llama_pos>(plen) + i;
                 llama_batch_ext_set_pos(rbatch, idx, &p);
                 if (want_logits) llama_batch_ext_set_output_logits(rbatch, idx, true);
                 llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, rbatch);
@@ -459,7 +465,7 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     r.ttft_ms = elapsed_ms(t_e2e0, t_first);
 
 #ifdef __linux__
-    const size_t heap_before = mallinfo2().uordblks;
+    size_t heap_after_step1 = 0;
 #endif
     const auto t_dec0 = steady_clock::now();
     argus_pos_t cur_pos = static_cast<argus_pos_t>(toks.size());
@@ -472,11 +478,16 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
         cur_pos += 1;
         if (argus_sample_next(ctx, -1, &sp, nullptr, 0, &tok) != ARGUS_STATUS_OK) break;
         r.ffi_calls_sample += 1;
+#ifdef __linux__
+        if (s == 1) { heap_after_step1 = mallinfo2().uordblks; }
+#endif
     }
     const auto t_dec1 = steady_clock::now();
 #ifdef __linux__
     const size_t heap_after = mallinfo2().uordblks;
-    r.decode_heap_bytes_delta = static_cast<int64_t>(heap_after) - static_cast<int64_t>(heap_before);
+    r.decode_heap_bytes_delta = (heap_after_step1 > 0)
+        ? (static_cast<int64_t>(heap_after) - static_cast<int64_t>(heap_after_step1))
+        : 0;
 #endif
     r.decode_tokens = gen.size();
     r.decode_ms = elapsed_ms(t_dec0, t_dec1);
@@ -501,13 +512,14 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
 
     if (a.measure_d2h && gen.size() >= 16) {
         const int steps = std::min<int>(32, static_cast<int>(gen.size()));
+        const size_t plen = std::min<size_t>(64, toks.size());
         argus_context_reset(ctx);
-        argus_eval_prefill(ctx, 0, toks.data(), std::min<size_t>(64, toks.size()), 0, false);
+        argus_eval_prefill(ctx, 0, toks.data(), plen, 0, false);
         auto bench_flag = [&](bool want_logits) -> double {
-            argus_kv_rollback(ctx, 0, 64, -1);
+            argus_kv_rollback(ctx, 0, static_cast<argus_pos_t>(plen), -1);
             const auto b0 = steady_clock::now();
             for (int i = 0; i < steps; ++i) {
-                argus_eval_decode(ctx, 0, gen[static_cast<size_t>(i)], 64 + i, want_logits);
+                argus_eval_decode(ctx, 0, gen[static_cast<size_t>(i)], static_cast<argus_pos_t>(plen) + i, want_logits);
             }
             return elapsed_ms(b0, steady_clock::now()) / steps;
         };

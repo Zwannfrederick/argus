@@ -1172,10 +1172,10 @@ index 9f9b6ed..02ed4ba 100644
  kernel void kernel_conv_3d(
          constant ggml_metal_kargs_conv_3d & args,
 diff --git a/include/llama.h b/include/llama.h
-index 9cc17a8..f6c918f 100644
+index 9cc17a8..873f576 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1768,6 +1768,39 @@ extern "C" {
+@@ -1768,6 +1768,50 @@ extern "C" {
              ggml_opt_epoch_callback   callback_train,
              ggml_opt_epoch_callback   callback_eval);
  
@@ -1211,6 +1211,17 @@ index 9cc17a8..f6c918f 100644
 +    // ARGUS context state integrity check: true if an unrecoverable mid-prefill abort/error
 +    // could not cleanly roll back KV/recurrent/indexer state; caller must recreate the context.
 +    LLAMA_API bool     llama_argus_context_is_invalid(const struct llama_context * ctx);
++
++    // ARGUS cross-DSO thread-local config/device scope & raw telemetry bridge (safe under RTLD_LOCAL).
++    LLAMA_API const void * llama_argus_swap_thread_config(const void * cfg_ptr);
++    LLAMA_API void         llama_argus_set_thread_pci_bus_id(const char * pci_bus_id);
++    LLAMA_API void         llama_argus_get_telemetry_raw(
++            uint64_t * kv_mirror_cells,
++            uint64_t * kv_total_cells,
++            uint64_t * p3_calls,
++            uint64_t * p3_arena_bytes,
++            int32_t  * p3_buffers_active,
++            bool     * p3_ready);
 +
  #ifdef __cplusplus
  }
@@ -1286,7 +1297,7 @@ index 426c487..e69c4b5 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed..3305fa2 100644
+index 8de28ed..67e7c2a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,4 +1,19 @@
@@ -2433,7 +2444,7 @@ index 8de28ed..3305fa2 100644
          GGML_ASSERT(buf_size == 0);
      }
  
-@@ -5222,3 +6094,332 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
+@@ -5222,3 +6094,377 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
  llama_context * llama_get_ctx_other(struct llama_context * ctx) {
      return ctx->get_cparams().ctx_other;
  }
@@ -2561,6 +2572,51 @@ index 8de28ed..3305fa2 100644
 +    return argus_p3_coalesce_enabled();
 +#else
 +    return false;
++#endif
++}
++
++const void * llama_argus_swap_thread_config(const void * cfg_ptr) {
++#ifdef LLAMA_ARGUS_HOST
++    const ArgusConfig *& slot = argus_detail::active_ctx_config_slot();
++    const ArgusConfig * prev = slot;
++    slot = static_cast<const ArgusConfig *>(cfg_ptr);
++    return prev;
++#else
++    GGML_UNUSED(cfg_ptr);
++    return nullptr;
++#endif
++}
++
++void llama_argus_set_thread_pci_bus_id(const char * pci_bus_id) {
++#ifdef LLAMA_ARGUS_HOST
++    argus_detail::active_device_pci_slot() = (pci_bus_id && *pci_bus_id) ? pci_bus_id : nullptr;
++#else
++    GGML_UNUSED(pci_bus_id);
++#endif
++}
++
++void llama_argus_get_telemetry_raw(
++        uint64_t * kv_mirror_cells,
++        uint64_t * kv_total_cells,
++        uint64_t * p3_calls,
++        uint64_t * p3_arena_bytes,
++        int32_t  * p3_buffers_active,
++        bool     * p3_ready) {
++#ifdef LLAMA_ARGUS_HOST
++    const ArgusTelemetrySnapshot snap = argus_get_telemetry_snapshot();
++    if (kv_mirror_cells)   *kv_mirror_cells   = snap.kv_mirror_cells;
++    if (kv_total_cells)    *kv_total_cells    = snap.kv_total_cells;
++    if (p3_calls)          *p3_calls          = snap.p3_calls;
++    if (p3_arena_bytes)    *p3_arena_bytes    = snap.p3_arena_bytes;
++    if (p3_buffers_active) *p3_buffers_active = snap.p3_buffers_active;
++    if (p3_ready)          *p3_ready          = snap.p3_ready;
++#else
++    GGML_UNUSED(kv_mirror_cells);
++    GGML_UNUSED(kv_total_cells);
++    GGML_UNUSED(p3_calls);
++    GGML_UNUSED(p3_arena_bytes);
++    GGML_UNUSED(p3_buffers_active);
++    GGML_UNUSED(p3_ready);
 +#endif
 +}
 +

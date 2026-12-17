@@ -78,7 +78,10 @@ def build_prompt(target_tokens_approx: int) -> str:
     parts.append("\nThe calibration code is ORBIT-7319.\n\n")
     while sum(len(x) for x in parts) < target_chars:
         parts.append(para)
-    parts.append("\nQuestion: Repeat ONLY the exact calibration code from the text.\nAnswer:")
+    parts.append(
+        "\nQuestion: State the exact calibration code from the text, then write a thorough technical "
+        "explanation of how layer-major scheduling and PCIe asynchronous DMA reduce prompt latency:\nAnswer:"
+    )
     return "".join(parts)
 
 

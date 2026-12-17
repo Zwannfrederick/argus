@@ -381,7 +381,10 @@ ARGUS_API argus_status_t argus_context_get_telemetry(
         if (!check_abi_struct(out_telemetry, sizeof(argus_telemetry_t), "argus_telemetry_t")) {
             return ARGUS_STATUS_ABI_MISMATCH;
         }
-        const ArgusTelemetrySnapshot snap = argus_get_telemetry_snapshot();
+        uint64_t kv_mirror = 0, kv_total = 0, p3_calls = 0, p3_arena = 0;
+        int32_t p3_bufs = 0;
+        bool p3_ready = false;
+        llama_argus_get_telemetry_raw(&kv_mirror, &kv_total, &p3_calls, &p3_arena, &p3_bufs, &p3_ready);
         out_telemetry->eval_prefill_calls  = ctx->eval_prefill_calls;
         out_telemetry->eval_decode_calls   = ctx->eval_decode_calls;
         out_telemetry->tokens_prefilled    = ctx->tokens_prefilled;
@@ -389,12 +392,12 @@ ARGUS_API argus_status_t argus_context_get_telemetry(
         out_telemetry->last_eval_us        = ctx->last_eval_us;
         out_telemetry->last_logits_view_us = ctx->last_logits_view_us;
         out_telemetry->last_cancel_us      = ctx->last_cancel_us;
-        out_telemetry->kv_mirror_cells     = snap.kv_mirror_cells;
-        out_telemetry->kv_total_cells      = snap.kv_total_cells;
-        out_telemetry->p3_calls            = snap.p3_calls;
-        out_telemetry->p3_arena_bytes      = snap.p3_arena_bytes;
-        out_telemetry->p3_buffers_active   = snap.p3_buffers_active;
-        out_telemetry->p3_ready            = snap.p3_ready;
+        out_telemetry->kv_mirror_cells     = kv_mirror;
+        out_telemetry->kv_total_cells      = kv_total;
+        out_telemetry->p3_calls            = p3_calls;
+        out_telemetry->p3_arena_bytes      = p3_arena;
+        out_telemetry->p3_buffers_active   = p3_bufs;
+        out_telemetry->p3_ready            = p3_ready;
         out_telemetry->context_invalid     = is_ctx_invalid(ctx);
         size_t free_v = 0, total_v = 0;
         if (ctx->primary_gpu) {

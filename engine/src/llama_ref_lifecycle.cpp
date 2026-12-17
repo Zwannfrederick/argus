@@ -72,6 +72,17 @@ bool llama_abort_trampoline(void * raw) {
     return false;
 }
 
+struct RemoteConfigScope {
+    const void * prev = nullptr;
+    explicit RemoteConfigScope(const ArgusConfig * cfg) : prev(llama_argus_swap_thread_config(cfg)) {}
+    ~RemoteConfigScope() { llama_argus_swap_thread_config(prev); }
+};
+
+struct RemoteDeviceScope {
+    explicit RemoteDeviceScope(const char * pci) { llama_argus_set_thread_pci_bus_id(pci); }
+    ~RemoteDeviceScope() { llama_argus_set_thread_pci_bus_id(nullptr); }
+};
+
 ArgusConfig build_argus_config_from_params(const argus_context_params_t & p) {
     ArgusConfig cfg{};
     cfg.auto_mode = p.argus_auto;
@@ -436,7 +447,8 @@ ARGUS_API argus_status_t argus_model_load(
             return fail(ARGUS_STATUS_INVALID_ARGUMENT, "n_tensor_overrides > 0 but tensor_overrides is NULL");
         }
 
-        ArgusDeviceScope dev_scope(eff.pci_bus_id);
+        ArgusDeviceScope local_dev_scope(eff.pci_bus_id);
+        RemoteDeviceScope remote_dev_scope(eff.pci_bus_id);
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = eff.n_gpu_layers;
         mp.no_host      = eff.no_host;
@@ -628,8 +640,10 @@ ARGUS_API argus_status_t argus_context_create(
             : (!model->pci_bus_id.empty() ? model->pci_bus_id.c_str() : nullptr);
 
         ArgusConfig acfg = build_argus_config_from_params(eff);
-        ArgusConfigScope cfg_scope(&acfg);
-        ArgusDeviceScope dev_scope(target_pci);
+        ArgusConfigScope local_cfg_scope(&acfg);
+        RemoteConfigScope remote_cfg_scope(&acfg);
+        ArgusDeviceScope local_dev_scope(target_pci);
+        RemoteDeviceScope remote_dev_scope(target_pci);
 
         llama_context_params cp = llama_context_default_params();
         cp.n_ctx           = eff.n_ctx > 0 ? eff.n_ctx : 4096u;
