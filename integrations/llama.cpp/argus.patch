@@ -1159,10 +1159,10 @@ index 9f9b6ed..02ed4ba 100644
  kernel void kernel_conv_3d(
          constant ggml_metal_kargs_conv_3d & args,
 diff --git a/include/llama.h b/include/llama.h
-index 9cc17a8..58a8789 100644
+index 9cc17a8..f6c918f 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1768,6 +1768,35 @@ extern "C" {
+@@ -1768,6 +1768,39 @@ extern "C" {
              ggml_opt_epoch_callback   callback_train,
              ggml_opt_epoch_callback   callback_eval);
  
@@ -1194,6 +1194,10 @@ index 9cc17a8..58a8789 100644
 +
 +    // ARGUS per-layer dynamic MoE active experts override (n_layers == 0 clears per-layer schedule).
 +    LLAMA_API void     llama_set_argus_moe_top_k_layers(struct llama_context * ctx, const uint8_t * ks, size_t n_layers);
++
++    // ARGUS context state integrity check: true if an unrecoverable mid-prefill abort/error
++    // could not cleanly roll back KV/recurrent/indexer state; caller must recreate the context.
++    LLAMA_API bool     llama_argus_context_is_invalid(const struct llama_context * ctx);
 +
  #ifdef __cplusplus
  }
@@ -1269,7 +1273,7 @@ index 426c487..e69c4b5 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed..2221a0f 100644
+index 8de28ed..fa8e354 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,4 +1,19 @@
@@ -1746,7 +1750,7 @@ index 8de28ed..2221a0f 100644
      const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
-@@ -2149,7 +2489,157 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
+@@ -2149,7 +2489,180 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
      return false; // all sequences use backend sampling
  }
  
@@ -1787,12 +1791,23 @@ index 8de28ed..2221a0f 100644
 +        for (ggml_tensor * t : exps) { if (t) { s += ggml_nbytes(t); } }
 +        return s;
 +    };
++    const auto argus_aborted = [&]() -> bool {
++        return abort_callback && abort_callback(abort_callback_data);
++    };
++    if (argus_aborted()) {
++        out_status = GGML_STATUS_ABORTED;
++        return -1;
++    }
 +    if (n_bufs == 2) {
 +        const auto exps0 = argus_layer_experts(model.tensors_by_name, 0);
 +        p3_h2d_bytes += sum_bytes(exps0);
 +        argus_expert_cache_prefetch_async(exps0, 0, 0);
 +    }
 +    for (int il = 0; il < n_layer - 1; ++il) {
++        if (argus_aborted()) {
++            out_status = GGML_STATUS_ABORTED;
++            return -1;
++        }
 +        const int cur_slot  = (n_bufs == 2) ? (il & 1) : 0;
 +        const int next_slot = (n_bufs == 2) ? ((il + 1) & 1) : 0;
 +        const int64_t tw0 = p3_log ? ggml_time_us() : 0;
@@ -1817,6 +1832,10 @@ index 8de28ed..2221a0f 100644
 +        const int64_t tc0 = p3_log ? ggml_time_us() : 0;
 +        if (p3_log) { p3_wait_us += tc0 - tw0; }
 +        for (size_t u = 0;; ++u) {
++            if (argus_aborted()) {
++                out_status = GGML_STATUS_ABORTED;
++                return -1;
++            }
 +            llama_ubatch ubatch;
 +            if (il == 0) {
 +                // The first layer applies each ubatch to memory, in order, as decode would.
@@ -1873,6 +1892,10 @@ index 8de28ed..2221a0f 100644
 +            p3_comp_us += ggml_time_us() - tc0;
 +        }
 +    }
++    if (argus_aborted()) {
++        out_status = GGML_STATUS_ABORTED;
++        return -1;
++    }
 +    const int64_t tw_last = p3_log ? ggml_time_us() : 0;
 +    if (n_bufs == 2) {
 +        argus_expert_cache_activate_slot((n_layer - 1) & 1, gpu_backend);
@@ -1894,6 +1917,10 @@ index 8de28ed..2221a0f 100644
 +
  int llama_context::decode(const llama_batch_ext & batch_inp) {
 +#ifdef LLAMA_ARGUS_HOST
++    if (argus_state_invalid) {
++        LLAMA_LOG_ERROR("%s: ARGUS context state is invalid after an unrecoverable mid-prefill abort/error; recreate context\n", __func__);
++        return -3;
++    }
 +    ArgusDecodeScope argus_decode_ram_scope(static_cast<uint32_t>(batch_inp.tokens.size()));
 +    const uint8_t argus_step_phase = argus_exec_phase;
 +    struct ArgusPhaseResetGuard {
@@ -1904,7 +1931,7 @@ index 8de28ed..2221a0f 100644
      if (!memory) {
          LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
          return encode(batch_inp);
-@@ -2268,6 +2758,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2268,6 +2781,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -1919,7 +1946,7 @@ index 8de28ed..2221a0f 100644
      sched_reserve();
  
      bool did_optimize = false;
-@@ -2368,8 +2866,148 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2368,8 +2889,217 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
      }
  
@@ -1953,7 +1980,7 @@ index 8de28ed..2221a0f 100644
 +        cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT &&
 +        argus_p3_should_engage(n_tokens_all, cparams.n_ubatch, argus_k_active, argus_k_default);
 +    const bool argus_keep_tokens = model.hparams.ple_n_heads > 0;
-+    auto argus_reset_p3 = [&]() {
++    auto argus_reset_p3 = [&](bool attach_mirrors = true) {
 +        argus_pass = {};
 +        ggml_backend_sched_synchronize(sched.get());
 +        gf_res_prev_active = nullptr;
@@ -1961,9 +1988,94 @@ index 8de28ed..2221a0f 100644
 +            r->reset();
 +        }
 +        argus_expert_cache_unload();
++        if (attach_mirrors) {
++            argus_kv_mirrors_attach();
++        }
++    };
++    // Pre-mutation partial-state snapshots (recurrent / SWA only; 0 bytes for full-KV dense/MoE)
++    // taken ONLY when abort_callback is registered and a target sequence already has cached tokens,
++    // enabling exact multi-turn rollback on mid-prefill cancellation without hurting pos==0 speed.
++    std::map<llama_seq_id, std::vector<uint8_t>> argus_pre_partial_snaps;
++    auto argus_rollback_p3 = [&]() -> bool {
++        // 1. Drain compute + async DMA and release transient P3 buffers BEFORE mutating memory.
++        argus_reset_p3(false);
++        bool rollback_ok = true;
++        if (!argus_ubatches.empty()) {
++            if (!mctx->argus_seek((uint32_t) (argus_ubatches.size() - 1))) {
++                LLAMA_LOG_ERROR("%s: ARGUS P3 rollback failed to restore memory cursor\n", __func__);
++                rollback_ok = false;
++            }
++            llama_pos pos_min[LLAMA_MAX_SEQ];
++            for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
++                pos_min[s] = std::numeric_limits<llama_pos>::max();
++            }
++            for (const auto & ub : argus_ubatches) {
++                for (uint32_t i = 0; i < ub.n_tokens; ++i) {
++                    for (int32_t k = 0; k < ub.n_seq_id[i]; ++k) {
++                        const llama_seq_id seq_id = ub.seq_id[i][k];
++                        if (seq_id >= 0 && seq_id < LLAMA_MAX_SEQ) {
++                            pos_min[seq_id] = std::min(pos_min[seq_id], ub.pos[i]);
++                        }
++                    }
++                }
++            }
++            for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
++                if (pos_min[s] == std::numeric_limits<llama_pos>::max()) {
++                    continue;
++                }
++                auto snap_it = argus_pre_partial_snaps.find((llama_seq_id) s);
++                if (snap_it != argus_pre_partial_snaps.end() && !snap_it->second.empty()) {
++                    size_t restored = 0;
++                    try {
++                        restored = state_seq_set_data((llama_seq_id) s, snap_it->second.data(),
++                                                      snap_it->second.size(), LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                    } catch (const std::exception & err) {
++                        LLAMA_LOG_ERROR("%s: ARGUS P3 partial-state restore failed for seq %d: %s\n", __func__, s, err.what());
++                        restored = 0;
++                    }
++                    if (restored == 0) {
++                        rollback_ok = false;
++                    }
++                }
++                if (!memory->seq_rm((llama_seq_id) s, pos_min[s], -1)) {
++                    LLAMA_LOG_ERROR("%s: ARGUS P3 rollback seq_rm(seq=%d, pos>=%d) failed (partial recurrent/hybrid state cannot revert)\n",
++                                    __func__, s, pos_min[s]);
++                    rollback_ok = false;
++                }
++            }
++        }
 +        argus_kv_mirrors_attach();
++        if (!rollback_ok) {
++            argus_state_invalid = true;
++            LLAMA_LOG_ERROR("%s: ARGUS context marked INVALID after incomplete P3 rollback; recreate context before further inference\n", __func__);
++        }
++        return rollback_ok;
 +    };
 +    if (argus_layers) {
++        if (abort_callback) {
++            if (abort_callback(abort_callback_data)) {
++                return 2;
++            }
++            std::set<llama_seq_id> touched_seqs;
++            for (const auto & tok : batch_inp.tokens) {
++                for (llama_seq_id s : tok.seq_ids) {
++                    if (s >= 0 && s < LLAMA_MAX_SEQ && memory->seq_pos_max(s) >= 0) {
++                        touched_seqs.insert(s);
++                    }
++                }
++            }
++            for (llama_seq_id s : touched_seqs) {
++                const size_t snap_sz = state_seq_get_size(s, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                if (snap_sz > 0) {
++                    std::vector<uint8_t> snap(snap_sz);
++                    const size_t got = state_seq_get_data(s, snap.data(), snap.size(), LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                    if (got > 0) {
++                        snap.resize(got);
++                        argus_pre_partial_snaps.emplace(s, std::move(snap));
++                    }
++                }
++            }
++        }
 +        argus_kv_mirrors_detach();  // the expert cache may use the mirrors' memory
 +        ggml_status p3_status = GGML_STATUS_SUCCESS;
 +        const int p3_rc = argus_prefill_layers(mctx.get(), argus_ubatches, argus_hidden, p3_status);
@@ -1972,26 +2084,10 @@ index 8de28ed..2221a0f 100644
 +            argus_layers = false;
 +            argus_reset_p3();
 +        } else if (p3_rc < 0) {
-+            // Mid-prefill abort or error: restore final layout cursor & remove partially written positions.
-+            if (!argus_ubatches.empty()) {
-+                (void) mctx->argus_seek((uint32_t) (argus_ubatches.size() - 1));
-+                llama_pos pos_min[LLAMA_MAX_SEQ];
-+                for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
-+                    pos_min[s] = std::numeric_limits<llama_pos>::max();
-+                }
-+                for (const auto & ub : argus_ubatches) {
-+                    for (uint32_t i = 0; i < ub.n_tokens; ++i) {
-+                        const auto & seq_id = ub.seq_id[i][0];
-+                        pos_min[seq_id] = std::min(pos_min[seq_id], ub.pos[i]);
-+                    }
-+                }
-+                for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
-+                    if (pos_min[s] != std::numeric_limits<llama_pos>::max()) {
-+                        memory->seq_rm(s, pos_min[s], -1);
-+                    }
-+                }
++            const bool rb_ok = argus_rollback_p3();
++            if (!rb_ok) {
++                return -3;
 +            }
-+            argus_reset_p3();
 +            switch (p3_status) {
 +                case GGML_STATUS_ABORTED:      return  2;
 +                case GGML_STATUS_ALLOC_FAILED: return -2;
@@ -2068,10 +2164,25 @@ index 8de28ed..2221a0f 100644
  
          // count the outputs in this ubatch
          {
-@@ -2414,6 +3052,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
-                 memory->seq_rm(s, pos_min[s], -1);
-             }
+@@ -2387,11 +3117,41 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+             n_outputs = n_outputs_new;
+         }
  
+-        ggml_status status;
+-
+-        const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
++        ggml_status status = GGML_STATUS_SUCCESS;
++        const llm_graph_result * res = nullptr;
++#ifdef LLAMA_ARGUS_HOST
++        if (argus_layers && abort_callback && abort_callback(abort_callback_data)) {
++            status = GGML_STATUS_ABORTED;
++        } else
++#endif
++        {
++            res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
++        }
+ 
+         if (!res) {
 +#ifdef LLAMA_ARGUS_HOST
 +            if (argus_prof_pending) {
 +                argus_sched_prof.active = false;
@@ -2083,13 +2194,39 @@ index 8de28ed..2221a0f 100644
 +            }
 +            argus_expert_hook.active = false;
 +            if (argus_layers) {
-+                argus_reset_p3();
++                const bool rb_ok = argus_rollback_p3();
++                if (!rb_ok) {
++                    return -3;
++                }
++                switch (status) {
++                    case GGML_STATUS_ABORTED:      return  2;
++                    case GGML_STATUS_ALLOC_FAILED: return -2;
++                    case GGML_STATUS_FAILED:       return -3;
++                    case GGML_STATUS_SUCCESS:      GGML_ABORT("should not happen");
++                }
 +            }
 +#endif
+             // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
+             llama_pos pos_min[LLAMA_MAX_SEQ];
+             for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
+@@ -2411,9 +3171,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+ 
+                 LLAMA_LOG_WARN("%s: removing memory module entries for seq_id = %d, pos = [%d, +inf)\n", __func__, s, pos_min[s]);
+ 
+-                memory->seq_rm(s, pos_min[s], -1);
++                if (!memory->seq_rm(s, pos_min[s], -1)) {
++#ifdef LLAMA_ARGUS_HOST
++                    argus_state_invalid = true;
++                    LLAMA_LOG_ERROR("%s: ARGUS context marked INVALID after seq_rm failure for seq %d\n", __func__, s);
++                    return -3;
++#endif
++                }
+             }
+-
              switch (status) {
                  case GGML_STATUS_ABORTED:      return  2;
                  case GGML_STATUS_ALLOC_FAILED: return -2;
-@@ -2448,7 +3100,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2448,7 +3213,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
              if (n_outputs) {
                  GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                  GGML_ASSERT((n_outputs_prev + n_outputs)*n_vocab <= (int64_t) logits.size);
@@ -2111,7 +2248,7 @@ index 8de28ed..2221a0f 100644
              }
          }
  
-@@ -2557,7 +3222,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2557,7 +3335,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  
          n_outputs_prev += n_outputs;
          n_tokens_prev  += ubatch.n_tokens;
@@ -2126,7 +2263,7 @@ index 8de28ed..2221a0f 100644
  
      if (layer_inp_dev && ev_layer_inp_written) {
          ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
-@@ -3120,6 +3792,13 @@ llm_graph_params llama_context::graph_params(
+@@ -3120,6 +3905,13 @@ llm_graph_params llama_context::graph_params(
          /*.n_outputs   =*/ n_outputs,
          /*.cb          =*/ graph_get_cb(),
          /*.res         =*/ res,
@@ -2140,7 +2277,7 @@ index 8de28ed..2221a0f 100644
      };
  }
  
-@@ -3426,6 +4105,15 @@ public:
+@@ -3426,6 +4218,15 @@ public:
          }
  
          ggml_backend_tensor_set_n(tensors.data(), base_ptr, offsets.data(), sizes.data(), data_offsets.data(), rinfos.size());
@@ -2156,7 +2293,7 @@ index 8de28ed..2221a0f 100644
      }
  
      void read(void * dst, size_t size) override {
-@@ -3503,6 +4191,14 @@ class llama_io_read_file : public llama_io_read_i {
+@@ -3503,6 +4304,14 @@ class llama_io_read_file : public llama_io_read_i {
  public:
      llama_io_read_file(llama_file * f) : file(f) {}
  
@@ -2171,7 +2308,7 @@ index 8de28ed..2221a0f 100644
      void read(void * dst, size_t size) override {
          file->read_raw(dst, size);
          size_read += size;
-@@ -3512,6 +4208,9 @@ public:
+@@ -3512,6 +4321,9 @@ public:
          temp_buffer.resize(size);
          read(temp_buffer.data(), size);
          ggml_backend_tensor_set(tensor, temp_buffer.data(), offset, size);
@@ -2181,7 +2318,7 @@ index 8de28ed..2221a0f 100644
      }
  
      size_t n_bytes() override {
-@@ -3522,6 +4221,9 @@ private:
+@@ -3522,6 +4334,9 @@ private:
      llama_file * file;
      size_t size_read = 0;
      std::vector<uint8_t> temp_buffer;
@@ -2191,7 +2328,7 @@ index 8de28ed..2221a0f 100644
  };
  
  class llama_io_write_device : public llama_io_write_i {
-@@ -3798,6 +4500,16 @@ public:
+@@ -3798,6 +4613,16 @@ public:
              ggml_free(ctx_scratch);
          }
  
@@ -2208,7 +2345,7 @@ index 8de28ed..2221a0f 100644
          GGML_ASSERT(buf_size == 0);
      }
  
-@@ -5222,3 +5934,323 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
+@@ -5222,3 +6047,332 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
  llama_context * llama_get_ctx_other(struct llama_context * ctx) {
      return ctx->get_cparams().ctx_other;
  }
@@ -2246,6 +2383,15 @@ index 8de28ed..2221a0f 100644
 +        argus_telemetry_state().active_moe_top_k_per_layer.store(ks != nullptr && n_layers > 0, std::memory_order_relaxed);
 +#endif
 +    }
++}
++
++bool llama_argus_context_is_invalid(const struct llama_context * ctx) {
++#ifdef LLAMA_ARGUS_HOST
++    return ctx ? ctx->is_argus_state_invalid() : false;
++#else
++    GGML_UNUSED(ctx);
++    return false;
++#endif
 +}
 +
 +int32_t llama_argus_profile_level(void) {
@@ -2533,20 +2679,23 @@ index 8de28ed..2221a0f 100644
 +#endif
 +}
 diff --git a/src/llama-context.h b/src/llama-context.h
-index e7ababe..9c635e1 100644
+index e7ababe..aa64e32 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -139,6 +139,9 @@ struct llama_context {
+@@ -139,6 +139,12 @@ struct llama_context {
      bool supports_state_row() const;
      void set_nextn_layer_offset(int32_t offset);
      void set_causal_attn(bool value);
 +    void     set_argus_moe_top_k(uint32_t k) { cparams.argus_moe_top_k = k; }
 +    uint32_t get_argus_moe_top_k() const     { return cparams.argus_moe_top_k; }
 +    void     set_argus_moe_top_k_layers(const uint8_t * ks, size_t n_layers);
++#ifdef LLAMA_ARGUS_HOST
++    bool     is_argus_state_invalid() const  { return argus_state_invalid; }
++#endif
  
      void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
  
-@@ -289,6 +292,10 @@ public:
+@@ -289,6 +295,10 @@ public:
  
      bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
  
@@ -2557,7 +2706,7 @@ index e7ababe..9c635e1 100644
  private:
      llm_graph_result * get_gf_res_prev();
  
-@@ -459,6 +466,29 @@ private:
+@@ -459,6 +469,30 @@ private:
  
      // Separate arenas give batches with and without outputs distinct CUDA graph cache keys.
      std::array<llm_graph_result_ptr, 2> gf_res_prev;
@@ -2583,6 +2732,7 @@ index e7ababe..9c635e1 100644
 +    int64_t  argus_prof_step_start_us  = 0;
 +    uint64_t argus_prof_graph_build_us = 0;
 +    uint64_t argus_prof_logits_d2h_bytes = 0;
++    bool     argus_state_invalid       = false;
 +#endif
      llm_graph_result_ptr gf_res_reserve;
  
