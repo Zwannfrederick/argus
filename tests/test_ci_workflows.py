@@ -114,23 +114,69 @@ def test_publish_pypi_trusted_publishing_invariants():
     text = wf.read_text(encoding="utf-8")
     data = yaml.safe_load(text)
 
-    # Top-level permissions stay minimal; OIDC id-token: write lives ONLY on publish-pypi job.
+    # Top-level permissions stay minimal; OIDC id-token: write lives ONLY on publish jobs.
     assert data.get("permissions") == {"contents": "read"}
     jobs = data["jobs"]
-    assert "build" in jobs and "publish-pypi" in jobs
-    assert jobs["build"].get("permissions") == {"contents": "read"}
+    for j in ("build-cpu", "build-cuda", "publish-pypi-cpu", "publish-pypi-cuda"):
+        assert j in jobs, f"Missing job {j!r} in publish-pypi.yml"
+    assert jobs["build-cpu"].get("permissions") == {"contents": "read"}
+    assert jobs["build-cuda"].get("permissions") == {"contents": "read"}
+    assert jobs["build-cuda"].get("needs") == ["build-cpu"]
 
-    pub = jobs["publish-pypi"]
-    assert pub.get("needs") == ["build"]
-    assert pub.get("permissions") == {"id-token": "write"}
-    env_cfg = pub.get("environment")
-    assert isinstance(env_cfg, dict) and env_cfg.get("name") == "pypi"
-    assert env_cfg.get("url") == "https://pypi.org/p/zwaan-inference"
+    pub_cpu = jobs["publish-pypi-cpu"]
+    assert pub_cpu.get("needs") == ["build-cpu", "build-cuda"]
+    assert pub_cpu.get("permissions") == {"id-token": "write"}
+    assert pub_cpu.get("environment") == {
+        "name": "pypi",
+        "url": "https://pypi.org/p/zwaan-inference",
+    }
+    cpu_dl = [s for s in pub_cpu["steps"] if "download-artifact" in str(s.get("uses", ""))]
+    cpu_pub = [s for s in pub_cpu["steps"] if "gh-action-pypi-publish" in str(s.get("uses", ""))]
+    assert len(cpu_dl) == 1 and cpu_dl[0]["with"]["name"] == "pypi-dist-cpu"
+    assert len(cpu_pub) == 1 and cpu_pub[0]["with"]["packages-dir"] == "dist-cpu/"
+
+    pub_cuda = jobs["publish-pypi-cuda"]
+    assert pub_cuda.get("needs") == ["build-cuda", "publish-pypi-cpu"]
+    assert pub_cuda.get("permissions") == {"id-token": "write"}
+    assert pub_cuda.get("environment") == {
+        "name": "pypi-cuda",
+        "url": "https://pypi.org/p/zwaan-inference-cuda",
+    }
+    assert pub_cpu["environment"]["name"] != pub_cuda["environment"]["name"]
+    cuda_dl = [s for s in pub_cuda["steps"] if "download-artifact" in str(s.get("uses", ""))]
+    cuda_pub = [s for s in pub_cuda["steps"] if "gh-action-pypi-publish" in str(s.get("uses", ""))]
+    assert len(cuda_dl) == 1 and cuda_dl[0]["with"]["name"] == "pypi-dist-cuda"
+    assert len(cuda_pub) == 1 and cuda_pub[0]["with"]["packages-dir"] == "dist-cuda/"
 
     # Must use OIDC Trusted Publishing with zero long-lived API tokens or secrets.
-    assert "pypa/gh-action-pypi-publish@" in text
+    assert text.count("pypa/gh-action-pypi-publish@") == 2
     assert "manylinux_2_28_x86_64" in text
     assert "build_native_wheel.py" in text
+    assert "--variant cpu" in text and "--variant cuda" in text
+    assert "--cuda-runtime-deps cu12" in text
     assert not re.search(r"secrets\.\w+", text), "GitHub secret reference found in publish-pypi.yml"
     for forbidden in ("PYPI_API_TOKEN", "password:", "__token__"):
         assert forbidden not in text, f"Forbidden secret/token pattern {forbidden!r} in publish-pypi.yml"
+
+
+def test_pr_template_contains_ai_disclosure_and_responsibility_checklist():
+    tpl = (REPO / ".github" / "PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+    for opt in (
+        "- [ ] No AI assistance",
+        "- [ ] AI-assisted research or review",
+        "- [ ] AI-assisted implementation",
+        "- [ ] Substantially AI-generated implementation",
+    ):
+        assert opt in tpl, f"Missing AI disclosure option in PR template: {opt}"
+    for item in (
+        "- [ ] I reviewed and understand the submitted changes.",
+        "- [ ] I can explain the implementation and its trade-offs.",
+        "- [ ] I remain responsible for all submitted code.",
+        "- [ ] I disclosed relevant AI assistance.",
+        "- [ ] I reported the tests I actually performed.",
+        "- [ ] I documented known limitations and untested scenarios.",
+        "- [ ] I checked licensing and attribution where applicable.",
+    ):
+        assert item in tpl, f"Missing contributor responsibility item in PR template: {item}"
+    assert (REPO / "AI_POLICY.md").is_file()
+    assert (REPO / "AGENTS.md").is_file()

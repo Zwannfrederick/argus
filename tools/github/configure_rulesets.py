@@ -26,7 +26,7 @@ def main() -> int:
     rs_cfg = load_config("rulesets.json")
 
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--repo", default=f"{repo_cfg['owner']}/{repo_cfg['current_name']}")
+    ap.add_argument("--repo", default=f"{repo_cfg['owner']}/{repo_cfg['target_name']}")
     ap.add_argument("--apply", action="store_true", help="Apply changes (default is dry-run)")
     ap.add_argument(
         "--force-unobserved-checks",

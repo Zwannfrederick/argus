@@ -38,4 +38,6 @@ python3 tools/github/configure_rulesets.py --repo zwaan-labs/zwaan-inference --a
 2. Upload `assets/branding/icon-512.png` as the **Zwaan Labs** organization avatar under **Organization Settings -> Profile**.
 3. If not granting `admin:org` to `gh`, fix organization display name (`Zwann Labs` -> `Zwaan Labs`) and set description in **Organization Settings -> Profile**.
 4. Optionally add custom Discussion categories (`Hardware Reports`, `Performance Research`, `Architecture RFCs`, `Contributor Coordination`) under **Discussions -> Categories**, then link them in `README.md` / `SUPPORT.md`.
-5. Configure **PyPI Trusted Publishing** (OIDC) for `zwaan-inference` before publishing `v3.0.0a1` / `v3.0.0`.
+5. Configure **PyPI Trusted Publishing** (OIDC) with distinct GitHub Environments before publishing `v0.1.0-alpha.1` (`0.1.0a1`):
+   - `zwaan-inference` -> workflow `publish-pypi.yml`, environment `pypi`
+   - `zwaan-inference-cuda` -> workflow `publish-pypi.yml`, environment `pypi-cuda`

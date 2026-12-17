@@ -76,7 +76,34 @@ def _strip_and_patch_elf(
             subprocess.run([patchelf, "--set-rpath", rpath, str(dst)], check=True)
 
 
-def _audit_elf(path: Path, *, is_shared: bool, variant: str) -> None:
+_CUDA_NEEDED_WHITELIST = (
+    "libggml-base.so.1",
+    "libcuda.so.1",
+    "libstdc++.so.6",
+    "libm.so.6",
+    "libgcc_s.so.1",
+    "libc.so.6",
+    "ld-linux-x86-64.so.2",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+)
+
+
+def _audit_manylinux_glibc(path: Path, max_glibc: Tuple[int, int]) -> None:
+    res = subprocess.run(["readelf", "--version-info", "-W", str(path)], capture_output=True, text=True, check=False)
+    bad: List[str] = []
+    for major_s, minor_s in re.findall(r"GLIBC_(\d+)\.(\d+)", res.stdout):
+        ver = (int(major_s), int(minor_s))
+        if ver > max_glibc:
+            bad.append(f"GLIBC_{major_s}.{minor_s}")
+    if bad:
+        raise RuntimeError(
+            f"GLIBC symbols {sorted(set(bad))} in {path.name} exceed manylinux cap GLIBC_{max_glibc[0]}.{max_glibc[1]}"
+        )
+
+
+def _audit_elf(path: Path, *, is_shared: bool, variant: str, plat_name: str = "") -> None:
     dyn = _readelf_dynamic(path)
     needed = _extract_needed(dyn)
     runpaths = _extract_runpath(dyn)
@@ -87,6 +114,13 @@ def _audit_elf(path: Path, *, is_shared: bool, variant: str) -> None:
             raise RuntimeError(f"FORBIDDEN DT_NEEDED {lib!r} in {path.name}")
         if variant == "cpu" and ("cuda" in low or "cublas" in low or "libgomp" in low):
             raise RuntimeError(f"Non-portable dependency {lib!r} leaked into CPU wheel in {path.name}")
+        if variant == "cuda":
+            if "libgomp" in low:
+                raise RuntimeError(f"Non-portable dependency {lib!r} leaked into CUDA wheel in {path.name}")
+            if lib not in _CUDA_NEEDED_WHITELIST and not lib.startswith(
+                ("libcudart.so.", "libcublas.so.", "libcublasLt.so.")
+            ):
+                raise RuntimeError(f"Unexpected non-whitelisted DT_NEEDED {lib!r} in CUDA plugin {path.name}")
 
     low_name = path.name.lower()
     if low_name.startswith(("libcudart", "libcublas", "libnvidia")):
@@ -95,6 +129,10 @@ def _audit_elf(path: Path, *, is_shared: bool, variant: str) -> None:
     for rp in runpaths:
         if "/home/" in rp or "/Users/" in rp or "llama" in rp.lower():
             raise RuntimeError(f"Dirty RUNPATH {rp!r} in {path.name}; rebuild with BUILD_WITH_INSTALL_RPATH=ON or install patchelf")
+
+    m_ml = re.search(r"manylinux_(\d+)_(\d+)", plat_name)
+    if m_ml:
+        _audit_manylinux_glibc(path, (int(m_ml.group(1)), int(m_ml.group(2))))
 
     if is_shared:
         nm = subprocess.run(["nm", "-D", str(path)], capture_output=True, text=True, check=False)
@@ -112,7 +150,9 @@ def _ggml_search_dirs(ggml_lib_dir: Path) -> List[Path]:
     return dirs
 
 
-def _collect_shared_libs(zwaan_lib_dir: Path, ggml_lib_dir: Path, variant: str, stage_lib: Path) -> List[Path]:
+def _collect_shared_libs(
+    zwaan_lib_dir: Path, ggml_lib_dir: Path, variant: str, stage_lib: Path, plat_name: str = ""
+) -> List[Path]:
     stage_lib.mkdir(parents=True, exist_ok=True)
     collected: Dict[str, Path] = {}
     search_dirs = _ggml_search_dirs(ggml_lib_dir)
@@ -130,7 +170,7 @@ def _collect_shared_libs(zwaan_lib_dir: Path, ggml_lib_dir: Path, variant: str, 
             return
         dst = stage_lib / out_name
         _strip_and_patch_elf(real, dst, is_shared=True, enforce_origin=True)
-        _audit_elf(dst, is_shared=True, variant=variant)
+        _audit_elf(dst, is_shared=True, variant=variant, plat_name=plat_name)
         collected[out_name] = dst
 
     for req in ("libzwaan_native_core.so", "libzwaan_native_runtime.so", "libzwaan_native_engine.so"):
@@ -184,7 +224,7 @@ def _collect_shared_libs(zwaan_lib_dir: Path, ggml_lib_dir: Path, variant: str, 
     return [collected[k] for k in sorted(collected)]
 
 
-def _collect_rust_bins(rust_bin_dir: Path, stage_bin: Path, variant: str) -> List[Path]:
+def _collect_rust_bins(rust_bin_dir: Path, stage_bin: Path, variant: str, plat_name: str = "") -> List[Path]:
     stage_bin.mkdir(parents=True, exist_ok=True)
     out: List[Path] = []
     for name in ("zwaan", "zwaand"):
@@ -193,7 +233,7 @@ def _collect_rust_bins(rust_bin_dir: Path, stage_bin: Path, variant: str) -> Lis
             raise FileNotFoundError(f"Required Rust binary missing: {src}")
         dst = stage_bin / name
         _strip_and_patch_elf(src, dst, is_shared=False, enforce_origin=False)
-        _audit_elf(dst, is_shared=False, variant=variant)
+        _audit_elf(dst, is_shared=False, variant=variant, plat_name=plat_name)
         out.append(dst)
     return out
 
@@ -239,8 +279,8 @@ def build_native_wheel(
         base_whl = base_whls[0]
 
         # 2. Collect, strip, RPATH-clean, and audit native libraries + Rust binaries
-        libs = _collect_shared_libs(zwaan_lib_dir, ggml_lib_dir, variant, stage_lib)
-        bins = _collect_rust_bins(rust_bin_dir, stage_bin, variant)
+        libs = _collect_shared_libs(zwaan_lib_dir, ggml_lib_dir, variant, stage_lib, plat_name=plat_name)
+        bins = _collect_rust_bins(rust_bin_dir, stage_bin, variant, plat_name=plat_name)
         lib_sizes = [(p.name, p.stat().st_size) for p in libs]
         bin_sizes = [(p.name, p.stat().st_size) for p in bins]
 
@@ -307,7 +347,7 @@ def build_native_wheel(
     return final_whl
 
 
-def _collect_cuda_plugin_libs(ggml_lib_dir: Path, stage_lib: Path) -> List[Path]:
+def _collect_cuda_plugin_libs(ggml_lib_dir: Path, stage_lib: Path, plat_name: str = "") -> List[Path]:
     """Collect ONLY `libggml-cuda*.so*` for the disjoint `zwaan-inference-cuda` plugin wheel."""
     stage_lib.mkdir(parents=True, exist_ok=True)
     collected: Dict[str, Path] = {}
@@ -328,7 +368,7 @@ def _collect_cuda_plugin_libs(ggml_lib_dir: Path, stage_lib: Path) -> List[Path]
             _strip_and_patch_elf(
                 real, dst, is_shared=True, enforce_origin=True, rpath="$ORIGIN:$ORIGIN/../../zwaan/_lib"
             )
-            _audit_elf(dst, is_shared=True, variant="cuda")
+            _audit_elf(dst, is_shared=True, variant="cuda", plat_name=plat_name)
             collected[out_name] = dst
 
     if not collected:
@@ -342,6 +382,7 @@ def build_cuda_plugin_wheel(
     plat_name: str,
     out_dir: Path,
     max_mib: float,
+    cuda_runtime_deps: str = "none",
 ) -> Path:
     """Build the disjoint `zwaan-inference-cuda` plugin wheel (owns ONLY `zwaan_cuda/`)."""
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -350,7 +391,7 @@ def build_cuda_plugin_wheel(
 
     with tempfile.TemporaryDirectory(prefix="zwaan_cuda_wheel_") as tmp:
         stage_lib = Path(tmp) / "_lib"
-        libs = _collect_cuda_plugin_libs(ggml_lib_dir, stage_lib)
+        libs = _collect_cuda_plugin_libs(ggml_lib_dir, stage_lib, plat_name=plat_name)
         lib_sizes = [(p.name, p.stat().st_size) for p in libs]
 
         new_tag = f"py3-none-{plat_name}"
@@ -378,6 +419,16 @@ def build_cuda_plugin_wheel(
             "- Uninstalling `zwaan-inference-cuda` cleanly returns `zwaan-inference` to CPU execution.\n"
         )
 
+        requires_lines = [f"Requires-Dist: zwaan-inference=={version}"]
+        if cuda_runtime_deps == "cu12":
+            requires_lines.extend(
+                [
+                    "Requires-Dist: nvidia-cuda-runtime-cu12>=12.0,<13.0",
+                    "Requires-Dist: nvidia-cublas-cu12>=12.0,<13.0",
+                ]
+            )
+        requires_block = "\n".join(requires_lines) + "\n"
+
         metadata = (
             "Metadata-Version: 2.4\n"
             "Name: zwaan-inference-cuda\n"
@@ -393,8 +444,8 @@ def build_cuda_plugin_wheel(
             "Classifier: Operating System :: POSIX :: Linux\n"
             "Classifier: Environment :: GPU :: NVIDIA CUDA\n"
             "Requires-Python: >=3.10\n"
-            f"Requires-Dist: zwaan-inference=={version}\n"
-            "Description-Content-Type: text/markdown\n\n"
+            + requires_block
+            + "Description-Content-Type: text/markdown\n\n"
             + long_desc
         ).encode("utf-8")
 
@@ -453,6 +504,12 @@ def main() -> int:
     ap.add_argument("--ggml-lib-dir", type=Path, required=True)
     ap.add_argument("--rust-bin-dir", type=Path, default=None, help="Required for --variant cpu")
     ap.add_argument("--variant", choices=["cpu", "cuda"], default="cpu")
+    ap.add_argument(
+        "--cuda-runtime-deps",
+        choices=["none", "cu12"],
+        default="none",
+        help="Optional PyPI NVIDIA CUDA 12 runtime wheel dependencies for --variant cuda (never bundles proprietary blobs)",
+    )
     ap.add_argument("--plat-name", default="manylinux_2_28_x86_64")
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--max-mib", type=float, default=95.0, help="Fail if wheel exceeds MiB cap (0 disables)")
@@ -464,6 +521,7 @@ def main() -> int:
             plat_name=args.plat_name,
             out_dir=args.out_dir.resolve(),
             max_mib=args.max_mib,
+            cuda_runtime_deps=args.cuda_runtime_deps,
         )
     else:
         if args.zwaan_lib_dir is None or args.rust_bin_dir is None:

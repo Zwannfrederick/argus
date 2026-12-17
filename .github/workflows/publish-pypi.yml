@@ -1,20 +1,21 @@
-# Zwaan Inference PyPI Trusted Publishing Workflow (OIDC — Zero API Tokens)
+# Zwaan Inference Dual-Distribution PyPI Trusted Publishing Workflow (OIDC — Zero API Tokens)
 #
-# Matches the PyPI Pending Trusted Publisher configuration for `zwaan-inference`:
-# - Repository:  zwaan-labs/zwaan-inference
-# - Workflow:    publish-pypi.yml
-# - Environment: pypi
-#
-# Publishes:
-# - Source distribution (`zwaan_inference-<ver>.tar.gz`)
-# - Linux x86_64 native CPU wheel (`zwaan_inference-<ver>-py3-none-manylinux_2_28_x86_64.whl`)
-#   bundling `libzwaan_native_{core,runtime,engine}.so.1`, `libggml*.so`, `zwaan`, `zwaand`
-#   with ZERO `libllama` and ZERO proprietary CUDA libraries.
+# Publishes BOTH disjoint distributions via PyPI OIDC Trusted Publishing
+# (using distinct GitHub Environments so PyPI Pending Trusted Publisher tuples stay unique):
+# 1. `zwaan-inference` (`sdist` + `manylinux_2_28_x86_64` CPU native wheel):
+#    - Owner: zwaan-labs | Repo: zwaan-inference | Workflow: publish-pypi.yml | Environment: pypi
+#    - Bundles `zwaan/`, `libzwaan_native_{core,runtime,engine}.so.1`, `libggml` CPU AVX2, `zwaan`, `zwaand`
+#    - ZERO `libllama`, ZERO `libgomp`, ZERO proprietary CUDA libraries.
+# 2. `zwaan-inference-cuda` (`manylinux_2_28_x86_64` CUDA 12 backend plugin wheel):
+#    - Owner: zwaan-labs | Repo: zwaan-inference | Workflow: publish-pypi.yml | Environment: pypi-cuda
+#    - Bundles ONLY `zwaan_cuda/_lib/libggml-cuda.so` (disjoint namespace, 0 file overlap, 0 duplicate libs)
+#    - Declares `zwaan-inference==<ver>`, `nvidia-cuda-runtime-cu12>=12.0,<13.0`, `nvidia-cublas-cu12>=12.0,<13.0`
+#    - Proprietary NVIDIA CUDA runtime libraries are NEVER redistributed inside Apache-2.0 wheels.
 #
 # Security invariants:
 # - All third-party actions pinned to immutable 40-character commit SHAs.
 # - Minimal top-level permissions (`contents: read`); `id-token: write` is granted
-#   exclusively to the isolated `publish-pypi` job after build & metadata gates pass.
+#   exclusively to the isolated publish jobs after BOTH build/parity gates pass.
 # - Zero long-lived API tokens or secrets.
 name: publish-pypi
 
@@ -33,8 +34,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build & Verify Sdist + manylinux_2_28_x86_64 Native Wheel
+  build-cpu:
+    name: Build & Verify zwaan-inference (sdist + manylinux_2_28 CPU wheel)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -53,7 +54,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install build twine pytest pyyaml
 
-      - name: Verify release tag aligns with PEP 440 package version
+      - name: Verify release tag aligns across Python, Rust, CMake, C ABI, and [cuda] extra
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
@@ -67,22 +68,38 @@ jobs:
           assert m, f"Release tag {tag!r} must match vX.Y.Z or vX.Y.Z-(alpha|beta|rc).N"
           base, pre, num = m.groups()
           pre_map = {"alpha": "a", "beta": "b", "rc": "rc"}
-          expected = f"{base}{pre_map[pre]}{num}" if pre else base
+          expected_pep440 = f"{base}{pre_map[pre]}{num}" if pre else base
+          expected_semver = tag.lstrip("v")
 
           pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
           dist_name = pyproject["project"]["name"]
           dist_ver = pyproject["project"]["version"]
           assert dist_name == "zwaan-inference", f"unexpected distribution name: {dist_name!r}"
-          assert dist_ver == expected, f"pyproject.toml version {dist_ver!r} != tag-derived {expected!r} (from {tag!r})"
-          assert zwaan.__version__ == expected, f"zwaan.__version__ {zwaan.__version__!r} != {expected!r}"
-          print(f"PASS: release tag {tag} aligned with {dist_name}=={dist_ver}")
+          assert dist_ver == expected_pep440, f"pyproject.toml {dist_ver!r} != {expected_pep440!r}"
+          assert zwaan.__version__ == expected_pep440, f"zwaan.__version__ {zwaan.__version__!r} != {expected_pep440!r}"
+
+          cuda_reqs = pyproject["project"]["optional-dependencies"]["cuda"]
+          assert any(r.startswith(f"zwaan-inference-cuda=={expected_pep440}") for r in cuda_reqs), (
+              f"[cuda] extra {cuda_reqs!r} does not pin zwaan-inference-cuda=={expected_pep440}"
+          )
+
+          cargo_toml = tomllib.loads(Path("rust/Cargo.toml").read_text(encoding="utf-8"))
+          assert cargo_toml["workspace"]["package"]["version"] == expected_semver, (
+              f"rust/Cargo.toml version mismatch vs {expected_semver!r}"
+          )
+          header = Path("include/zwaan_engine.h").read_text(encoding="utf-8")
+          assert f'#define ZWAAN_PRODUCT_VERSION "{expected_semver}"' in header
+          assert "#define ZWAAN_ENGINE_ABI_VERSION 1u" in header
+          cmake = Path("engine/CMakeLists.txt").read_text(encoding="utf-8")
+          assert f'set(ZWAAN_PRODUCT_VERSION "{expected_semver}")' in cmake
+          print(f"PASS: release tag {tag} aligned across Python ({expected_pep440}), Rust/C/CMake ({expected_semver}), and [cuda] extra")
           EOF
 
       - name: Run Python packaging hygiene and SDK tests
         run: python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py
 
       - name: Build source distribution (sdist)
-        run: python -m build --sdist --outdir dist
+        run: python -m build --sdist --outdir dist-cpu
 
       - name: Fetch isolated GGML compute substrate (physically delete llama.cpp sources/headers)
         run: |
@@ -96,6 +113,7 @@ jobs:
       - name: Build manylinux_2_28_x86_64 native CPU wheel (ZERO libllama)
         run: |
           set -euo pipefail
+          mkdir -p dist-cpu
           docker run --rm -v "$PWD:/work" -w /work quay.io/pypa/manylinux_2_28_x86_64 bash -euo pipefail -c '
             curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
             export PATH="$HOME/.cargo/bin:/opt/python/cp312-cp312/bin:$PATH"
@@ -123,20 +141,20 @@ jobs:
               --rust-bin-dir /tmp/rust-target/release \
               --variant cpu \
               --plat-name manylinux_2_28_x86_64 \
-              --out-dir /work/dist
-            auditwheel show /work/dist/zwaan_inference-*.whl
+              --out-dir /work/dist-cpu
+            auditwheel show /work/dist-cpu/zwaan_inference-*.whl
             rm -rf /work/build /work/zwaan_inference.egg-info
-            chmod -R a+rX /work/dist
+            chmod -R a+rX /work/dist-cpu
           '
 
       - name: Strict metadata check (twine)
-        run: python -m twine check --strict dist/*
+        run: python -m twine check --strict dist-cpu/*
 
-      - name: Smoke-install built native wheel in clean virtualenv
+      - name: Smoke-install built CPU native wheel in clean virtualenv
         run: |
           set -euo pipefail
           python -m venv /tmp/zwaan-verify-venv
-          /tmp/zwaan-verify-venv/bin/pip install --no-deps --no-index dist/zwaan_inference-*.whl
+          /tmp/zwaan-verify-venv/bin/pip install --no-deps --no-index dist-cpu/zwaan_inference-*.whl
           pushd /tmp >/dev/null
           /tmp/zwaan-verify-venv/bin/zwaan --version
           /tmp/zwaan-verify-venv/bin/zwaand --version
@@ -160,21 +178,144 @@ jobs:
               assert caps.implementation_name == "zwaan_native"
               assert len(devs) >= 1
               assert "libllama" not in Path("/proc/self/maps").read_text(encoding="utf-8")
-          print(f"PASS: clean venv verified native wheel {meta['Name']}=={meta['Version']} ({zwaan.__file__})")
+          print(f"PASS: clean venv verified CPU wheel {meta['Name']}=={meta['Version']} ({zwaan.__file__})")
           EOF
           popd >/dev/null
           rm -rf /tmp/zwaan-verify-venv
 
-      - name: Upload built distributions
+      - name: Upload built CPU distributions
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: pypi-dist
-          path: dist/
+          name: pypi-dist-cpu
+          path: dist-cpu/
           retention-days: 5
 
-  publish-pypi:
-    name: Publish to PyPI (OIDC Trusted Publishing)
-    needs: [build]
+  build-cuda:
+    name: Build & Verify zwaan-inference-cuda (manylinux_2_28 CUDA 12 plugin wheel)
+    needs: [build-cpu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Download CPU distributions for dual-package parity & install audit
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pypi-dist-cpu
+          path: dist-cpu/
+
+      - name: Fetch isolated GGML compute substrate (physically delete llama.cpp sources/headers)
+        run: |
+          set -euo pipefail
+          git init -q ggml-substrate
+          git -C ggml-substrate remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C ggml-substrate fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C ggml-substrate checkout -q FETCH_HEAD
+          rm -rf ggml-substrate/src ggml-substrate/include ggml-substrate/common ggml-substrate/tools ggml-substrate/examples
+
+      - name: Build manylinux_2_28_x86_64 CUDA 12 plugin wheel (ZERO libllama, ZERO redistributed NVIDIA libs)
+        run: |
+          set -euo pipefail
+          mkdir -p dist-cuda
+          docker run --rm -v "$PWD:/work" -w /work quay.io/pypa/manylinux_2_28_x86_64 bash -euo pipefail -c '
+            dnf -y -q install dnf-plugins-core
+            dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+            dnf -y -q install cuda-nvcc-12-8 cuda-cudart-devel-12-8 libcublas-devel-12-8
+            export PATH="/usr/local/cuda-12.8/bin:/opt/python/cp312-cp312/bin:$PATH"
+            export CUDAToolkit_ROOT="/usr/local/cuda-12.8"
+            cmake -S engine/cmake/ggml_substrate -B /tmp/ggml-cuda-build \
+              -DZWAAN_GGML_SRC_DIR=/work/ggml-substrate/ggml \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+              -DCMAKE_INSTALL_RPATH="\$ORIGIN:\$ORIGIN/../../zwaan/_lib" \
+              -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=ON \
+              -DGGML_CUDA=ON \
+              -DGGML_CUDA_COMPRESSION_MODE=size \
+              -DCMAKE_CUDA_ARCHITECTURES="75-virtual;80-virtual;86-real;89-real" \
+              -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF
+            cmake --build /tmp/ggml-cuda-build --target ggml-cuda -j4
+            python3 tools/packaging/build_native_wheel.py \
+              --repo-root /work \
+              --ggml-lib-dir /tmp/ggml-cuda-build/bin \
+              --variant cuda \
+              --cuda-runtime-deps cu12 \
+              --plat-name manylinux_2_28_x86_64 \
+              --max-mib 95 \
+              --out-dir /work/dist-cuda
+            auditwheel show /work/dist-cuda/zwaan_inference_cuda-*.whl || true
+            chmod -R a+rX /work/dist-cuda
+          '
+
+      - name: Strict twine check & clean-venv dual-package parity / uninstall audit
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip twine
+          python -m twine check --strict dist-cuda/*.whl
+          python -m venv /tmp/zwaan-dual-venv
+          /tmp/zwaan-dual-venv/bin/pip install --no-deps --no-index dist-cpu/zwaan_inference-*.whl dist-cuda/zwaan_inference_cuda-*.whl
+          pushd /tmp >/dev/null
+          /tmp/zwaan-dual-venv/bin/python - <<'EOF'
+          import importlib.metadata as md
+          from pathlib import Path
+          import zwaan, zwaan_cuda
+
+          m_cpu = md.metadata("zwaan-inference")
+          m_cuda = md.metadata("zwaan-inference-cuda")
+          assert m_cpu["Version"] == m_cuda["Version"], f"Version mismatch: {m_cpu['Version']} vs {m_cuda['Version']}"
+
+          reqs_cuda = md.requires("zwaan-inference-cuda") or []
+          assert any(r == f"zwaan-inference=={m_cpu['Version']}" for r in reqs_cuda), reqs_cuda
+          assert any(r.startswith("nvidia-cuda-runtime-cu12") for r in reqs_cuda), reqs_cuda
+          assert any(r.startswith("nvidia-cublas-cu12") for r in reqs_cuda), reqs_cuda
+
+          base_files = {str(p) for p in (md.files("zwaan-inference") or [])}
+          cuda_files = {str(p) for p in (md.files("zwaan-inference-cuda") or [])}
+          assert base_files.isdisjoint(cuda_files), f"File overlap: {base_files & cuda_files}"
+
+          base_libs = {p.name for p in (Path(zwaan.__file__).parent / "_lib").glob("*.so*")}
+          cuda_libs = {p.name for p in zwaan_cuda.plugin_dir().glob("*.so*")}
+          assert base_libs.isdisjoint(cuda_libs), f"Duplicate native libs: {base_libs & cuda_libs}"
+          assert cuda_libs == {"libggml-cuda.so"}, cuda_libs
+          print(f"PASS: dual-package parity ({m_cpu['Version']}), 0 overlap, 0 duplicate libs")
+          EOF
+          /tmp/zwaan-dual-venv/bin/pip uninstall -y zwaan-inference-cuda
+          /tmp/zwaan-dual-venv/bin/python - <<'EOF'
+          import importlib.metadata as md, importlib.util
+          from pathlib import Path
+          from zwaan import NativeEngine
+
+          assert importlib.util.find_spec("zwaan_cuda") is None
+          dist = md.distribution("zwaan-inference")
+          missing = [str(f) for f in (dist.files or []) if not dist.locate_file(f).exists()]
+          assert not missing, f"Uninstall corrupted base package: {missing}"
+          with NativeEngine() as eng:
+              caps = eng.capabilities()
+              assert caps.implementation_name == "zwaan_native"
+              assert caps.backend_name == "cpu"
+              assert "libllama" not in Path("/proc/self/maps").read_text(encoding="utf-8")
+          print("PASS: post-uninstall zwaan-inference intact and running on CPU")
+          EOF
+          popd >/dev/null
+          rm -rf /tmp/zwaan-dual-venv
+
+      - name: Upload built CUDA plugin distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pypi-dist-cuda
+          path: dist-cuda/
+          retention-days: 5
+
+  publish-pypi-cpu:
+    name: Publish zwaan-inference to PyPI (OIDC Trusted Publishing)
+    needs: [build-cpu, build-cuda]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -183,15 +324,39 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - name: Download built distributions
+      - name: Download built CPU distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: pypi-dist
-          path: dist/
+          name: pypi-dist-cpu
+          path: dist-cpu/
 
-      - name: Publish distributions to PyPI via OIDC
+      - name: Publish zwaan-inference (sdist + CPU wheel) via OIDC
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: dist/
+          packages-dir: dist-cpu/
+          skip-existing: false
+          attestations: true
+
+  publish-pypi-cuda:
+    name: Publish zwaan-inference-cuda to PyPI (OIDC Trusted Publishing)
+    needs: [build-cuda, publish-pypi-cpu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi-cuda
+      url: https://pypi.org/p/zwaan-inference-cuda
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built CUDA plugin distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pypi-dist-cuda
+          path: dist-cuda/
+
+      - name: Publish zwaan-inference-cuda plugin wheel via OIDC
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist-cuda/
           skip-existing: false
           attestations: true
