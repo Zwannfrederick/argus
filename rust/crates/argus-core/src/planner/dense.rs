@@ -165,6 +165,7 @@ pub fn plan_cpu_only(layout: Option<&GgufLayout>, req: &UniversalPlanRequest<'_>
         remaining_idle_vram_mib: round1(req.free_vram_mib),
         remaining_prefill_vram_mib: round1(req.free_vram_mib),
         host_weights_mib: round1(total_mib),
+        resource_budget: Default::default(),
         reason: format!("cpu_only,ngl=0,{lm_reason}"),
     }
 }
@@ -226,6 +227,7 @@ pub fn plan_unknown_upstream(
         remaining_idle_vram_mib: round1(req.free_vram_mib - mmproj_used),
         remaining_prefill_vram_mib: round1(req.free_vram_mib - mmproj_used),
         host_weights_mib: 0.0,
+        resource_budget: Default::default(),
         reason: format!(
             "unknown_arch_upstream_fit,target_mib={}",
             reserve.round() as u32
@@ -299,6 +301,7 @@ pub fn plan_embedding(
             remaining_idle_vram_mib: round1(req.free_vram_mib - idle),
             remaining_prefill_vram_mib: round1(req.free_vram_mib - idle),
             host_weights_mib: 0.0,
+            resource_budget: Default::default(),
             reason: "embedding_full_gpu".into(),
         }
     } else {
@@ -416,6 +419,7 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
             remaining_idle_vram_mib: round1(req.free_vram_mib - idle),
             remaining_prefill_vram_mib: round1(req.free_vram_mib - idle),
             host_weights_mib: round1(host_mib),
+            resource_budget: Default::default(),
             reason: format!(
                 "full_gpu,{},ngl={}/{},mmproj={:?}",
                 regime.as_str(),
@@ -623,6 +627,7 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
         remaining_idle_vram_mib: round1(req.free_vram_mib - idle),
         remaining_prefill_vram_mib: round1(req.free_vram_mib - idle),
         host_weights_mib: round1(host_layers_mib),
+        resource_budget: Default::default(),
         reason: if tiered_kv_for_layers_delta > 0 {
             format!(
                 "partial_gpu,{},ngl={k_layers}/{n_layers},tiered_kv_for_gpu_layers(+{tiered_kv_for_layers_delta}L),{lm_reason},mmproj={:?}",

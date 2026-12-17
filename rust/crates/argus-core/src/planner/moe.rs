@@ -235,6 +235,7 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
             remaining_idle_vram_mib: round1(req.free_vram_mib - idle),
             remaining_prefill_vram_mib: round1(req.free_vram_mib - idle),
             host_weights_mib: round1(host_mib),
+            resource_budget: Default::default(),
             reason: format!(
                 "profile={},full_gpu_moe,{},gpu_moe={}/{},mmproj={:?}",
                 req.profile,
@@ -537,6 +538,7 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
         remaining_idle_vram_mib: round1(req.free_vram_mib - idle_vram),
         remaining_prefill_vram_mib: round1(req.free_vram_mib - peak_prefill_vram),
         host_weights_mib: round1(host_moe_mib),
+        resource_budget: Default::default(),
         reason: reason_parts.join(","),
     }
 }

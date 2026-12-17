@@ -139,6 +139,24 @@ pub enum MmprojPlacement {
     CpuFallback,
 }
 
+/// Explicit 11-bucket authoritative resource budget (G2.3), separating discrete GPU vs Unified UMA
+/// memory and distinguishing anonymous resident weights from demand-paged file-backed mmap tensors.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResourceBudgetBreakdown {
+    pub is_unified_memory: bool,
+    pub resident_model_weights_bytes: u64,
+    pub file_backed_tensor_bytes: u64,
+    pub gpu_weights_bytes: u64,
+    pub kv_cache_bytes: u64,
+    pub recurrent_state_bytes: u64,
+    pub compute_workspace_bytes: u64,
+    pub transient_p3_arena_bytes: u64,
+    pub dma_staging_bytes: u64,
+    pub pinned_host_bytes: u64,
+    pub allocation_overhead_bytes: u64,
+    pub os_user_reserve_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PlacementPlan {
     pub mode: PlacementMode,
@@ -190,6 +208,8 @@ pub struct PlacementPlan {
     pub remaining_idle_vram_mib: f64,
     pub remaining_prefill_vram_mib: f64,
     pub host_weights_mib: f64,
+    #[serde(default)]
+    pub resource_budget: ResourceBudgetBreakdown,
     pub reason: String,
 }
 
@@ -361,19 +381,105 @@ pub(crate) fn resolve_p3_chunk_mib(pcie_max_bw_gbs: Option<f64>) -> Option<u32> 
     }
 }
 
+/// Dynamic OS safety reserve scaling proportionally with host/cgroup RAM (6% clamped [256, 2048] MiB),
+/// matching native `ArgusHostMemorySnapshot::dynamic_os_reserve_bytes()` identically.
+pub fn dynamic_os_ram_reserve_mib(total_ram_mib: Option<f64>, resident_mib: f64) -> f64 {
+    if let Some(total) = total_ram_mib.filter(|&t| t > 0.0) {
+        return (total * 0.06).clamp(256.0, 2048.0);
+    }
+    if resident_mib >= 2048.0 {
+        HOST_RAM_ADMISSION_MARGIN_MIB
+    } else {
+        256.0
+    }
+}
+
+/// Populate the authoritative 11-bucket `ResourceBudgetBreakdown` for a computed `PlacementPlan`.
+pub fn build_resource_budget(
+    plan: &PlacementPlan,
+    layout: Option<&GgufLayout>,
+    req: &UniversalPlanRequest<'_>,
+) -> ResourceBudgetBreakdown {
+    let mib_to_bytes = |mib: f64| -> u64 { (mib.max(0.0) * 1_048_576.0).round() as u64 };
+    let is_uma = plan.memory_regime == MemoryRegime::R4UnifiedUma || req.is_unified_memory;
+    let is_file_mapped = plan.load_mode.as_deref() == Some("mmap") && !is_uma;
+    let ple_mib = layout.map(|l| l.ple_mib).unwrap_or(0.0);
+
+    let (resident_host_mib, file_backed_mib) = if is_file_mapped {
+        (0.0, plan.host_weights_mib + ple_mib)
+    } else {
+        (plan.host_weights_mib, ple_mib)
+    };
+    let kv_bytes = mib_to_bytes(plan.kv_cache_mib);
+    let rec_bytes = mib_to_bytes(plan.recurrent_state_mib);
+    let transient_p3_bytes = mib_to_bytes(plan.transient_p3_vram_mib);
+    let gpu_weights_mib = (plan.persistent_vram_mib - plan.kv_cache_mib - plan.recurrent_state_mib)
+        .max(plan.base_vram_mib)
+        .max(0.0);
+    let compute_mib = if plan.mode == PlacementMode::CpuOnly {
+        128.0
+    } else {
+        cuda_runtime_and_compute_mib(
+            req.num_ctx,
+            plan.total_moe_layers > 0,
+            layout.is_some_and(|l| l.loop_count > 1),
+        )
+    };
+    let dma_staging_mib = if plan.p3_enabled && !is_file_mapped {
+        16.0
+    } else {
+        0.0
+    };
+    let pinned_host_mib = if is_uma {
+        0.0
+    } else if plan.p3_enabled && plan.p3_buffers >= 2 {
+        32.0
+    } else {
+        0.0
+    };
+    let alloc_overhead_mib = (plan.estimated_idle_vram_mib - gpu_weights_mib - plan.kv_cache_mib - plan.recurrent_state_mib)
+        .max(if plan.mode == PlacementMode::CpuOnly { 64.0 } else { 128.0 });
+    let os_reserve_mib = if is_uma {
+        dynamic_os_ram_reserve_mib(req.total_ram_mib, resident_host_mib + gpu_weights_mib)
+    } else {
+        plan.vram_reserve_mib
+            + dynamic_os_ram_reserve_mib(req.total_ram_mib, resident_host_mib + file_backed_mib)
+    };
+
+    ResourceBudgetBreakdown {
+        is_unified_memory: is_uma,
+        resident_model_weights_bytes: mib_to_bytes(resident_host_mib),
+        file_backed_tensor_bytes: mib_to_bytes(file_backed_mib),
+        gpu_weights_bytes: mib_to_bytes(gpu_weights_mib),
+        kv_cache_bytes: kv_bytes,
+        recurrent_state_bytes: rec_bytes,
+        compute_workspace_bytes: mib_to_bytes(compute_mib),
+        transient_p3_arena_bytes: transient_p3_bytes,
+        dma_staging_bytes: mib_to_bytes(dma_staging_mib),
+        pinned_host_bytes: mib_to_bytes(pinned_host_mib),
+        allocation_overhead_bytes: mib_to_bytes(alloc_overhead_mib),
+        os_user_reserve_bytes: mib_to_bytes(os_reserve_mib),
+    }
+}
+
 /// Estimate minimum host RAM required for `host_weights_mib` + host-resident KV + runtime overhead + OS margin.
 pub fn estimate_required_host_ram_mib(
     host_weights_mib: f64,
     host_kv_mib: f64,
     uma_vram_mib: f64,
 ) -> f64 {
+    estimate_required_host_ram_mib_with_total(host_weights_mib, host_kv_mib, uma_vram_mib, None)
+}
+
+pub fn estimate_required_host_ram_mib_with_total(
+    host_weights_mib: f64,
+    host_kv_mib: f64,
+    uma_vram_mib: f64,
+    total_ram_mib: Option<f64>,
+) -> f64 {
     let resident_mib = host_weights_mib.max(0.0) + host_kv_mib.max(0.0) + uma_vram_mib.max(0.0);
     let runtime_overhead = (256.0 + 0.15 * resident_mib).min(RUNTIME_RAM_OVERHEAD_MAX_MIB);
-    let margin = if resident_mib >= 2048.0 {
-        HOST_RAM_ADMISSION_MARGIN_MIB
-    } else {
-        256.0
-    };
+    let margin = dynamic_os_ram_reserve_mib(total_ram_mib, resident_mib);
     round1(resident_mib + runtime_overhead + margin)
 }
 
@@ -384,10 +490,25 @@ pub fn validate_host_ram_admission(
     host_kv_mib: f64,
     uma_vram_mib: f64,
 ) -> Result<()> {
+    validate_host_ram_admission_with_total(avail_ram_mib, host_weights_mib, host_kv_mib, uma_vram_mib, None)
+}
+
+pub fn validate_host_ram_admission_with_total(
+    avail_ram_mib: f64,
+    host_weights_mib: f64,
+    host_kv_mib: f64,
+    uma_vram_mib: f64,
+    total_ram_mib: Option<f64>,
+) -> Result<()> {
     if avail_ram_mib <= 0.0 || (host_weights_mib <= 0.0 && uma_vram_mib <= 0.0) {
         return Ok(());
     }
-    let required = estimate_required_host_ram_mib(host_weights_mib, host_kv_mib, uma_vram_mib);
+    let required = estimate_required_host_ram_mib_with_total(
+        host_weights_mib,
+        host_kv_mib,
+        uma_vram_mib,
+        total_ram_mib,
+    );
     if required > avail_ram_mib {
         return Err(ArgusError::MemoryBudget(format!(
             "Memory admission rejected (Host RAM OOM guard): need ~{required:.1} MiB host RAM \
@@ -451,11 +572,12 @@ pub fn validate_memory_admission(
         } else {
             0.0
         };
-        validate_host_ram_admission(
+        validate_host_ram_admission_with_total(
             avail_ram,
             effective_weights_mib,
             host_kv_mib + p3_pinned_mib,
             uma_vram_mib,
+            req.total_ram_mib,
         )?;
     }
     Ok(())
@@ -487,7 +609,7 @@ pub fn plan_universal_placement(
         || req.explicit_n_gpu_layers == Some(0)
         || req.backend_kind == GpuBackendKind::CpuOnly;
 
-    let plan = match layout {
+    let mut plan = match layout {
         None => {
             if force_cpu {
                 dense::plan_cpu_only(None, req)
@@ -517,6 +639,58 @@ pub fn plan_universal_placement(
         }
     };
 
+    plan.resource_budget = build_resource_budget(&plan, layout, req);
     validate_memory_admission(&plan, req)?;
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_budget_separates_discrete_and_uma_and_scales_os_reserve() {
+        assert!((dynamic_os_ram_reserve_mib(Some(32_768.0), 16_000.0) - 1966.08).abs() < 0.1);
+        assert!((dynamic_os_ram_reserve_mib(Some(4_096.0), 2_000.0) - 256.0).abs() < 0.01);
+        assert!((dynamic_os_ram_reserve_mib(Some(131_072.0), 64_000.0) - 2048.0).abs() < 0.01);
+
+        let req_disc = UniversalPlanRequest {
+            free_vram_mib: 3_600.0,
+            gpu_usable: true,
+            device_mode: "auto",
+            backend_kind: GpuBackendKind::Cuda,
+            is_unified_memory: false,
+            free_ram_mib: Some(24_000.0),
+            total_ram_mib: Some(32_768.0),
+            num_ctx: 16_384,
+            ..Default::default()
+        };
+        let mut plan = dense::plan_cpu_only(None, &req_disc);
+        plan.mode = PlacementMode::HeteroMoe;
+        plan.memory_regime = MemoryRegime::R1ConstrainedDiscrete;
+        plan.load_mode = Some("mmap".into());
+        plan.host_weights_mib = 12_000.0;
+        plan.persistent_vram_mib = 2_400.0;
+        plan.kv_cache_mib = 400.0;
+        plan.transient_p3_vram_mib = 450.0;
+        plan.p3_enabled = true;
+        plan.p3_buffers = 2;
+        plan.vram_reserve_mib = 512.0;
+
+        let b_disc = build_resource_budget(&plan, None, &req_disc);
+        assert!(!b_disc.is_unified_memory);
+        assert_eq!(b_disc.resident_model_weights_bytes, 0);
+        assert!(b_disc.file_backed_tensor_bytes >= (11_999u64 << 20));
+        assert_eq!(b_disc.pinned_host_bytes, 32u64 << 20);
+        assert!(b_disc.transient_p3_arena_bytes >= (449u64 << 20));
+
+        let req_uma = UniversalPlanRequest {
+            is_unified_memory: true,
+            ..req_disc
+        };
+        plan.memory_regime = MemoryRegime::R4UnifiedUma;
+        let b_uma = build_resource_budget(&plan, None, &req_uma);
+        assert!(b_uma.is_unified_memory);
+        assert_eq!(b_uma.pinned_host_bytes, 0);
+    }
 }

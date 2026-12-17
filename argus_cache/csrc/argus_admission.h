@@ -499,3 +499,112 @@ inline ArgusP3AdmissionDecision argus_evaluate_p3_admission(const ArgusP3Admissi
     }
     return out;
 }
+
+// Unified 11-bucket Resource Budget (G2.3) shared conceptually between Rust control-plane
+// planner (policy owner) and native data-plane pre-allocation / pre-execution verifier.
+// Separates discrete GPU vs Unified UMA memory models and never double-counts file-backed
+// mmap pages alongside anonymous resident weights.
+struct ArgusResourceBudget {
+    bool   is_unified_memory           = false;
+    bool   kv_on_gpu                   = true;
+    bool   recurrent_on_gpu            = true;
+    double file_residency_frac         = 0.85; // Expected active fraction of file-backed pages
+
+    size_t resident_model_weights_bytes = 0; // Non-reclaimable anonymous host weights (e.g. CPU_REPACK)
+    size_t file_backed_tensor_bytes     = 0; // Clean demand-paged mmap weights + lazy PLE
+    size_t gpu_weights_bytes            = 0; // Offloaded GPU weights (+ mmproj/MTP GPU weights)
+    size_t kv_cache_bytes               = 0; // Persistent KV cache (GPU or host per kv_on_gpu)
+    size_t recurrent_state_bytes        = 0; // O(1) recurrent state (GPU or host per recurrent_on_gpu)
+    size_t compute_workspace_bytes      = 0; // Graph compute scratch
+    size_t transient_p3_arena_bytes     = 0; // Transient P3 layer staging slot(s)
+    size_t dma_staging_bytes            = 0; // Sync unrepack / DMA transfer scratch
+    size_t pinned_host_bytes            = 0; // Pinned host DMA ring / host KV mirror (0 on UMA)
+    size_t allocation_overhead_bytes    = 0; // Runtime/driver/alignment overhead
+    size_t os_user_reserve_bytes        = 0; // Explicit user/OS reserve (0 = dynamic proportional floor)
+};
+
+struct ArgusBudgetValidation {
+    bool        admitted            = false;
+    size_t      vram_required_bytes = 0;
+    size_t      vram_available_bytes = 0;
+    size_t      ram_required_bytes  = 0;
+    size_t      ram_available_bytes = 0;
+    std::string reason;
+};
+
+inline ArgusBudgetValidation argus_validate_resource_budget(
+        const ArgusResourceBudget &     b,
+        size_t                          free_vram_bytes,
+        size_t                          total_vram_bytes,
+        const ArgusHostMemorySnapshot & host_mem) {
+    ArgusBudgetValidation res{};
+    const size_t eff_ram = host_mem.effective_available_bytes();
+    const size_t os_res  = host_mem.dynamic_os_reserve_bytes(b.os_user_reserve_bytes);
+    const double f_frac  = std::clamp(b.file_residency_frac, 0.0, 1.0);
+    const size_t file_working = static_cast<size_t>(std::llround(f_frac * static_cast<double>(b.file_backed_tensor_bytes)));
+
+    if (b.is_unified_memory) {
+        // Unified UMA: GPU weights, KV, recurrent state, compute workspace, and host working-set
+        // all share a single physical memory pool (never double-budgeted as discrete VRAM + RAM).
+        const size_t shared_need =
+            b.resident_model_weights_bytes +
+            file_working +
+            b.gpu_weights_bytes +
+            b.kv_cache_bytes +
+            b.recurrent_state_bytes +
+            b.compute_workspace_bytes +
+            b.transient_p3_arena_bytes +
+            b.dma_staging_bytes +
+            b.allocation_overhead_bytes;
+        res.vram_required_bytes  = 0;
+        res.vram_available_bytes = 0;
+        res.ram_required_bytes   = shared_need + os_res;
+        res.ram_available_bytes  = eff_ram;
+        if (eff_ram > 0 && res.ram_required_bytes > eff_ram) {
+            res.admitted = false;
+            res.reason   = "uma_shared_memory_exceeded";
+            return res;
+        }
+        res.admitted = true;
+        res.reason   = "admitted_uma";
+        return res;
+    }
+
+    // Discrete GPU: separate device VRAM pool and host RAM pool cleanly.
+    const size_t vram_need =
+        b.gpu_weights_bytes +
+        (b.kv_on_gpu ? b.kv_cache_bytes : 0) +
+        (b.recurrent_on_gpu ? b.recurrent_state_bytes : 0) +
+        b.compute_workspace_bytes +
+        b.transient_p3_arena_bytes +
+        b.allocation_overhead_bytes;
+    const size_t vram_floor = argus_dynamic_vram_floor(
+        free_vram_bytes, total_vram_bytes, 256, 2, b.os_user_reserve_bytes, b.os_user_reserve_bytes > 0);
+
+    const size_t ram_need =
+        b.resident_model_weights_bytes +
+        file_working +
+        (!b.kv_on_gpu ? b.kv_cache_bytes : 0) +
+        (!b.recurrent_on_gpu ? b.recurrent_state_bytes : 0) +
+        b.dma_staging_bytes +
+        b.pinned_host_bytes;
+
+    res.vram_required_bytes  = vram_need + (vram_need > 0 ? vram_floor : 0);
+    res.vram_available_bytes = free_vram_bytes;
+    res.ram_required_bytes   = ram_need + os_res;
+    res.ram_available_bytes  = eff_ram;
+
+    if (vram_need > 0 && (total_vram_bytes > 0 || free_vram_bytes > 0) && res.vram_required_bytes > free_vram_bytes) {
+        res.admitted = false;
+        res.reason   = "discrete_vram_exceeded";
+        return res;
+    }
+    if (ram_need > 0 && eff_ram > 0 && res.ram_required_bytes > eff_ram) {
+        res.admitted = false;
+        res.reason   = "discrete_host_ram_exceeded";
+        return res;
+    }
+    res.admitted = true;
+    res.reason   = "admitted_discrete";
+    return res;
+}
