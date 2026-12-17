@@ -21,13 +21,35 @@ use crate::hw_discovery::providers::{
 
 const DEFAULT_PCI_DEVICES_DIR: &str = "/sys/bus/pci/devices";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct RamMetrics {
     pub total_mib: f64,
     pub available_mib: f64,
     pub used_mib: f64,
     pub total_gib: f64,
     pub used_gib: f64,
+    #[serde(default)]
+    pub swap_total_mib: f64,
+    #[serde(default)]
+    pub swap_free_mib: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_limit_mib: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_available_mib: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psi_some_avg10: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psi_full_avg10: Option<f64>,
+}
+
+impl RamMetrics {
+    /// Effective available host RAM honoring both `/proc/meminfo` MemAvailable and cgroup v2 ceilings.
+    pub fn effective_available_mib(&self) -> f64 {
+        match self.cgroup_available_mib {
+            Some(cg) if cg >= 0.0 => self.available_mib.min(cg),
+            _ => self.available_mib,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,10 +223,94 @@ fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
+pub fn parse_psi_memory_text(text: &str) -> (Option<f64>, Option<f64>) {
+    let mut some10 = None;
+    let mut full10 = None;
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let kind = it.next().unwrap_or("");
+        for tok in it {
+            if let Some(val) = tok.strip_prefix("avg10=") {
+                if let Ok(v) = val.parse::<f64>() {
+                    if kind == "some" {
+                        some10 = Some(round1(v));
+                    } else if kind == "full" {
+                        full10 = Some(round1(v));
+                    }
+                }
+            }
+        }
+    }
+    (some10, full10)
+}
+
+pub fn read_cgroup_v2_memory_from(
+    proc_cgroup_path: &Path,
+    cgroup_root: &Path,
+) -> (Option<f64>, Option<f64>) {
+    let Ok(text) = fs::read_to_string(proc_cgroup_path) else {
+        return (None, None);
+    };
+    let Some(rel) = text.lines().find_map(|l| l.strip_prefix("0::")) else {
+        return (None, None);
+    };
+    let mut cur_dir = cgroup_root.join(rel.trim().trim_start_matches('/'));
+    let mut strictest_limit: Option<u64> = None;
+    let mut strictest_avail: Option<u64> = None;
+
+    for _ in 0..16 {
+        if let Ok(max_raw) = fs::read_to_string(cur_dir.join("memory.max")) {
+            let trimmed = max_raw.trim();
+            if trimmed != "max" {
+                if let Ok(lim) = trimmed.parse::<u64>() {
+                    if lim > 0 && lim < (1u64 << 50) {
+                        let cur = fs::read_to_string(cur_dir.join("memory.current"))
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .unwrap_or(0);
+                        let inactive_file = fs::read_to_string(cur_dir.join("memory.stat"))
+                            .ok()
+                            .and_then(|s| {
+                                s.lines().find_map(|line| {
+                                    let mut it = line.split_whitespace();
+                                    (it.next() == Some("inactive_file"))
+                                        .then(|| it.next().and_then(|v| v.parse::<u64>().ok()))
+                                        .flatten()
+                                })
+                            })
+                            .unwrap_or(0);
+                        let avail = lim.saturating_sub(cur).saturating_add(inactive_file).min(lim);
+                        if strictest_limit.is_none_or(|prev| lim < prev) {
+                            strictest_limit = Some(lim);
+                            strictest_avail = Some(avail);
+                        }
+                    }
+                }
+            }
+        }
+        if cur_dir == cgroup_root {
+            break;
+        }
+        let Some(parent) = cur_dir.parent() else {
+            break;
+        };
+        if !parent.starts_with(cgroup_root) {
+            break;
+        }
+        cur_dir = parent.to_path_buf();
+    }
+    (
+        strictest_limit.map(|b| round1(b as f64 / 1_048_576.0)),
+        strictest_avail.map(|b| round1(b as f64 / 1_048_576.0)),
+    )
+}
+
 pub fn read_ram_metrics_from(meminfo_path: &Path) -> Option<RamMetrics> {
     let text = fs::read_to_string(meminfo_path).ok()?;
     let mut total_kb: Option<u64> = None;
     let mut avail_kb: Option<u64> = None;
+    let mut swap_total_kb: u64 = 0;
+    let mut swap_free_kb: u64 = 0;
     for line in text.lines() {
         let mut it = line.split_whitespace();
         let Some(k) = it.next() else { continue };
@@ -214,6 +320,8 @@ pub fn read_ram_metrics_from(meminfo_path: &Path) -> Option<RamMetrics> {
         match k {
             "MemTotal:" => total_kb = Some(v),
             "MemAvailable:" => avail_kb = Some(v),
+            "SwapTotal:" => swap_total_kb = v,
+            "SwapFree:" => swap_free_kb = v,
             _ => {}
         }
     }
@@ -226,15 +334,31 @@ pub fn read_ram_metrics_from(meminfo_path: &Path) -> Option<RamMetrics> {
         used_mib: round1(used_mib),
         total_gib: round1(total_mib / 1024.0),
         used_gib: round1(used_mib / 1024.0),
+        swap_total_mib: round1((swap_total_kb as f64) / 1024.0),
+        swap_free_mib: round1((swap_free_kb as f64) / 1024.0),
+        cgroup_limit_mib: None,
+        cgroup_available_mib: None,
+        psi_some_avg10: None,
+        psi_full_avg10: None,
     })
 }
 
 pub fn read_ram_metrics() -> Option<RamMetrics> {
-    read_ram_metrics_from(Path::new("/proc/meminfo"))
+    let mut m = read_ram_metrics_from(Path::new("/proc/meminfo"))?;
+    let (cg_lim, cg_avail) =
+        read_cgroup_v2_memory_from(Path::new("/proc/self/cgroup"), Path::new("/sys/fs/cgroup"));
+    m.cgroup_limit_mib = cg_lim;
+    m.cgroup_available_mib = cg_avail;
+    if let Ok(psi_text) = fs::read_to_string("/proc/pressure/memory") {
+        let (s10, f10) = parse_psi_memory_text(&psi_text);
+        m.psi_some_avg10 = s10;
+        m.psi_full_avg10 = f10;
+    }
+    Some(m)
 }
 
 pub fn read_available_ram_mib() -> Option<f64> {
-    read_ram_metrics().map(|m| m.available_mib)
+    read_ram_metrics().map(|m| m.effective_available_mib())
 }
 
 pub fn detect_cpu_features() -> CpuFeatures {
@@ -646,5 +770,35 @@ mod tests {
         assert!((ram.total_mib - 32000.0).abs() < 0.1);
         assert!((ram.available_mib - 24000.0).abs() < 0.1);
         assert!((ram.used_mib - 8000.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn parses_psi_memory_and_cgroup_v2_limits() {
+        let psi = "some avg10=12.50 avg60=3.10 avg300=1.00 total=999\n\
+                   full avg10=4.20 avg60=1.00 avg300=0.50 total=123\n";
+        let (some10, full10) = parse_psi_memory_text(psi);
+        assert_eq!(some10, Some(12.5));
+        assert_eq!(full10, Some(4.2));
+
+        let tmp = TempDir::new().unwrap();
+        let cg_root = tmp.path().join("cgroup");
+        let leaf = cg_root.join("user.slice/argus");
+        fs::create_dir_all(&leaf).unwrap();
+        // Parent caps at 8 GiB, leaf is unlimited ("max") -> ancestor cap must win!
+        fs::write(cg_root.join("user.slice/memory.max"), "8589934592\n").unwrap();
+        fs::write(cg_root.join("user.slice/memory.current"), "6442450944\n").unwrap();
+        fs::write(
+            cg_root.join("user.slice/memory.stat"),
+            "anon 5368709120\ninactive_file 1073741824\n",
+        )
+        .unwrap();
+        fs::write(leaf.join("memory.max"), "max\n").unwrap();
+        let proc_cg = tmp.path().join("proc_cgroup");
+        fs::write(&proc_cg, "0::/user.slice/argus\n").unwrap();
+
+        let (lim, avail) = read_cgroup_v2_memory_from(&proc_cg, &cg_root);
+        assert_eq!(lim, Some(8192.0));
+        // 8192 - 6144 + 1024 inactive_file = 3072 MiB
+        assert_eq!(avail, Some(3072.0));
     }
 }

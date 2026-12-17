@@ -137,13 +137,11 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
     let rec_mib = caps.recurrent_state_mib(req.n_seq_max);
     let has_rec = caps.has_recurrent();
 
-    // Physical RTX 3050 Ti 4 GB Qwen4-35B-A3B measurement (4K=2,980 MiB, 16K=3,064 MiB vs
-    // 2,672 / 2,757 MiB weights+KV+rec) shows ~307.5 MiB true CUDA+compute overhead when P3 is
-    // disabled on QSA models (vs 525 MiB P3/S2 estimate). Using 350 MiB keeps a +43 MiB cushion
-    // while preventing false -nkvo K1 fallback at 16K ctx (20.4 tok/s GPU KV vs 6.7 tok/s -nkvo).
-    let is_non_p3_qsa = layout.architecture == "qwen4exp" || caps.attention.has_sparse_indexer;
-    let s2_and_cuda_mib = if is_non_p3_qsa { 150.0 } else { 250.0 };
-    let compute_mib = (if is_non_p3_qsa { 200.0 } else { 275.0 })
+    // Sparse-indexer QSA hybrid architectures keep a slimmer non-P3 compute workspace footprint.
+    // Driven purely by structural capability (`has_sparse_indexer`), never hardcoded model names.
+    let is_qsa_indexed = caps.attention.has_sparse_indexer;
+    let s2_and_cuda_mib = if is_qsa_indexed { 150.0 } else { 250.0 };
+    let compute_mib = (if is_qsa_indexed { 200.0 } else { 275.0 })
         + (req.num_ctx.saturating_sub(32_768) as f64) * (40.0 / 32_768.0);
     let mtp_active = req.mtp_requested && layout.has_mtp;
     let mtp_non_moe_mib = if mtp_active {
@@ -230,6 +228,8 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
             kv_cache_mib: round1(kv_mib),
             recurrent_state_mib: round1(rec_mib),
             base_vram_mib: round1(idle),
+            persistent_vram_mib: round1(idle),
+            transient_p3_vram_mib: 0.0,
             estimated_idle_vram_mib: round1(idle),
             estimated_peak_prefill_vram_mib: round1(idle),
             remaining_idle_vram_mib: round1(req.free_vram_mib - idle),
@@ -256,14 +256,17 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
     };
 
     let p3_arena = layout.p3_arena_mib;
-    // Match `llama-context.cpp` P3 eligibility strictly: Qwen4 (`qwen4exp`) and PLE models are
-    // structurally incompatible with layer-major P3 (4x HC wide residual, PLE `ubatch.token==nullptr`
-    // corruption, missing `llama_memory_hybrid_idx_context::argus_seek`, no `argus_pass` slicing).
-    let arch_supports_p3 = layout.architecture != "qwen4exp" && !caps.structure.has_per_layer_embd;
+    // Capability-driven P3 auto-eligibility: wide PLE/QSA hybrid architectures remain opt-in at
+    // runtime (`ARGUS_PREFILL=layers`) until auto-integration gates pass (zero hardcoded model names).
+    let arch_supports_p3_auto =
+        !caps.structure.has_per_layer_embd && !caps.attention.has_sparse_indexer;
+    let severe_ram_psi = req.ram_psi_full_avg10.is_some_and(|v| v >= 20.0)
+        || req.ram_psi_some_avg10.is_some_and(|v| v >= 45.0);
     let p3_enabled = req.prefer_p3_prefill
         && exec_caps.supports_p3_async_dma
-        && arch_supports_p3
+        && arch_supports_p3_auto
         && !is_looped
+        && !severe_ram_psi
         && p3_arena > 0.0;
     let p3_slot_mib = if p3_enabled { p3_arena } else { 0.0 };
 
@@ -385,11 +388,23 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
         reason_parts.push(format!("p3buf={p3_buffers},gpu_moe={}", gpu_moe_list.len()));
     }
 
+    if n_cpu_moe.unwrap_or(0) < 2 && p3_buffers == 2 {
+        // Fewer than 2 host MoE layers cannot overlap layer L compute with layer L+1 DMA; avoid wasting slot1 VRAM.
+        p3_buffers = if p3_enabled && n_cpu_moe.unwrap_or(0) >= 1 { 1 } else { 0 };
+    }
     let p3_active = p3_enabled && p3_buffers > 0 && n_cpu_moe.unwrap_or(1) > 0;
     let p3_extra_vram = if p3_active && p3_buffers == 2 {
         p3_slot_mib
     } else {
         0.0
+    };
+    let transient_p3_vram = if !p3_active {
+        0.0
+    } else if use_kv_offload {
+        p3_slot_mib * f64::from(p3_buffers)
+    } else {
+        // When host-KV mirrors share slot0 by phase, incremental transient VRAM is max(0, p3_slot - kv) + slot1.
+        (p3_slot_mib - kv_mib).max(0.0) + p3_extra_vram
     };
     let mut surplus_after_llm = (headroom - gpu_moe_spent - p3_extra_vram).max(0.0);
 
@@ -515,6 +530,8 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
         kv_cache_mib: round1(kv_mib),
         recurrent_state_mib: round1(rec_mib),
         base_vram_mib: round1(base_vram),
+        persistent_vram_mib: round1((peak_prefill_vram - transient_p3_vram).max(0.0)),
+        transient_p3_vram_mib: round1(transient_p3_vram),
         estimated_idle_vram_mib: round1(idle_vram),
         estimated_peak_prefill_vram_mib: round1(peak_prefill_vram),
         remaining_idle_vram_mib: round1(req.free_vram_mib - idle_vram),

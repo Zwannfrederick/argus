@@ -286,6 +286,7 @@ mod tests {
                 used_mib: 8768.0,
                 total_gib: 32.0,
                 used_gib: 8.5,
+                ..Default::default()
             }),
             cpu: CpuFeatures {
                 logical_cores: 8,

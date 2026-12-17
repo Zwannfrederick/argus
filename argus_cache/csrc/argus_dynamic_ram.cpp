@@ -3,6 +3,7 @@
 // - Priority-pins host MoE layers (loop-core 3x layers first on looped MoE like inkling2_loop)
 // - Dynamically yields/expands host MoE layers with a 512 MiB hysteresis band so IDE/browser stay smooth.
 #include "argus_dynamic_ram.h"
+#include "argus_admission.h"
 #include "argus_config.h"
 #include "argus_telemetry.h"
 
@@ -101,16 +102,7 @@ bool is_regular_file_vma(const void * ptr) {
 }
 
 size_t query_mem_available_bytes() {
-#ifdef __linux__
-    std::ifstream meminfo("/proc/meminfo");
-    std::string key, unit;
-    size_t val_kb = 0;
-    while (meminfo >> key >> val_kb) {
-        std::getline(meminfo, unit);
-        if (key == "MemAvailable:") { return val_kb << 10; }
-    }
-#endif
-    return 0;
+    return argus_probe_host_memory().effective_available_bytes();
 }
 
 void reclaim_non_host_gguf_pages(const ArgusNamedTensors & model_tensors, int n_layer, const void * sample_host_ptr) {
@@ -449,6 +441,9 @@ void argus_moe_reclaim_tensor_pages(const ggml_tensor * t) {
 bool argus_moe_is_file_mapped() { return moe_is_file_mapped; }
 bool argus_moe_was_random_advised() { return moe_was_random_advised; }
 int argus_moe_active_layer_count() { return moe_total_layers; }
+size_t argus_moe_total_host_bytes() {
+    return argus_telemetry_state().ram_total_bytes.load(std::memory_order_relaxed);
+}
 
 bool argus_moe_is_layer_overflow(int physical_layer) {
     const int pinned_k = moe_pinned_layers.load(std::memory_order_relaxed);
@@ -523,7 +518,9 @@ void argus_moe_init_host_experts(const ArgusNamedTensors & model_tensors, int n_
                                  int loop_start, int loop_end, int loop_count) {
     const ArgusConfig cfg = argus_active_config();
     cached_dynamic_ram.store(cfg.dynamic_ram, std::memory_order_relaxed);
-    cached_ram_reserve_bytes.store(cfg.ram_reserve_bytes, std::memory_order_relaxed);
+    const size_t eff_ram_reserve = argus_probe_host_memory().dynamic_os_reserve_bytes(
+        cfg.ram_reserve_explicit ? cfg.ram_reserve_bytes : 0);
+    cached_ram_reserve_bytes.store(eff_ram_reserve, std::memory_order_relaxed);
     bool start_watchdog = false;
     {
         std::lock_guard<std::mutex> guard(moe_lock);

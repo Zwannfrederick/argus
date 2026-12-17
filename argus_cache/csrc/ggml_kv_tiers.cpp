@@ -366,7 +366,7 @@ void argus_kv_allocate_mirrors(size_t shared_bytes) {
         if (cfg.vram_auto) {
             size_t free = 0, total = 0;
             ggml_backend_dev_memory(dev, &free, &total);
-            budget = argus_plan_vram_budget(free, shared_bytes, cfg, full_kv_bytes);
+            budget = argus_plan_vram_budget(free, shared_bytes, cfg, full_kv_bytes, total, alignment);
         } else {
             const size_t limit = cfg.vram_bytes;
             budget = limit > mirrored[dev] ? limit - mirrored[dev] : 0;

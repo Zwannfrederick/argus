@@ -444,6 +444,8 @@ fn plan_launch_once(
         .as_deref()
         .is_some_and(|s| s.contains("draft-mtp"));
 
+    let live_ram = free_ram_mib.is_none().then(read_ram_metrics).flatten();
+    let effective_free_ram_mib = free_ram_mib.or_else(|| live_ram.as_ref().map(|r| r.effective_available_mib()));
     let mut placement = plan_universal_placement(
         layout,
         &UniversalPlanRequest {
@@ -454,7 +456,7 @@ fn plan_launch_once(
             is_unified_memory: effective_uma,
             pcie_max_bw_gbs: None,
             explicit_n_gpu_layers: eff_ngl_override,
-            free_ram_mib,
+            free_ram_mib: effective_free_ram_mib,
             num_ctx: cfg.num_ctx,
             n_seq_max: 1,
             kv_cache_type: &cfg.kv_cache_type,
@@ -479,6 +481,9 @@ fn plan_launch_once(
             cpu_supports_repack: None,
             is_neon_only: None,
             allow_dense_repack_in_safe: false,
+            total_ram_mib: live_ram.as_ref().map(|r| r.total_mib),
+            ram_psi_some_avg10: live_ram.as_ref().and_then(|r| r.psi_some_avg10),
+            ram_psi_full_avg10: live_ram.as_ref().and_then(|r| r.psi_full_avg10),
         },
     )?;
     if cfg.memory_fit_preflight && placement.use_upstream_fit {
@@ -683,7 +688,10 @@ fn plan_launch_once(
     if has_libargus {
         if placement.use_libargus_auto {
             env.insert("ARGUS_AUTO".into(), "1".into());
-            env.insert("ARGUS_KV_VRAM_MARGIN".into(), "268435456".into());
+            if let Some(explicit_reserve_mib) = cfg.vram_reserve_mib {
+                let bytes = (explicit_reserve_mib.max(32.0) * 1_048_576.0).round() as u64;
+                env.insert("ARGUS_KV_VRAM_MARGIN".into(), bytes.to_string());
+            }
         } else {
             env.insert("ARGUS_AUTO".into(), "0".into());
         }

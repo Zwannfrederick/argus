@@ -2,6 +2,7 @@
 // backed by a shared device-level pinned DMA pool (one 32 MiB bounce ring per physical device).
 // Host RAM watchdog, GGUF page reclaim, and looped-MoE priority pinning live in argus_dynamic_ram.cpp.
 #include "ggml_layer_prefill.h"
+#include "argus_admission.h"
 #include "argus_backend.h"
 #include "argus_config.h"
 #include "argus_dynamic_ram.h"
@@ -127,6 +128,10 @@ struct ArgusP3Context {
     bool has_cfg = false;
     bool logged_single_fallback = false;
     bool logged_double_active = false;
+    int n_moe_layers = 0;
+    size_t buft_alignment = 256;
+    ArgusP3AdmissionDecision last_admission;
+    bool has_last_admission = false;
 
     ggml_backend_buffer_t slot0_buffer() const {
         return buffer ? buffer : argus_kv_arena(bytes);
@@ -189,6 +194,10 @@ struct ArgusP3Context {
         p3_session_active = false;
         logged_single_fallback = false;
         logged_double_active = false;
+        n_moe_layers = 0;
+        buft_alignment = 256;
+        last_admission = {};
+        has_last_admission = false;
         sync_unrepack_buf.clear();
         sync_unrepack_buf.shrink_to_fit();
     }
@@ -289,23 +298,30 @@ uint64_t argus_p3_engaged_calls() {
     return stat_p3_engaged_calls.load(std::memory_order_relaxed);
 }
 
+bool argus_p3_last_admission_rejected(std::string * reason_out) {
+    const ArgusP3Context & cache = active_p3();
+    if (!cache.has_last_admission || cache.last_admission.plan != ARGUS_EXEC_PLAN_REJECT) {
+        return false;
+    }
+    if (reason_out) {
+        *reason_out = cache.last_admission.reason;
+    }
+    return true;
+}
+
 bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
-                            int32_t k_active, int32_t k_default) {
+                            int32_t k_active, int32_t k_default,
+                            size_t hidden_staging_bytes, size_t ple_active_bytes) {
     ArgusP3Context & cache = active_p3();
+    cache.has_last_admission = false;
+    cache.last_admission = {};
     const ArgusConfig cfg = cache.effective_cfg();
     if (!cfg.layer_prefill) {
         return false;
     }
-    if (!argus_expert_cache_ready()) {
+    if (!cache.bytes || !cache.dev) {
         if (cfg.p3_log && n_tokens_all >= 64) {
-            size_t free_vram = 0, total_vram = 0;
-            if (cache.dev) {
-                ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
-            }
-            std::fprintf(stderr,
-                         "ARGUS P3: skipped (cache not ready; n_tokens=%u, cache=%.1f MiB, free=%.1f MiB, need=%.1f MiB)\n",
-                         n_tokens_all, cache.bytes / 1048576.0,
-                         free_vram / 1048576.0, (cache.bytes + cfg.vram_margin) / 1048576.0);
+            std::fprintf(stderr, "ARGUS P3: skipped (cache not reserved; n_tokens=%u)\n", n_tokens_all);
         }
         return false;
     }
@@ -315,7 +331,7 @@ bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
     const bool is_repack = stat_moe_uses_cpu_repack.load(std::memory_order_relaxed);
     const bool is_file_mapped = argus_moe_is_file_mapped();
     double residency = 1.0;
-    if (cfg.p3_adaptive && is_file_mapped && !is_repack && argus_moe_active_layer_count() > 0) {
+    if (is_file_mapped && !is_repack && argus_moe_active_layer_count() > 0) {
         const ArgusMoeLayerResidency r = argus_moe_probe_avg_residency();
         if (r.total_pages > 0) {
             residency = static_cast<double>(r.resident_pages) / static_cast<double>(r.total_pages);
@@ -332,16 +348,74 @@ bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
         }
         return false;
     }
+
+    // Live pre-execution VRAM + Host RAM + cgroup + PSI + benefit-vs-cost admission revalidation
+    // executed BEFORE any KV/recurrent/kpool state mutation.
+    size_t free_vram = 0, total_vram = 0;
+    ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
+    const ArgusBackendCaps bcaps = argus_backend_classify_dev(cache.dev);
+
+    ArgusP3AdmissionInput adm_in{};
+    adm_in.free_vram_bytes            = free_vram;
+    adm_in.total_vram_bytes           = total_vram;
+    adm_in.buft_alignment             = cache.buft_alignment;
+    adm_in.configured_vram_margin     = cfg.vram_margin;
+    adm_in.vram_margin_explicit       = cfg.margin_explicit;
+    adm_in.p3_slot_bytes              = cache.bytes;
+    adm_in.slot0_already_backed       = (cache.slot0_buffer() != nullptr);
+    adm_in.slot1_already_backed       = (cache.buffer_slot1 != nullptr);
+    adm_in.has_async_dma              = bcaps.has_async_p3_dma;
+    adm_in.explicit_p3_buffers        = cfg.p3_buffers;
+    adm_in.n_moe_layers               = cache.n_moe_layers > 0 ? cache.n_moe_layers : argus_moe_active_layer_count();
+    adm_in.n_tokens                   = n_tokens_all;
+    adm_in.n_ubatch                   = n_ubatch;
+    adm_in.host_mem                   = argus_probe_host_memory();
+    adm_in.explicit_ram_reserve_bytes = cfg.ram_reserve_explicit ? cfg.ram_reserve_bytes : 0;
+    adm_in.moe_host_total_bytes       = argus_moe_total_host_bytes();
+    adm_in.moe_is_file_mapped         = is_file_mapped;
+    adm_in.moe_residency_frac         = residency;
+    adm_in.ple_active_bytes           = ple_active_bytes;
+    adm_in.hidden_state_staging_bytes = hidden_staging_bytes;
+    adm_in.pinned_dma_bytes           = size_t(32) << 20;
+    adm_in.temp_unrepack_bytes        = is_repack ? (size_t(16) << 20) : 0;
+
+    const ArgusP3AdmissionDecision dec = argus_evaluate_p3_admission(adm_in);
+    cache.last_admission     = dec;
+    cache.has_last_admission = true;
+
+    if (dec.plan == ARGUS_EXEC_PLAN_REJECT) {
+        std::fprintf(stderr,
+                     "ARGUS P3 REJECT (%s): free_vram=%.1f MiB (floor=%.1f MiB), eff_ram=%.1f MiB (reserve=%.1f MiB, need=%.1f MiB); aborting before state mutation\n",
+                     dec.reason.c_str(),
+                     free_vram / 1048576.0, dec.vram_floor_bytes / 1048576.0,
+                     dec.ram_effective_avail / 1048576.0, dec.ram_os_reserve / 1048576.0,
+                     dec.ram_required_bytes / 1048576.0);
+        return false;
+    }
+    if (dec.plan == ARGUS_EXEC_PLAN_BATCH_MAJOR) {
+        if (cfg.p3_log && n_tokens_all >= 64) {
+            std::fprintf(stderr,
+                         "ARGUS P3: batch-major fallback (%s; n_tokens=%u, slot=%.1f MiB, free_vram=%.1f MiB, vram_floor=%.1f MiB, eff_ram=%.1f MiB, psi=%.1f/%.1f)\n",
+                         dec.reason.c_str(), n_tokens_all, cache.bytes / 1048576.0,
+                         free_vram / 1048576.0, dec.vram_floor_bytes / 1048576.0,
+                         dec.ram_effective_avail / 1048576.0,
+                         adm_in.host_mem.psi_some_avg10, adm_in.host_mem.psi_full_avg10);
+        }
+        return false;
+    }
+
     stat_p3_engaged_calls.fetch_add(1, std::memory_order_relaxed);
     auto & tel = argus_telemetry_state();
     tel.p3_calls.fetch_add(1, std::memory_order_relaxed);
     tel.p3_tokens_total.fetch_add(n_tokens_all, std::memory_order_relaxed);
     if (cfg.p3_log) {
         std::fprintf(stderr,
-                     "ARGUS P3: batch engaged (n_tokens=%u, ubatch=%u, min_tok=%u, k=%d/%d, policy=%s, residency=%.0f%%)\n",
-                     n_tokens_all, n_ubatch, eff_min,
+                     "ARGUS P3: batch engaged (%s, bufs=%d, n_tokens=%u, ubatch=%u, min_tok=%u, k=%d/%d, policy=%s, residency=%.0f%%, free_vram=%.1f MiB, vram_floor=%.1f MiB, eff_ram=%.1f MiB)\n",
+                     dec.reason.c_str(), dec.admitted_buffers, n_tokens_all, n_ubatch, eff_min,
                      k_active > 0 ? k_active : k_default, k_default,
-                     policy, residency * 100.0);
+                     policy, residency * 100.0,
+                     free_vram / 1048576.0, dec.vram_floor_bytes / 1048576.0,
+                     dec.ram_effective_avail / 1048576.0);
     }
     return true;
 }
@@ -391,14 +465,18 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
     }
     if (!bytes) { return false; }
     bool any_repack = false;
-    for (int layer = 0; layer < n_layer && !any_repack; ++layer) {
-        for (ggml_tensor * t : argus_layer_experts(model_tensors, layer)) {
-            if (detect_repack_kind(t) != argus_unrepack_none) {
+    int moe_layer_cnt = 0;
+    for (int layer = 0; layer < n_layer; ++layer) {
+        const auto exps = argus_layer_experts(model_tensors, layer);
+        if (!exps.empty()) { ++moe_layer_cnt; }
+        for (ggml_tensor * t : exps) {
+            if (!any_repack && detect_repack_kind(t) != argus_unrepack_none) {
                 any_repack = true;
-                break;
             }
         }
     }
+    cache.n_moe_layers = moe_layer_cnt;
+    cache.buft_alignment = ggml_backend_buft_get_alignment(ggml_backend_dev_buffer_type(dev));
     stat_moe_uses_cpu_repack.store(any_repack, std::memory_order_relaxed);
     if (&cache == &fallback_p3_ctx()) {
         static std::once_flag p3_atexit_once;
@@ -426,10 +504,12 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
     const ArgusConfig cfg = cache.effective_cfg();
     size_t free_vram = 0, total_vram = 0;
     ggml_backend_dev_memory(dev, &free_vram, &total_vram);
+    const size_t transient_floor = argus_dynamic_vram_floor(
+        free_vram, total_vram, cache.buft_alignment, 1, cfg.vram_margin, cfg.margin_explicit);
     if (cfg.vram_auto && total_vram > 0) {
-        if (free_vram < bytes + cfg.vram_margin) {
-            std::fprintf(stderr, "ARGUS P3: preserving %.1f MiB VRAM margin (free %.1f MiB, need %.1f MiB): batch-major prefill\n",
-                         cfg.vram_margin / 1048576.0, free_vram / 1048576.0, (bytes + cfg.vram_margin) / 1048576.0);
+        if (free_vram < bytes + transient_floor) {
+            std::fprintf(stderr, "ARGUS P3: preserving %.1f MiB dynamic VRAM floor (free %.1f MiB, need %.1f MiB): batch-major prefill\n",
+                         transient_floor / 1048576.0, free_vram / 1048576.0, (bytes + transient_floor) / 1048576.0);
             dma_pool_release_ref(dev);
             cache.has_dma_ref = false;
             cache.dev = nullptr;
@@ -439,7 +519,8 @@ bool argus_expert_cache_reserve(const ArgusNamedTensors & model_tensors, int n_l
         cache.on_demand = true;
         tel.p3_arena_bytes.store(bytes, std::memory_order_relaxed);
         tel.p3_ready.store(true, std::memory_order_relaxed);
-        std::fprintf(stderr, "ARGUS P3: layer-major prefill, %.1f MiB on-demand expert cache\n", bytes / 1048576.0);
+        std::fprintf(stderr, "ARGUS P3: layer-major prefill, %.1f MiB on-demand expert cache (dynamic floor %.1f MiB)\n",
+                     bytes / 1048576.0, transient_floor / 1048576.0);
         return true;
     }
     cache.buffer = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), bytes);
@@ -465,7 +546,10 @@ bool argus_expert_cache_ready() {
     if (cache.on_demand && cache.dev) {
         size_t free_vram = 0, total_vram = 0;
         ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
-        return total_vram == 0 || free_vram >= cache.bytes + cache.effective_cfg().vram_margin;
+        const ArgusConfig cfg = cache.effective_cfg();
+        const size_t floor = argus_dynamic_vram_floor(
+            free_vram, total_vram, cache.buft_alignment, 1, cfg.vram_margin, cfg.margin_explicit);
+        return total_vram == 0 || free_vram >= cache.bytes + floor;
     }
     return false;
 }
@@ -501,13 +585,15 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
         tel.p3_buffers_active.store(0, std::memory_order_relaxed);
         return 0;
     }
-    // Ensure slot 0 is backed with a pre-allocation capacity check BEFORE mutating any KV/RS state.
+    // Final live VRAM revalidation right before allocation (guards concurrent contexts & runtime changes).
     if (!cache.buffer && cache.on_demand && !argus_kv_arena(cache.bytes)) {
         size_t free0 = 0, total0 = 0;
         ggml_backend_dev_memory(cache.dev, &free0, &total0);
-        const size_t need0 = cache.bytes + cfg.vram_margin;
+        const size_t floor0 = argus_dynamic_vram_floor(
+            free0, total0, cache.buft_alignment, 1, cfg.vram_margin, cfg.margin_explicit);
+        const size_t need0 = cache.bytes + floor0;
         if (total0 > 0 && free0 < need0) {
-            std::fprintf(stderr, "ARGUS P3: batch-major fallback (free %.1f MiB < slot0+margin %.1f MiB)\n",
+            std::fprintf(stderr, "ARGUS P3: batch-major fallback (free %.1f MiB < slot0+floor %.1f MiB)\n",
                          free0 / 1048576.0, need0 / 1048576.0);
             cache.p3_session_active = false;
             tel.p3_buffers_active.store(0, std::memory_order_relaxed);
@@ -522,17 +608,19 @@ int argus_expert_cache_begin_p3(ggml_backend_t compute_backend) {
         tel.p3_buffers_active.store(0, std::memory_order_relaxed);
         return 0;
     }
-    if (cfg.p3_buffers == 1) {
+    if (cfg.p3_buffers == 1 || (cache.has_last_admission && cache.last_admission.admitted_buffers < 2)) {
         return 1;
     }
 
     size_t free_vram = 0, total_vram = 0;
     ggml_backend_dev_memory(cache.dev, &free_vram, &total_vram);
-    const size_t needed = cache.bytes + cfg.vram_margin;
+    const size_t floor2 = argus_dynamic_vram_floor(
+        free_vram, total_vram, cache.buft_alignment, 2, cfg.vram_margin, cfg.margin_explicit);
+    const size_t needed = cache.bytes + floor2;
     if (total_vram > 0 && free_vram < needed) {
         if (!cache.logged_single_fallback) {
             cache.logged_single_fallback = true;
-            std::fprintf(stderr, "ARGUS P3: single-buffer fallback (free %.1f MiB < slot1+margin %.1f MiB)\n",
+            std::fprintf(stderr, "ARGUS P3: single-buffer fallback (free %.1f MiB < slot1+floor %.1f MiB)\n",
                          free_vram / 1048576.0, needed / 1048576.0);
         }
         return 1;

@@ -51,10 +51,14 @@ bool argus_p3_coalesce_enabled();
 bool argus_moe_uses_cpu_repack();
 
 // Decide whether a prompt batch of `n_tokens_all` should engage P3 GPU layer-major prefill,
-// honoring ARGUS_P3_MIN_TOKENS, fingerprint-calibrated ARGUS_P3_MIN_TOKENS_BY_K, and
-// separate CPU_REPACK vs mmap residency-aware fallback policies.
+// performing live pre-execution VRAM/RAM/cgroup/PSI admission revalidation BEFORE state mutation.
 bool argus_p3_should_engage(uint32_t n_tokens_all, uint32_t n_ubatch,
-                            int32_t k_active = 0, int32_t k_default = 0);
+                            int32_t k_active = 0, int32_t k_default = 0,
+                            size_t hidden_staging_bytes = 0, size_t ple_active_bytes = 0);
+
+// Returns true if the most recent pre-execution admission check on this context rejected BOTH
+// P3 and batch-major fallback (exhausted VRAM/RAM/cgroup budget); caller must abort before state mutation.
+bool argus_p3_last_admission_rejected(std::string * reason_out = nullptr);
 uint64_t argus_p3_engaged_calls();
 
 // Record each layer's host-resident MoE expert tensors and apply the configured madvise policy

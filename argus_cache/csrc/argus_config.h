@@ -46,7 +46,8 @@ struct ArgusConfig {
     bool adaptive_mtp = false;       // ARGUS_ADAPTIVE_MTP=1: opt-in closed-loop Adaptive MTP draft controller
     int mmap_policy = 0;             // ARGUS_MMAP_POLICY: 0=default(madv_random), 1=normal, 2=sequential
     bool dynamic_ram = true;         // ARGUS_DYNAMIC_RAM=1: elastic host MoE RAM window expanding/shrinking with MemAvailable
-    size_t ram_reserve_bytes = size_t(3456) << 20; // ARGUS_RAM_RESERVE_MIB: non-MoE RAM reserve for IDE/OS Active(file) + prefetch cushion (3.375 GiB default)
+    size_t ram_reserve_bytes = size_t(3456) << 20; // ARGUS_RAM_RESERVE_MIB: explicit host RAM reserve (dynamic 6% of RAM when unset)
+    bool ram_reserve_explicit = false;
     bool moe_split_opt = true;       // ARGUS_MOE_SPLIT_OPT: default ON (0 disables CPU MoE decode split optimization)
     bool rs_gpu_opt = true;          // ARGUS_RS_GPU_OPT: default ON (0 disables GPU recurrent state opt under -nkvo)
     bool idx_gpu_opt = true;         // ARGUS_IDX_GPU_OPT: default ON (0 disables GPU indexer KV opt under -nkvo)
@@ -331,6 +332,7 @@ inline ArgusConfig argus_get_config() {
             throw std::runtime_error("ARGUS_RAM_RESERVE_MIB must be an integer >= 512");
         }
         cfg.ram_reserve_bytes = static_cast<size_t>(val) << 20;
+        cfg.ram_reserve_explicit = true;
     }
 
     if (const char * ms = std::getenv("ARGUS_MOE_SPLIT_OPT"); ms && *ms) {
@@ -447,8 +449,8 @@ inline uint32_t argus_p3_effective_min_tokens(
 
 // Compute the phase-shared VRAM arena budget after GGML compute buffers are already reserved.
 inline size_t argus_plan_vram_budget(size_t free_vram, size_t shared_expert_bytes, const ArgusConfig & cfg,
-                                     size_t full_kv_bytes = 0) {
+                                     size_t full_kv_bytes = 0, size_t total_vram = 0, size_t buft_alignment = 256) {
     return argus_plan_hetero_vram_budget(free_vram, shared_expert_bytes, full_kv_bytes,
-                                         cfg.vram_margin, cfg.margin_explicit);
+                                         cfg.vram_margin, cfg.margin_explicit, total_vram, buft_alignment);
 }
 

@@ -10,6 +10,7 @@
 bool argus_moe_is_file_mapped();
 bool argus_moe_was_random_advised();
 int argus_moe_active_layer_count();
+size_t argus_moe_total_host_bytes();
 bool argus_moe_is_layer_overflow(int physical_layer);
 int argus_moe_open_gguf_fd();
 

@@ -1286,7 +1286,7 @@ index 426c487..e69c4b5 100644
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed..7569a69 100644
+index 8de28ed..0625da1 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,4 +1,19 @@
@@ -2022,7 +2022,7 @@ index 8de28ed..7569a69 100644
      sched_reserve();
  
      bool did_optimize = false;
-@@ -2368,8 +2924,217 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2368,8 +2924,229 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
      }
  
@@ -2049,12 +2049,24 @@ index 8de28ed..7569a69 100644
 +    } else if (cparams.argus_moe_top_k > 0 && (int32_t) cparams.argus_moe_top_k < argus_k_default) {
 +        argus_k_active = (int32_t) cparams.argus_moe_top_k;
 +    }
++    const size_t argus_hc_mult = std::max<size_t>(1u, (size_t) model.hparams.dsv4_hc_mult);
++    const size_t argus_hidden_staging_bytes =
++        (size_t) n_tokens_all * (size_t) model.hparams.n_embd * argus_hc_mult * sizeof(float);
 +    bool argus_layers =
 +        argus_model_supports_p3(model) &&
 +        (!cparams.embeddings || cparams.pooling_type == LLAMA_POOLING_TYPE_LAST) &&
 +        batch_inp.n_embd == 0 && !has_embd_row && !has_state_row &&
 +        cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT &&
-+        argus_p3_should_engage(n_tokens_all, cparams.n_ubatch, argus_k_active, argus_k_default);
++        argus_p3_should_engage(n_tokens_all, cparams.n_ubatch, argus_k_active, argus_k_default,
++                               argus_hidden_staging_bytes, 0);
++    if (!argus_layers) {
++        std::string adm_reject;
++        if (argus_p3_last_admission_rejected(&adm_reject)) {
++            LLAMA_LOG_ERROR("%s: ARGUS pre-execution admission rejected batch (%s); aborting before state mutation\n",
++                            __func__, adm_reject.c_str());
++            return -2;
++        }
++    }
 +    const bool argus_keep_tokens = model.hparams.ple_n_heads > 0;
 +    auto argus_reset_p3 = [&](bool attach_mirrors = true) {
 +        argus_pass = {};
@@ -2240,7 +2252,7 @@ index 8de28ed..7569a69 100644
  
          // count the outputs in this ubatch
          {
-@@ -2387,11 +3152,41 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2387,11 +3164,41 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
              n_outputs = n_outputs_new;
          }
  
@@ -2285,7 +2297,7 @@ index 8de28ed..7569a69 100644
              // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
              llama_pos pos_min[LLAMA_MAX_SEQ];
              for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
-@@ -2411,9 +3206,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2411,9 +3218,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  
                  LLAMA_LOG_WARN("%s: removing memory module entries for seq_id = %d, pos = [%d, +inf)\n", __func__, s, pos_min[s]);
  
@@ -2302,7 +2314,7 @@ index 8de28ed..7569a69 100644
              switch (status) {
                  case GGML_STATUS_ABORTED:      return  2;
                  case GGML_STATUS_ALLOC_FAILED: return -2;
-@@ -2448,7 +3248,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2448,7 +3260,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
              if (n_outputs) {
                  GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
                  GGML_ASSERT((n_outputs_prev + n_outputs)*n_vocab <= (int64_t) logits.size);
@@ -2324,7 +2336,7 @@ index 8de28ed..7569a69 100644
              }
          }
  
-@@ -2557,7 +3370,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2557,7 +3382,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  
          n_outputs_prev += n_outputs;
          n_tokens_prev  += ubatch.n_tokens;
@@ -2339,7 +2351,7 @@ index 8de28ed..7569a69 100644
  
      if (layer_inp_dev && ev_layer_inp_written) {
          ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
-@@ -3120,6 +3940,13 @@ llm_graph_params llama_context::graph_params(
+@@ -3120,6 +3952,13 @@ llm_graph_params llama_context::graph_params(
          /*.n_outputs   =*/ n_outputs,
          /*.cb          =*/ graph_get_cb(),
          /*.res         =*/ res,
@@ -2353,7 +2365,7 @@ index 8de28ed..7569a69 100644
      };
  }
  
-@@ -3426,6 +4253,15 @@ public:
+@@ -3426,6 +4265,15 @@ public:
          }
  
          ggml_backend_tensor_set_n(tensors.data(), base_ptr, offsets.data(), sizes.data(), data_offsets.data(), rinfos.size());
@@ -2369,7 +2381,7 @@ index 8de28ed..7569a69 100644
      }
  
      void read(void * dst, size_t size) override {
-@@ -3503,6 +4339,14 @@ class llama_io_read_file : public llama_io_read_i {
+@@ -3503,6 +4351,14 @@ class llama_io_read_file : public llama_io_read_i {
  public:
      llama_io_read_file(llama_file * f) : file(f) {}
  
@@ -2384,7 +2396,7 @@ index 8de28ed..7569a69 100644
      void read(void * dst, size_t size) override {
          file->read_raw(dst, size);
          size_read += size;
-@@ -3512,6 +4356,9 @@ public:
+@@ -3512,6 +4368,9 @@ public:
          temp_buffer.resize(size);
          read(temp_buffer.data(), size);
          ggml_backend_tensor_set(tensor, temp_buffer.data(), offset, size);
@@ -2394,7 +2406,7 @@ index 8de28ed..7569a69 100644
      }
  
      size_t n_bytes() override {
-@@ -3522,6 +4369,9 @@ private:
+@@ -3522,6 +4381,9 @@ private:
      llama_file * file;
      size_t size_read = 0;
      std::vector<uint8_t> temp_buffer;
@@ -2404,7 +2416,7 @@ index 8de28ed..7569a69 100644
  };
  
  class llama_io_write_device : public llama_io_write_i {
-@@ -3798,6 +4648,16 @@ public:
+@@ -3798,6 +4660,16 @@ public:
              ggml_free(ctx_scratch);
          }
  
@@ -2421,7 +2433,7 @@ index 8de28ed..7569a69 100644
          GGML_ASSERT(buf_size == 0);
      }
  
-@@ -5222,3 +6082,332 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
+@@ -5222,3 +6094,332 @@ llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * c
  llama_context * llama_get_ctx_other(struct llama_context * ctx) {
      return ctx->get_cparams().ctx_other;
  }

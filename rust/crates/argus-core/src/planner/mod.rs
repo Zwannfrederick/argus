@@ -181,6 +181,10 @@ pub struct PlacementPlan {
     pub kv_cache_mib: f64,
     pub recurrent_state_mib: f64,
     pub base_vram_mib: f64,
+    #[serde(default)]
+    pub persistent_vram_mib: f64,
+    #[serde(default)]
+    pub transient_p3_vram_mib: f64,
     pub estimated_idle_vram_mib: f64,
     pub estimated_peak_prefill_vram_mib: f64,
     pub remaining_idle_vram_mib: f64,
@@ -221,6 +225,11 @@ pub struct UniversalPlanRequest<'a> {
     pub is_neon_only: Option<bool>,
     /// Measurement-gated flag: Dense `CPU_REPACK` stays OFF in Safe mode until A/B/A GO.
     pub allow_dense_repack_in_safe: bool,
+    /// Optional total host/cgroup RAM (MiB) for proportional OS reserve calculation.
+    pub total_ram_mib: Option<f64>,
+    /// Optional live Linux memory PSI stall percentages (`some avg10`, `full avg10`).
+    pub ram_psi_some_avg10: Option<f64>,
+    pub ram_psi_full_avg10: Option<f64>,
 }
 
 impl<'a> Default for UniversalPlanRequest<'a> {
@@ -254,6 +263,9 @@ impl<'a> Default for UniversalPlanRequest<'a> {
             cpu_supports_repack: None,
             is_neon_only: None,
             allow_dense_repack_in_safe: false,
+            total_ram_mib: None,
+            ram_psi_some_avg10: None,
+            ram_psi_full_avg10: None,
         }
     }
 }
@@ -433,7 +445,18 @@ pub fn validate_memory_admission(
         } else {
             plan.host_weights_mib
         };
-        validate_host_ram_admission(avail_ram, effective_weights_mib, host_kv_mib, uma_vram_mib)?;
+        // Account for P3's transient pinned DMA ring (32 MiB for buf=2) without double-counting resident weights.
+        let p3_pinned_mib = if plan.p3_enabled && plan.p3_buffers >= 2 {
+            32.0
+        } else {
+            0.0
+        };
+        validate_host_ram_admission(
+            avail_ram,
+            effective_weights_mib,
+            host_kv_mib + p3_pinned_mib,
+            uma_vram_mib,
+        )?;
     }
     Ok(())
 }
