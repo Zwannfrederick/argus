@@ -10,10 +10,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
-MODELS = ROOT / "scratch" / "models" / "qwen2.5-0.5b"
-WORK = ROOT / "scratch" / "g3-m7-matrix"
-OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m7_quant_kv_dispatch.json")))
+BIN = Path(os.environ.get("ZWAAN_REF_BIN", str(ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin")))
+NATIVE_BIN = Path(os.environ.get("ZWAAN_NATIVE_BIN", str(BIN)))
+MODELS = Path(os.environ.get("ZWAAN_MODELS_DIR", str(ROOT / "scratch" / "models" / "qwen2.5-0.5b")))
+WORK = Path(os.environ.get("ZWAAN_WORK_DIR", str(ROOT / "scratch" / "g3-m7-matrix")))
+OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m7_quant_kv_dispatch.json"))))
 
 PROMPT_CSV = "840,20772,304,825,2797,11652,3170,4938,33394,13388,444,10994,3950,9471,25"
 TURN2_CSV = "4695,61938,429,304,4236,4244,25"
@@ -75,13 +76,13 @@ def main():
         nat_env = os.environ.copy()
         if disable_rot and kv in ("q8_0", "q4_0"):
             ref_env["LLAMA_ATTN_ROT_DISABLE"] = "1"
-            nat_env["ARGUS_KV_ROT_DISABLE"] = "1"
+            nat_env["ZWAAN_KV_ROT_DISABLE"] = "1"
         subprocess.run(
             [str(BIN / "argus_g3_ref_trace"), mpath, PROMPT_CSV, TURN2_CSV, str(steps), str(ngl), str(fa), kv, str(rdir)],
             check=True, env=ref_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         subprocess.run(
-            [str(BIN / "argus_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV, str(steps), str(ngl), str(fa), kv, str(ndir)],
+            [str(NATIVE_BIN / "argus_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV, str(steps), str(ngl), str(fa), kv, str(ndir)],
             check=True, env=nat_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         rt = json.loads((rdir / "trace.json").read_text())
@@ -112,7 +113,7 @@ def main():
 
     # Also verify unsupported combination rejection: Q4_0 KV + Standard attention (fa=0) MUST fail cleanly!
     bad = subprocess.run(
-        [str(BIN / "argus_g3_native_diff"), "--decode-trace",
+        [str(NATIVE_BIN / "argus_g3_native_diff"), "--decode-trace",
          str(MODELS / "qwen2.5-0.5b-instruct-q4_k_m.gguf"), PROMPT_CSV, "", "4", "99", "0", "q4_0", str(WORK / "bad_q4_std")],
         text=True, capture_output=True,
     )

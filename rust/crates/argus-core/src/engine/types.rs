@@ -18,7 +18,7 @@ impl EngineImplementation {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "" | "reference" | "ref" | "llama_ref" => Ok(Self::Reference),
-            "native" | "argus_native" => Ok(Self::Native),
+            "native" | "zwaan_native" | "argus_native" => Ok(Self::Native),
             other => Err(format!(
                 "invalid engine implementation {other:?}; expected \"reference\" or \"native\""
             )),

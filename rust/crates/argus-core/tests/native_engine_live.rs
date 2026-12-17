@@ -526,8 +526,12 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
 fn g3_native_engine_end_to_end_zero_libllama() {
     use argus_core::engine::EngineImplementation;
 
-    let Ok(model_path) = std::env::var("ARGUS_G3_NATIVE_MODEL") else {
-        eprintln!("[SKIP] Set ARGUS_G3_NATIVE_MODEL to run G3 M8 zero-libllama Rust live test");
+    let Ok(model_path) =
+        std::env::var("ZWAAN_G3_NATIVE_MODEL").or_else(|_| std::env::var("ARGUS_G3_NATIVE_MODEL"))
+    else {
+        eprintln!(
+            "[SKIP] Set ZWAAN_G3_NATIVE_MODEL (or ARGUS_G3_NATIVE_MODEL) to run G3 M8 zero-libllama Rust live test"
+        );
         return;
     };
     let engine = NativeEngine::open_with_implementation(
@@ -537,11 +541,15 @@ fn g3_native_engine_end_to_end_zero_libllama() {
             enable_timing: true,
         },
     )
-    .expect("open libargus_native_engine");
+    .expect("open libzwaan_native_engine");
 
-    // 1. Capabilities report argus_native and process memory contains ZERO libllama.so
+    // 1. Capabilities report zwaan_native (or legacy argus_native) and process memory contains ZERO libllama.so
     let caps = engine.capabilities().expect("native capabilities");
-    assert_eq!(caps.implementation_name, "argus_native");
+    assert!(
+        caps.implementation_name == "zwaan_native" || caps.implementation_name == "argus_native",
+        "unexpected native implementation_name: {}",
+        caps.implementation_name
+    );
     let maps = std::fs::read_to_string("/proc/self/maps").expect("read /proc/self/maps");
     assert!(
         !maps.contains("libllama"),

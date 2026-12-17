@@ -15,11 +15,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
-MODELS = ROOT / "scratch" / "models" / "qwen2.5-0.5b"
-GOLDEN = ROOT / "scratch" / "g3-golden"
-WORK = ROOT / "scratch" / "g3-m4-traces"
-OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m4_differential_report.json")))
+BIN = Path(os.environ.get("ZWAAN_REF_BIN", str(ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin")))
+NATIVE_BIN = Path(os.environ.get("ZWAAN_NATIVE_BIN", str(BIN)))
+MODELS = Path(os.environ.get("ZWAAN_MODELS_DIR", str(ROOT / "scratch" / "models" / "qwen2.5-0.5b")))
+GOLDEN = Path(os.environ.get("ZWAAN_GOLDEN_DIR", str(ROOT / "scratch" / "g3-golden")))
+WORK = Path(os.environ.get("ZWAAN_WORK_DIR", str(ROOT / "scratch" / "g3-m4-traces")))
+OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m4_differential_report.json"))))
 
 PROMPT_CSV = "840,20772,304,825,2797,11652,3170,4938,33394,13388,444,10994,3950,9471,25"
 # Turn-2 continuation token IDs (" Now summarize that in five words:")
@@ -107,7 +108,7 @@ def main():
         mpath = str(MODELS / fname)
         gdir = str(GOLDEN / key)
         layer_json = WORK / f"layer_diff_{key}.json"
-        run([str(BIN / "argus_g3_native_diff"), "--layer-diff", mpath, gdir, "99", "1", str(layer_json)])
+        run([str(NATIVE_BIN / "argus_g3_native_diff"), "--layer-diff", mpath, gdir, "99", "1", str(layer_json)])
         ldata = json.loads(layer_json.read_text())
 
         # Reference 128-token free-running + Turn-2 multi-turn trace
@@ -118,7 +119,7 @@ def main():
 
         # Native 128-token free-running + Turn-2 multi-turn + 128-token teacher-forced trace
         nat_dir = WORK / f"nat_{key}"
-        run([str(BIN / "argus_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV,
+        run([str(NATIVE_BIN / "argus_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV,
              "128", "99", "1", "f16", str(nat_dir), teacher_csv])
         ntrace = json.loads((nat_dir / "trace.json").read_text())
 

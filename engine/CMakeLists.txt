@@ -80,6 +80,7 @@ set_target_properties(zwaan_native_core PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH TRUE
 )
 
 add_library(zwaan_native_runtime SHARED $<TARGET_OBJECTS:zwaan_native_runtime_objs>)
@@ -91,6 +92,7 @@ set_target_properties(zwaan_native_runtime PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH TRUE
 )
 
 add_library(zwaan_native_engine SHARED $<TARGET_OBJECTS:zwaan_native_abi_objs>)
@@ -103,6 +105,7 @@ set_target_properties(zwaan_native_engine PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${ZWAAN_OUTPUT_DIR}"
     BUILD_RPATH "$ORIGIN"
     INSTALL_RPATH "$ORIGIN"
+    BUILD_WITH_INSTALL_RPATH TRUE
 )
 
 # ---------- Legacy ARGUS Compatibility Shared Libraries (transition) ----------

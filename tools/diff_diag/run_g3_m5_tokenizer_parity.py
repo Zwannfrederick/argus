@@ -12,10 +12,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
-MODEL = ROOT / "scratch" / "models" / "qwen2.5-0.5b" / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
-WORK = ROOT / "scratch" / "g3-m5-tok"
-OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m5_tokenizer_parity.json")))
+BIN = Path(os.environ.get("ZWAAN_REF_BIN", str(ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin")))
+NATIVE_BIN = Path(os.environ.get("ZWAAN_NATIVE_BIN", str(BIN)))
+MODELS = Path(os.environ.get("ZWAAN_MODELS_DIR", str(ROOT / "scratch" / "models" / "qwen2.5-0.5b")))
+MODEL = MODELS / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+WORK = Path(os.environ.get("ZWAAN_WORK_DIR", str(ROOT / "scratch" / "g3-m5-tok")))
+OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m5_tokenizer_parity.json"))))
 
 CORPUS = [
     ("golden_en_prompt", 0, "Explain in one clear sentence why memory bandwidth limits LLM token generation:"),
@@ -53,7 +55,7 @@ def main():
 
     nat_json = WORK / "native.json"
     ref_json = WORK / "ref.json"
-    subprocess.run([str(BIN / "test_argus_g3_m5_tokenizer"), str(MODEL), str(corpus_file), str(nat_json)], check=True)
+    subprocess.run([str(NATIVE_BIN / "test_argus_g3_m5_tokenizer"), str(MODEL), str(corpus_file), str(nat_json)], check=True)
     subprocess.run([str(BIN / "argus_g3_ref_tokenize"), str(MODEL), str(corpus_file), str(ref_json)], check=True)
 
     nat = json.loads(nat_json.read_text())
