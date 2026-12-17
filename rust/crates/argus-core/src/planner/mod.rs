@@ -437,8 +437,15 @@ pub fn build_resource_budget(
     } else {
         0.0
     };
-    let alloc_overhead_mib = (plan.estimated_idle_vram_mib - gpu_weights_mib - plan.kv_cache_mib - plan.recurrent_state_mib)
-        .max(if plan.mode == PlacementMode::CpuOnly { 64.0 } else { 128.0 });
+    let alloc_overhead_mib = (plan.estimated_idle_vram_mib
+        - gpu_weights_mib
+        - plan.kv_cache_mib
+        - plan.recurrent_state_mib)
+        .max(if plan.mode == PlacementMode::CpuOnly {
+            64.0
+        } else {
+            128.0
+        });
     let os_reserve_mib = if is_uma {
         dynamic_os_ram_reserve_mib(req.total_ram_mib, resident_host_mib + gpu_weights_mib)
     } else {
@@ -490,7 +497,13 @@ pub fn validate_host_ram_admission(
     host_kv_mib: f64,
     uma_vram_mib: f64,
 ) -> Result<()> {
-    validate_host_ram_admission_with_total(avail_ram_mib, host_weights_mib, host_kv_mib, uma_vram_mib, None)
+    validate_host_ram_admission_with_total(
+        avail_ram_mib,
+        host_weights_mib,
+        host_kv_mib,
+        uma_vram_mib,
+        None,
+    )
 }
 
 pub fn validate_host_ram_admission_with_total(

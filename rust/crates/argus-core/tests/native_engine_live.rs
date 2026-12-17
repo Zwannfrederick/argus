@@ -60,7 +60,10 @@ fn live_native_engine_lifecycle_cancel_and_concurrency() {
 
     // Nonexistent path returns clean Native error (no crash / exception leak).
     let err = engine
-        .load_model(PathBuf::from("/nonexistent/model.gguf").as_path(), &ModelParams::default())
+        .load_model(
+            PathBuf::from("/nonexistent/model.gguf").as_path(),
+            &ModelParams::default(),
+        )
         .err()
         .expect("missing file should error");
     assert!(matches!(err, EngineError::Native { .. }));
@@ -278,7 +281,11 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         )
         .expect("load model");
     let toks = model
-        .tokenize("Calibration beacon ZETA-4092. Repeat the beacon:", true, false)
+        .tokenize(
+            "Calibration beacon ZETA-4092. Repeat the beacon:",
+            true,
+            false,
+        )
         .expect("tokenize");
     assert!(toks.len() >= 8);
 
@@ -329,7 +336,9 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         let mut ctx_swa = model
             .create_context(&cp_swa)
             .expect("32K SWA context must fit cleanly with cp.swa_full=false");
-        ctx_swa.eval_prefill(0, &toks, 0, true).expect("32K SWA prefill");
+        ctx_swa
+            .eval_prefill(0, &toks, 0, true)
+            .expect("32K SWA prefill");
         let _tok = ctx_swa
             .sample_next(-1, &SamplingParams::default(), &[])
             .expect("32K SWA sample");
@@ -339,7 +348,11 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
     let vram_before_migrate = engine
         .discover_devices()
         .ok()
-        .and_then(|ds| ds.into_iter().find(|d| d.total_vram_bytes > 0).map(|d| d.free_vram_bytes))
+        .and_then(|ds| {
+            ds.into_iter()
+                .find(|d| d.total_vram_bytes > 0)
+                .map(|d| d.free_vram_bytes)
+        })
         .unwrap_or(0);
 
     let cp_mig = ContextParams {
@@ -373,7 +386,10 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         ctx.eval_decode(0, tok, toks_t1.len() as i32, true)
             .expect("T1 decode");
         let gen2 = ctx.logits_view(-1).expect("T1 logits2").generation();
-        assert!(gen2 > gen1, "logits generation did not advance: {gen1} -> {gen2}");
+        assert!(
+            gen2 > gen1,
+            "logits generation did not advance: {gen1} -> {gen2}"
+        );
         ctx.reset().expect("T1 reset");
         (ctx, tok, top_val)
     })
@@ -401,13 +417,17 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         }
 
         let mut ctx = migrated_ctx;
-        ctx.eval_prefill(0, &toks_t2, 0, true).expect("T2 migrated prefill");
+        ctx.eval_prefill(0, &toks_t2, 0, true)
+            .expect("T2 migrated prefill");
         let (t2_tok, t2_top_val) = {
             let v = ctx.logits_view(-1).expect("T2 logits");
             let t = v.argmax().expect("T2 argmax");
             (t, v.as_slice()[t as usize])
         };
-        assert_eq!(t2_tok, baseline_tok, "cross-thread migrated greedy token diverged");
+        assert_eq!(
+            t2_tok, baseline_tok,
+            "cross-thread migrated greedy token diverged"
+        );
         assert!(
             (t2_top_val - baseline_logits_top).abs() < 1e-3,
             "cross-thread migrated top logit diverged: {t2_top_val} vs {baseline_logits_top}"
@@ -463,10 +483,15 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
     let vram_after_migrate = engine
         .discover_devices()
         .ok()
-        .and_then(|ds| ds.into_iter().find(|d| d.total_vram_bytes > 0).map(|d| d.free_vram_bytes))
+        .and_then(|ds| {
+            ds.into_iter()
+                .find(|d| d.total_vram_bytes > 0)
+                .map(|d| d.free_vram_bytes)
+        })
         .unwrap_or(0);
     if vram_before_migrate > 0 && vram_after_migrate > 0 {
-        let delta_mib = (vram_before_migrate as i64 - vram_after_migrate as i64).abs() as f64 / 1_048_576.0;
+        let delta_mib =
+            (vram_before_migrate as i64 - vram_after_migrate as i64).abs() as f64 / 1_048_576.0;
         assert!(
             delta_mib < 64.0,
             "migrated context teardown leaked VRAM: delta={delta_mib:.1} MiB"
@@ -557,10 +582,14 @@ fn g3_native_engine_end_to_end_zero_libllama() {
     assert!(info.has_chat_template);
 
     let prompt = "Explain in one clear sentence why memory bandwidth limits LLM token generation:";
-    let toks = model.tokenize(prompt, true, false).expect("native tokenize");
+    let toks = model
+        .tokenize(prompt, true, false)
+        .expect("native tokenize");
     assert_eq!(
         toks,
-        vec![840, 20772, 304, 825, 2797, 11652, 3170, 4938, 33394, 13388, 444, 10994, 3950, 9471, 25]
+        vec![
+            840, 20772, 304, 825, 2797, 11652, 3170, 4938, 33394, 13388, 444, 10994, 3950, 9471, 25
+        ]
     );
 
     let cp = ContextParams {
@@ -604,14 +633,22 @@ fn g3_native_engine_end_to_end_zero_libllama() {
         let mut c = ctx;
         let mut cur = tok0;
         for pos in (toks.len() as i32..).take(5) {
-            c.eval_decode(0, cur, pos, true).expect("migrated native decode");
+            c.eval_decode(0, cur, pos, true)
+                .expect("migrated native decode");
             cur = c
                 .sample_next(-1, &SamplingParams::default(), &[])
                 .expect("migrated native sample");
         }
-        assert_eq!(c.kv_seq_pos_max(0).expect("pos_max"), (toks.len() as i32) + 4);
-        c.kv_rollback(0, toks.len() as i32, -1).expect("tail rollback");
-        assert_eq!(c.kv_seq_pos_max(0).expect("pos_max after rollback"), (toks.len() as i32) - 1);
+        assert_eq!(
+            c.kv_seq_pos_max(0).expect("pos_max"),
+            (toks.len() as i32) + 4
+        );
+        c.kv_rollback(0, toks.len() as i32, -1)
+            .expect("tail rollback");
+        assert_eq!(
+            c.kv_seq_pos_max(0).expect("pos_max after rollback"),
+            (toks.len() as i32) - 1
+        );
         c
     })
     .join()

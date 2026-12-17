@@ -236,7 +236,9 @@ impl GpuTelemetry {
         if let Some(raw) = identity_hint.map(str::trim).filter(|s| !s.is_empty()) {
             let norm_bus = normalize_pci_bus_id(raw);
             if let Some(found) = self.gpus.iter().find(|g| {
-                g.uuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(raw))
+                g.uuid
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(raw))
                     || normalize_pci_bus_id(&g.bus_id) == norm_bus
             }) {
                 return Some(found);
@@ -280,7 +282,9 @@ pub fn deduplicate_gpu_devices(devices: Vec<GpuDeviceMetrics>) -> Vec<GpuDeviceM
                     prev.supported_backends.push(b);
                 }
             }
-            if dev.backend != GpuBackendKind::CpuOnly && !prev.supported_backends.contains(&dev.backend) {
+            if dev.backend != GpuBackendKind::CpuOnly
+                && !prev.supported_backends.contains(&dev.backend)
+            {
                 prev.supported_backends.push(dev.backend);
             }
             // Prefer the richer backend (Cuda < Rocm < Vulkan in enum order) and live VRAM numbers.
@@ -376,7 +380,10 @@ pub fn read_cgroup_v2_memory_from(
                                 })
                             })
                             .unwrap_or(0);
-                        let avail = lim.saturating_sub(cur).saturating_add(inactive_file).min(lim);
+                        let avail = lim
+                            .saturating_sub(cur)
+                            .saturating_add(inactive_file)
+                            .min(lim);
                         if strictest_limit.is_none_or(|prev| lim < prev) {
                             strictest_limit = Some(lim);
                             strictest_avail = Some(avail);
@@ -960,13 +967,20 @@ mod tests {
         };
         // Put iGPU first to prove selection never depends on enumeration order index 0.
         let dedup = deduplicate_gpu_devices(vec![igpu, vulkan_dup, cuda_view]);
-        assert_eq!(dedup.len(), 2, "CUDA+Vulkan views of 0000:01:00.0 must merge into 1 physical GPU");
+        assert_eq!(
+            dedup.len(),
+            2,
+            "CUDA+Vulkan views of 0000:01:00.0 must merge into 1 physical GPU"
+        );
         let dgpu = dedup.iter().find(|g| g.bus_id == "0000:01:00.0").unwrap();
         assert_eq!(dgpu.backend, GpuBackendKind::Cuda);
         assert!(dgpu.supported_backends.contains(&GpuBackendKind::Cuda));
         assert!(dgpu.supported_backends.contains(&GpuBackendKind::Vulkan));
         assert_eq!(dgpu.uuid.as_deref(), Some("GPU-1111-2222"));
-        assert!((dgpu.total_mib - 4096.0).abs() < 0.1, "VRAM must never be double-counted");
+        assert!(
+            (dgpu.total_mib - 4096.0).abs() < 0.1,
+            "VRAM must never be double-counted"
+        );
 
         let tel = GpuTelemetry {
             available: true,

@@ -447,7 +447,8 @@ fn plan_launch_once(
         .is_some_and(|s| s.contains("draft-mtp"));
 
     let live_ram = free_ram_mib.is_none().then(read_ram_metrics).flatten();
-    let effective_free_ram_mib = free_ram_mib.or_else(|| live_ram.as_ref().map(|r| r.effective_available_mib()));
+    let effective_free_ram_mib =
+        free_ram_mib.or_else(|| live_ram.as_ref().map(|r| r.effective_available_mib()));
     let mut placement = plan_universal_placement(
         layout,
         &UniversalPlanRequest {

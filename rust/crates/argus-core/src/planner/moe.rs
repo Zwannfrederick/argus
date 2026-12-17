@@ -391,7 +391,11 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
 
     if n_cpu_moe.unwrap_or(0) < 2 && p3_buffers == 2 {
         // Fewer than 2 host MoE layers cannot overlap layer L compute with layer L+1 DMA; avoid wasting slot1 VRAM.
-        p3_buffers = if p3_enabled && n_cpu_moe.unwrap_or(0) >= 1 { 1 } else { 0 };
+        p3_buffers = if p3_enabled && n_cpu_moe.unwrap_or(0) >= 1 {
+            1
+        } else {
+            0
+        };
     }
     let p3_active = p3_enabled && p3_buffers > 0 && n_cpu_moe.unwrap_or(1) > 0;
     let p3_extra_vram = if p3_active && p3_buffers == 2 {

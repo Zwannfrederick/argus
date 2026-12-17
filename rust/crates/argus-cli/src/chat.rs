@@ -353,10 +353,7 @@ pub fn run_chat_inprocess(
     ) {
         Ok(e) => e,
         Err(e) => {
-            eprintln!(
-                "{} yüklenemedi: {e}",
-                implementation.as_str()
-            );
+            eprintln!("{} yüklenemedi: {e}", implementation.as_str());
             return 1;
         }
     };

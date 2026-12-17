@@ -590,7 +590,8 @@ async fn main() {
                 std::process::exit(1);
             }
             if eff_engine == "inprocess" && url.is_none() {
-                let model_path = model.or_else(|| cfg.llama_server_model.clone().map(PathBuf::from));
+                let model_path =
+                    model.or_else(|| cfg.llama_server_model.clone().map(PathBuf::from));
                 chat::run_chat_inprocess(
                     &cfg,
                     eff_impl,

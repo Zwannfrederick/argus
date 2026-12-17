@@ -15,10 +15,10 @@ use argus_core::command::{default_cpu_threads, plan_llama_server_launch};
 use argus_core::config::{ArgusConfig, AUTO_NUM_CTX};
 use argus_core::engine::ffi::ARGUS_CAP_P3_LAYER_MAJOR;
 use argus_core::engine::{
-    CancelToken, ChatMessage, ContextParams, EngineCapabilities, EngineError,
-    EngineImplementation, EngineParams, EngineStatus, EngineTelemetry, KvDtype, LazyMode,
-    LoadMode, ModelInfo, ModelParams, NativeContext, NativeEngine, NativeModel, PrefillMode,
-    SamplingParams, StreamTextFilter,
+    CancelToken, ChatMessage, ContextParams, EngineCapabilities, EngineError, EngineImplementation,
+    EngineParams, EngineStatus, EngineTelemetry, KvDtype, LazyMode, LoadMode, ModelInfo,
+    ModelParams, NativeContext, NativeEngine, NativeModel, PrefillMode, SamplingParams,
+    StreamTextFilter,
 };
 use argus_core::hw_discovery::GpuBackendKind;
 use argus_core::planner::PlacementMode;
@@ -306,11 +306,7 @@ impl InProcessRuntime {
 
     /// Execute a single completion/chat generation directly against `NativeContext`,
     /// streaming deltas to `tx` and guaranteeing DMA drain + rollback / recreation on abort.
-    pub async fn run_generation(
-        &self,
-        req: GenerationRequest,
-        tx: mpsc::Sender<GenerationEvent>,
-    ) {
+    pub async fn run_generation(&self, req: GenerationRequest, tx: mpsc::Sender<GenerationEvent>) {
         let mut guard = self.loaded.lock().await;
         let Some(mut state) = guard.take() else {
             let _ = tx
@@ -579,8 +575,8 @@ fn resolve_inprocess_params(
         .map(|g| g.bus_id.clone())
         .filter(|s| !s.is_empty());
 
-    let lp = plan_llama_server_launch(cfg, gpu, free_ram_mib, repo_root)
-        .map_err(|e| e.to_string())?;
+    let lp =
+        plan_llama_server_launch(cfg, gpu, free_ram_mib, repo_root).map_err(|e| e.to_string())?;
     let eff_ctx = lp
         .effective_memory_config
         .as_ref()
@@ -662,14 +658,14 @@ fn resolve_inprocess_params(
             mp.tensor_overrides = pl.tensor_overrides;
         }
         cp.kv_offload = pl.kv_offload;
-        cp.prefill_mode = if pl.p3_enabled && (caps.capability_flags & ARGUS_CAP_P3_LAYER_MAJOR) != 0
-        {
-            PrefillMode::LayerMajorP3
-        } else if pl.mode == PlacementMode::HeteroMoe && !pl.p3_enabled {
-            PrefillMode::BatchMajor
-        } else {
-            PrefillMode::Auto
-        };
+        cp.prefill_mode =
+            if pl.p3_enabled && (caps.capability_flags & ARGUS_CAP_P3_LAYER_MAJOR) != 0 {
+                PrefillMode::LayerMajorP3
+            } else if pl.mode == PlacementMode::HeteroMoe && !pl.p3_enabled {
+                PrefillMode::BatchMajor
+            } else {
+                PrefillMode::Auto
+            };
         if cp.p3_buffers == 0 {
             cp.p3_buffers = u32::from(pl.p3_buffers);
         }

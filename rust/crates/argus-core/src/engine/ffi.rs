@@ -231,11 +231,15 @@ pub struct ArgusEngineSymbols {
     pub status_name: unsafe extern "C" fn(argus_status_t) -> *const c_char,
     pub last_error_message: unsafe extern "C" fn() -> *const c_char,
     pub clear_last_error: unsafe extern "C" fn(),
-    pub engine_create:
-        unsafe extern "C" fn(*const argus_engine_params_t, *mut *mut argus_engine_t) -> argus_status_t,
+    pub engine_create: unsafe extern "C" fn(
+        *const argus_engine_params_t,
+        *mut *mut argus_engine_t,
+    ) -> argus_status_t,
     pub engine_free: unsafe extern "C" fn(*mut argus_engine_t),
-    pub engine_get_capabilities:
-        unsafe extern "C" fn(*const argus_engine_t, *mut argus_engine_capabilities_t) -> argus_status_t,
+    pub engine_get_capabilities: unsafe extern "C" fn(
+        *const argus_engine_t,
+        *mut argus_engine_capabilities_t,
+    ) -> argus_status_t,
     pub engine_discover_devices: unsafe extern "C" fn(
         *const argus_engine_t,
         *mut argus_device_info_t,
