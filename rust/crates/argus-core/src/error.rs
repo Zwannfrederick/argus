@@ -27,4 +27,7 @@ pub enum ArgusError {
 
     #[error("incompatible model or adapter: {0}")]
     Incompatible(String),
+
+    #[error(transparent)]
+    Engine(#[from] crate::engine::EngineError),
 }

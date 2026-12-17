@@ -1,0 +1,907 @@
+//! Safe RAII Rust bindings over `include/argus_engine.h` (`libargus_engine.so`).
+//!
+//! Ownership & Lifetime Guarantees:
+//! - Drop order enforced via `Arc`: `NativeContext` -> `NativeModel` -> `NativeEngine` -> `_lib`.
+//! - `NativeEngine` and `NativeModel` are `Send + Sync`.
+//! - `NativeContext` is `Send` and explicitly `!Sync` (single-owner execution per context).
+//! - `LogitsView<'ctx>` borrows `&'ctx NativeContext`, so Rust's borrow checker statically
+//!   prevents calling any `&mut self` eval/reset/rollback/drop while logits are borrowed.
+//! - `CancelToken` is `Clone + Send + Sync` and clears its context pointer under a mutex on
+//!   `NativeContext::drop`, eliminating cancel/drop use-after-free races.
+
+pub mod ffi;
+pub mod types;
+
+use std::cell::Cell;
+use std::ffi::{CStr, CString, c_char};
+use std::marker::PhantomData;
+use std::mem::size_of;
+use std::path::Path;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ffi::{ARGUS_ENGINE_ABI_VERSION, ArgusEngineSymbols};
+pub use types::{
+    BackendKind, ChatMessage, ContextParams, DeviceInfo, DeviceKind, EngineCapabilities,
+    EngineError, EngineParams, EngineStatus, EngineTelemetry, KvDtype, LazyMode, LoadMode,
+    ModelInfo, ModelParams, PrefillMode, SamplingParams, StreamTextFilter,
+};
+
+pub type EngineResult<T> = std::result::Result<T, EngineError>;
+
+struct EngineInner {
+    raw: NonNull<ffi::argus_engine_t>,
+    syms: ArgusEngineSymbols,
+}
+
+// SAFETY: `argus_engine_t` is documented thread-safe for concurrent discovery and model loads.
+unsafe impl Send for EngineInner {}
+unsafe impl Sync for EngineInner {}
+
+impl Drop for EngineInner {
+    fn drop(&mut self) {
+        // SAFETY: `self.raw` is owned exclusively by `EngineInner`, freed before `self.syms._lib`.
+        unsafe { (self.syms.engine_free)(self.raw.as_ptr()) };
+    }
+}
+
+struct ModelInner {
+    raw: NonNull<ffi::argus_model_t>,
+    engine: Arc<EngineInner>,
+}
+
+// SAFETY: `argus_model_t` is immutable after load and safe for read-sharing across contexts.
+unsafe impl Send for ModelInner {}
+unsafe impl Sync for ModelInner {}
+
+impl Drop for ModelInner {
+    fn drop(&mut self) {
+        // SAFETY: `self.raw` is freed while `self.engine` (and `_lib`) is still alive.
+        unsafe { (self.engine.syms.model_free)(self.raw.as_ptr()) };
+    }
+}
+
+struct CancelState {
+    cancelled: AtomicBool,
+    handle: Mutex<Option<NonNull<ffi::argus_context_t>>>,
+    engine: Arc<EngineInner>,
+}
+
+// SAFETY: `argus_context_cancel` and `argus_context_reset_cancel` are lock-free atomic operations
+// safe from any thread while `handle` is still `Some` (cleared before `argus_context_free`).
+unsafe impl Send for CancelState {}
+unsafe impl Sync for CancelState {}
+
+/// Thread-safe, UAF-proof cancellation handle for an active `NativeContext`.
+#[derive(Clone)]
+pub struct CancelToken {
+    state: Arc<CancelState>,
+}
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.state.cancelled.store(true, Ordering::Release);
+        let guard = self.state.handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ptr) = *guard {
+            unsafe { (self.state.engine.syms.context_cancel)(ptr.as_ptr()) };
+        }
+    }
+
+    pub fn reset(&self) {
+        self.state.cancelled.store(false, Ordering::Release);
+        let guard = self.state.handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ptr) = *guard {
+            unsafe { (self.state.engine.syms.context_reset_cancel)(ptr.as_ptr()) };
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.state.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// Top-level native engine runtime handle (`Send + Sync`).
+#[derive(Clone)]
+pub struct NativeEngine {
+    inner: Arc<EngineInner>,
+}
+
+impl NativeEngine {
+    pub fn open(params: &EngineParams) -> EngineResult<Self> {
+        Self::open_internal(None, params)
+    }
+
+    pub fn open_from_path(lib_path: &Path, params: &EngineParams) -> EngineResult<Self> {
+        Self::open_internal(Some(lib_path), params)
+    }
+
+    fn open_internal(lib_path: Option<&Path>, params: &EngineParams) -> EngineResult<Self> {
+        let syms = ArgusEngineSymbols::load(lib_path).map_err(EngineError::LibraryLoad)?;
+        let mut raw_params = unsafe { (syms.engine_default_params)() };
+        raw_params.quiet_logs = params.quiet_logs;
+        raw_params.enable_timing = params.enable_timing;
+
+        let mut raw: *mut ffi::argus_engine_t = ptr::null_mut();
+        let st = unsafe { (syms.engine_create)(&raw_params, &mut raw) };
+        check_status(&syms, st)?;
+        let raw = NonNull::new(raw).ok_or_else(|| EngineError::Native {
+            status: EngineStatus::InternalError,
+            message: "argus_engine_create returned NULL handle with OK status".to_string(),
+        })?;
+        Ok(Self {
+            inner: Arc::new(EngineInner { raw, syms }),
+        })
+    }
+
+    pub fn library_path(&self) -> &Path {
+        &self.inner.syms.loaded_path
+    }
+
+    pub fn abi_version(&self) -> u32 {
+        unsafe { (self.inner.syms.engine_abi_version)() }
+    }
+
+    pub fn capabilities(&self) -> EngineResult<EngineCapabilities> {
+        let mut caps = ffi::argus_engine_capabilities_t {
+            struct_size: size_of::<ffi::argus_engine_capabilities_t>() as u32,
+            abi_version: ARGUS_ENGINE_ABI_VERSION,
+            capability_flags: 0,
+            _pad: 0,
+            implementation_name: [0; 64],
+            backend_name: [0; 32],
+        };
+        let st = unsafe {
+            (self.inner.syms.engine_get_capabilities)(self.inner.raw.as_ptr(), &mut caps)
+        };
+        check_status(&self.inner.syms, st)?;
+        Ok(EngineCapabilities {
+            capability_flags: caps.capability_flags,
+            implementation_name: cstr_buf(&caps.implementation_name),
+            backend_name: cstr_buf(&caps.backend_name),
+        })
+    }
+
+    pub fn discover_devices(&self) -> EngineResult<Vec<DeviceInfo>> {
+        let mut count: usize = 0;
+        let st = unsafe {
+            (self.inner.syms.engine_discover_devices)(
+                self.inner.raw.as_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut count,
+            )
+        };
+        check_status(&self.inner.syms, st)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut raw_devs = vec![
+            ffi::argus_device_info_t {
+                struct_size: size_of::<ffi::argus_device_info_t>() as u32,
+                abi_version: ARGUS_ENGINE_ABI_VERSION,
+                device_kind: 0,
+                backend_kind: 0,
+                supports_async: false,
+                supports_events: false,
+                supports_pinned_host: false,
+                supports_p3_async_dma: false,
+                free_vram_bytes: 0,
+                total_vram_bytes: 0,
+                pci_bus_id: [0; 32],
+                name: [0; 128],
+            };
+            count
+        ];
+        let mut written = count;
+        let st = unsafe {
+            (self.inner.syms.engine_discover_devices)(
+                self.inner.raw.as_ptr(),
+                raw_devs.as_mut_ptr(),
+                raw_devs.len(),
+                &mut written,
+            )
+        };
+        check_status(&self.inner.syms, st)?;
+        let n = written.min(raw_devs.len());
+        Ok(raw_devs[..n]
+            .iter()
+            .map(|d| DeviceInfo {
+                device_kind: match d.device_kind {
+                    1 => DeviceKind::DiscreteGpu,
+                    2 => DeviceKind::IntegratedUma,
+                    _ => DeviceKind::Cpu,
+                },
+                backend_kind: match d.backend_kind {
+                    0 => BackendKind::Cpu,
+                    1 => BackendKind::Cuda,
+                    2 => BackendKind::Rocm,
+                    3 => BackendKind::Vulkan,
+                    4 => BackendKind::Metal,
+                    _ => BackendKind::Unknown,
+                },
+                supports_async: d.supports_async,
+                supports_events: d.supports_events,
+                supports_pinned_host: d.supports_pinned_host,
+                supports_p3_async_dma: d.supports_p3_async_dma,
+                free_vram_bytes: d.free_vram_bytes,
+                total_vram_bytes: d.total_vram_bytes,
+                pci_bus_id: cstr_buf(&d.pci_bus_id),
+                name: cstr_buf(&d.name),
+            })
+            .collect())
+    }
+
+    pub fn load_model(&self, path: &Path, params: &ModelParams) -> EngineResult<NativeModel> {
+        let c_path = to_cstring(&path.to_string_lossy())?;
+        let c_pci = match &params.pci_bus_id {
+            Some(s) if !s.trim().is_empty() => Some(to_cstring(s)?),
+            _ => None,
+        };
+        let c_overrides: Vec<CString> = params
+            .tensor_overrides
+            .iter()
+            .map(|s| to_cstring(s))
+            .collect::<EngineResult<_>>()?;
+        let override_ptrs: Vec<*const c_char> = c_overrides.iter().map(|s| s.as_ptr()).collect();
+
+        let mut raw_params = unsafe { (self.inner.syms.model_default_params)() };
+        raw_params.n_gpu_layers = params.n_gpu_layers;
+        raw_params.n_cpu_moe = params.n_cpu_moe;
+        raw_params.load_mode = params.load_mode as u32;
+        raw_params.lazy_mode = params.lazy_mode as u32;
+        raw_params.no_host = params.no_host;
+        raw_params.use_mlock = params.use_mlock;
+        raw_params.pci_bus_id = c_pci.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        raw_params.tensor_overrides = if override_ptrs.is_empty() {
+            ptr::null()
+        } else {
+            override_ptrs.as_ptr()
+        };
+        raw_params.n_tensor_overrides = override_ptrs.len();
+
+        let mut raw_model: *mut ffi::argus_model_t = ptr::null_mut();
+        let st = unsafe {
+            (self.inner.syms.model_load)(
+                self.inner.raw.as_ptr(),
+                c_path.as_ptr(),
+                &raw_params,
+                &mut raw_model,
+            )
+        };
+        check_status(&self.inner.syms, st)?;
+        let raw = NonNull::new(raw_model).ok_or_else(|| EngineError::Native {
+            status: EngineStatus::InternalError,
+            message: "argus_model_load returned NULL handle with OK status".to_string(),
+        })?;
+        Ok(NativeModel {
+            inner: Arc::new(ModelInner {
+                raw,
+                engine: Arc::clone(&self.inner),
+            }),
+        })
+    }
+}
+
+/// Immutable loaded model handle (`Send + Sync`), shareable across independent contexts.
+#[derive(Clone)]
+pub struct NativeModel {
+    inner: Arc<ModelInner>,
+}
+
+impl NativeModel {
+    fn syms(&self) -> &ArgusEngineSymbols {
+        &self.inner.engine.syms
+    }
+
+    pub fn info(&self) -> EngineResult<ModelInfo> {
+        let mut raw = ffi::argus_model_info_t {
+            struct_size: size_of::<ffi::argus_model_info_t>() as u32,
+            abi_version: ARGUS_ENGINE_ABI_VERSION,
+            vocab_size: 0,
+            n_layers: 0,
+            n_embd: 0,
+            n_ctx_train: 0,
+            n_experts: 0,
+            n_experts_used: 0,
+            bos_token: -1,
+            eos_token: -1,
+            has_chat_template: false,
+            has_recurrent_state: false,
+            has_sparse_indexer: false,
+            has_per_layer_embd: false,
+            model_size_bytes: 0,
+            arch_name: [0; 64],
+        };
+        let st = unsafe { (self.syms().model_get_info)(self.inner.raw.as_ptr(), &mut raw) };
+        check_status(self.syms(), st)?;
+        Ok(ModelInfo {
+            vocab_size: raw.vocab_size,
+            n_layers: raw.n_layers,
+            n_embd: raw.n_embd,
+            n_ctx_train: raw.n_ctx_train,
+            n_experts: raw.n_experts,
+            n_experts_used: raw.n_experts_used,
+            bos_token: raw.bos_token,
+            eos_token: raw.eos_token,
+            has_chat_template: raw.has_chat_template,
+            has_recurrent_state: raw.has_recurrent_state,
+            has_sparse_indexer: raw.has_sparse_indexer,
+            has_per_layer_embd: raw.has_per_layer_embd,
+            model_size_bytes: raw.model_size_bytes,
+            arch_name: cstr_buf(&raw.arch_name),
+        })
+    }
+
+    pub fn create_context(&self, params: &ContextParams) -> EngineResult<NativeContext> {
+        let c_pci = match &params.pci_bus_id {
+            Some(s) if !s.trim().is_empty() => Some(to_cstring(s)?),
+            _ => None,
+        };
+        let c_curve = match &params.p3_min_tokens_by_k {
+            Some(s) if !s.trim().is_empty() => Some(to_cstring(s)?),
+            _ => None,
+        };
+
+        let mut raw_params = unsafe { (self.syms().context_default_params)() };
+        raw_params.n_ctx = params.n_ctx;
+        raw_params.n_batch = params.n_batch;
+        raw_params.n_ubatch = params.n_ubatch;
+        raw_params.n_seq_max = params.n_seq_max;
+        raw_params.n_threads = params.n_threads;
+        raw_params.n_threads_batch = params.n_threads_batch;
+        raw_params.kv_offload = params.kv_offload;
+        raw_params.flash_attn = params.flash_attn;
+        raw_params.force_ubatch = params.force_ubatch;
+        raw_params.p3_log = params.p3_log;
+        raw_params.kv_type_k = params.kv_type_k as u32;
+        raw_params.kv_type_v = params.kv_type_v as u32;
+        raw_params.prefill_mode = params.prefill_mode as u32;
+        raw_params.p3_buffers = params.p3_buffers;
+        raw_params.p3_min_tokens = params.p3_min_tokens;
+        raw_params.p3_chunk_mib = params.p3_chunk_mib;
+        raw_params.vram_margin_bytes = params.vram_margin_bytes;
+        raw_params.ram_reserve_bytes = params.ram_reserve_bytes;
+        raw_params.argus_auto = params.argus_auto;
+        raw_params.dynamic_ram = params.dynamic_ram;
+        raw_params.rs_gpu_opt = params.rs_gpu_opt;
+        raw_params.idx_gpu_opt = params.idx_gpu_opt;
+        raw_params.moe_split_opt = params.moe_split_opt;
+        raw_params.adaptive_mtp = params.adaptive_mtp;
+        raw_params.pci_bus_id = c_pci.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        raw_params.p3_min_tokens_by_k = c_curve.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+
+        let mut raw_ctx: *mut ffi::argus_context_t = ptr::null_mut();
+        let st = unsafe {
+            (self.syms().context_create)(self.inner.raw.as_ptr(), &raw_params, &mut raw_ctx)
+        };
+        check_status(self.syms(), st)?;
+        let raw = NonNull::new(raw_ctx).ok_or_else(|| EngineError::Native {
+            status: EngineStatus::InternalError,
+            message: "argus_context_create returned NULL handle with OK status".to_string(),
+        })?;
+        let cancel = Arc::new(CancelState {
+            cancelled: AtomicBool::new(false),
+            handle: Mutex::new(Some(raw)),
+            engine: Arc::clone(&self.inner.engine),
+        });
+        Ok(NativeContext {
+            raw,
+            model: Arc::clone(&self.inner),
+            cancel,
+            _not_sync: PhantomData,
+        })
+    }
+
+    pub fn tokenize(
+        &self,
+        text: &str,
+        add_special: bool,
+        parse_special: bool,
+    ) -> EngineResult<Vec<i32>> {
+        let mut needed: usize = 0;
+        let st = unsafe {
+            (self.syms().tokenize)(
+                self.inner.raw.as_ptr(),
+                text.as_ptr() as *const c_char,
+                text.len(),
+                add_special,
+                parse_special,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if EngineStatus::from_raw(st) == EngineStatus::Ok && needed == 0 {
+            return Ok(Vec::new());
+        }
+        if EngineStatus::from_raw(st) != EngineStatus::BufferTooSmall {
+            check_status(self.syms(), st)?;
+        }
+        let mut out = vec![0i32; needed];
+        let mut written: usize = 0;
+        let st = unsafe {
+            (self.syms().tokenize)(
+                self.inner.raw.as_ptr(),
+                text.as_ptr() as *const c_char,
+                text.len(),
+                add_special,
+                parse_special,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut written,
+            )
+        };
+        check_status(self.syms(), st)?;
+        out.truncate(written);
+        Ok(out)
+    }
+
+    pub fn token_to_piece_bytes(&self, token: i32, special: bool) -> EngineResult<Vec<u8>> {
+        let mut stack_buf = [0u8; 64];
+        let mut len: usize = 0;
+        let st = unsafe {
+            (self.syms().token_to_piece)(
+                self.inner.raw.as_ptr(),
+                token,
+                special,
+                stack_buf.as_mut_ptr() as *mut c_char,
+                stack_buf.len(),
+                &mut len,
+            )
+        };
+        if EngineStatus::from_raw(st) == EngineStatus::Ok {
+            return Ok(stack_buf[..len].to_vec());
+        }
+        if EngineStatus::from_raw(st) != EngineStatus::BufferTooSmall {
+            check_status(self.syms(), st)?;
+        }
+        let mut heap_buf = vec![0u8; len];
+        let mut written: usize = 0;
+        let st = unsafe {
+            (self.syms().token_to_piece)(
+                self.inner.raw.as_ptr(),
+                token,
+                special,
+                heap_buf.as_mut_ptr() as *mut c_char,
+                heap_buf.len(),
+                &mut written,
+            )
+        };
+        check_status(self.syms(), st)?;
+        heap_buf.truncate(written);
+        Ok(heap_buf)
+    }
+
+    pub fn detokenize(
+        &self,
+        tokens: &[i32],
+        remove_special: bool,
+        unparse_special: bool,
+    ) -> EngineResult<String> {
+        let mut needed: usize = 0;
+        let st = unsafe {
+            (self.syms().detokenize)(
+                self.inner.raw.as_ptr(),
+                tokens.as_ptr(),
+                tokens.len(),
+                remove_special,
+                unparse_special,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if EngineStatus::from_raw(st) == EngineStatus::Ok && needed == 0 {
+            return Ok(String::new());
+        }
+        if EngineStatus::from_raw(st) != EngineStatus::BufferTooSmall {
+            check_status(self.syms(), st)?;
+        }
+        let mut buf = vec![0u8; needed];
+        let mut written: usize = 0;
+        let st = unsafe {
+            (self.syms().detokenize)(
+                self.inner.raw.as_ptr(),
+                tokens.as_ptr(),
+                tokens.len(),
+                remove_special,
+                unparse_special,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len(),
+                &mut written,
+            )
+        };
+        check_status(self.syms(), st)?;
+        buf.truncate(written);
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    pub fn is_eog(&self, token: i32) -> bool {
+        unsafe { (self.syms().token_is_eog)(self.inner.raw.as_ptr(), token) }
+    }
+
+    pub fn apply_chat_template(
+        &self,
+        tmpl_override: Option<&str>,
+        messages: &[ChatMessage],
+        add_assistant: bool,
+    ) -> EngineResult<String> {
+        let c_tmpl = match tmpl_override {
+            Some(s) if !s.is_empty() => Some(to_cstring(s)?),
+            _ => None,
+        };
+        let c_msgs: Vec<(CString, CString)> = messages
+            .iter()
+            .map(|m| Ok((to_cstring(&m.role)?, to_cstring(&m.content)?)))
+            .collect::<EngineResult<_>>()?;
+        let raw_msgs: Vec<ffi::argus_chat_message_t> = c_msgs
+            .iter()
+            .map(|(r, c)| ffi::argus_chat_message_t {
+                role: r.as_ptr(),
+                content: c.as_ptr(),
+            })
+            .collect();
+
+        let mut needed: usize = 0;
+        let st = unsafe {
+            (self.syms().apply_chat_template)(
+                self.inner.raw.as_ptr(),
+                c_tmpl.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                raw_msgs.as_ptr(),
+                raw_msgs.len(),
+                add_assistant,
+                ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if EngineStatus::from_raw(st) != EngineStatus::BufferTooSmall
+            && EngineStatus::from_raw(st) != EngineStatus::Ok
+        {
+            check_status(self.syms(), st)?;
+        }
+        let mut buf = vec![0u8; needed + 1];
+        let mut written: usize = 0;
+        let st = unsafe {
+            (self.syms().apply_chat_template)(
+                self.inner.raw.as_ptr(),
+                c_tmpl.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                raw_msgs.as_ptr(),
+                raw_msgs.len(),
+                add_assistant,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len(),
+                &mut written,
+            )
+        };
+        check_status(self.syms(), st)?;
+        buf.truncate(written);
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
+
+/// Zero-copy borrowed logits slice tied at compile time to `&'ctx NativeContext`.
+pub struct LogitsView<'ctx> {
+    data: &'ctx [f32],
+    generation: u64,
+}
+
+impl<'ctx> LogitsView<'ctx> {
+    pub fn as_slice(&self) -> &'ctx [f32] {
+        self.data
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn argmax(&self) -> Option<i32> {
+        let mut best_i = 0usize;
+        let mut best_v = *self.data.first()?;
+        for (i, &v) in self.data.iter().enumerate().skip(1) {
+            if v > best_v {
+                best_v = v;
+                best_i = i;
+            }
+        }
+        Some(best_i as i32)
+    }
+}
+
+/// Mutable execution context handle (`Send`, explicitly `!Sync`).
+pub struct NativeContext {
+    raw: NonNull<ffi::argus_context_t>,
+    model: Arc<ModelInner>,
+    cancel: Arc<CancelState>,
+    // Prevents `Sync` so concurrent threads cannot alias mutable context operations.
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+// SAFETY: A context may be moved across threads (e.g., into `tokio::task::spawn_blocking`)
+// as long as only one thread executes on it at a time (`!Sync` enforces this).
+unsafe impl Send for NativeContext {}
+
+impl Drop for NativeContext {
+    fn drop(&mut self) {
+        // Clear cancel handle FIRST so no concurrent `CancelToken::cancel()` can race `free`.
+        {
+            let mut guard = self.cancel.handle.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = None;
+        }
+        unsafe { (self.model.engine.syms.context_free)(self.raw.as_ptr()) };
+    }
+}
+
+impl NativeContext {
+    fn syms(&self) -> &ArgusEngineSymbols {
+        &self.model.engine.syms
+    }
+
+    pub fn cancel_token(&self) -> CancelToken {
+        CancelToken {
+            state: Arc::clone(&self.cancel),
+        }
+    }
+
+    pub fn is_invalid(&self) -> bool {
+        unsafe { (self.syms().context_is_invalid)(self.raw.as_ptr()) }
+    }
+
+    pub fn reset(&mut self) -> EngineResult<()> {
+        self.cancel.cancelled.store(false, Ordering::Release);
+        let st = unsafe { (self.syms().context_reset)(self.raw.as_ptr()) };
+        check_status(self.syms(), st)
+    }
+
+    pub fn kv_rollback(&mut self, seq_id: i32, pos_min: i32, pos_max: i32) -> EngineResult<()> {
+        let st =
+            unsafe { (self.syms().kv_rollback)(self.raw.as_ptr(), seq_id, pos_min, pos_max) };
+        check_status(self.syms(), st)
+    }
+
+    pub fn kv_seq_pos_max(&self, seq_id: i32) -> EngineResult<i32> {
+        let mut out_pos: i32 = -1;
+        let st = unsafe { (self.syms().kv_seq_pos_max)(self.raw.as_ptr(), seq_id, &mut out_pos) };
+        check_status(self.syms(), st)?;
+        Ok(out_pos)
+    }
+
+    pub fn eval_prefill(
+        &mut self,
+        seq_id: i32,
+        tokens: &[i32],
+        pos_start: i32,
+        compute_last_logits: bool,
+    ) -> EngineResult<()> {
+        let st = unsafe {
+            (self.syms().eval_prefill)(
+                self.raw.as_ptr(),
+                seq_id,
+                tokens.as_ptr(),
+                tokens.len(),
+                pos_start,
+                compute_last_logits,
+            )
+        };
+        check_status(self.syms(), st)
+    }
+
+    pub fn eval_decode(
+        &mut self,
+        seq_id: i32,
+        token: i32,
+        pos: i32,
+        compute_logits: bool,
+    ) -> EngineResult<()> {
+        let st = unsafe {
+            (self.syms().eval_decode)(self.raw.as_ptr(), seq_id, token, pos, compute_logits)
+        };
+        check_status(self.syms(), st)
+    }
+
+    pub fn eval_batch(
+        &mut self,
+        tokens: &[i32],
+        positions: &[i32],
+        seq_ids: Option<&[i32]>,
+        logits_mask: Option<&[u8]>,
+    ) -> EngineResult<()> {
+        if tokens.len() != positions.len()
+            || seq_ids.is_some_and(|s| s.len() != tokens.len())
+            || logits_mask.is_some_and(|m| m.len() != tokens.len())
+        {
+            return Err(EngineError::Native {
+                status: EngineStatus::InvalidArgument,
+                message: "eval_batch slice lengths must match".to_string(),
+            });
+        }
+        let view = ffi::argus_batch_view_t {
+            struct_size: size_of::<ffi::argus_batch_view_t>() as u32,
+            abi_version: ARGUS_ENGINE_ABI_VERSION,
+            tokens: tokens.as_ptr(),
+            positions: positions.as_ptr(),
+            seq_ids: seq_ids.map_or(ptr::null(), |s| s.as_ptr()),
+            logits_mask: logits_mask.map_or(ptr::null(), |m| m.as_ptr()),
+            n_tokens: tokens.len(),
+        };
+        let st = unsafe { (self.syms().eval_batch)(self.raw.as_ptr(), &view) };
+        check_status(self.syms(), st)
+    }
+
+    /// Borrow zero-copy output logits (`output_index = -1` for the last computed output).
+    pub fn logits_view<'ctx>(&'ctx self, output_index: i32) -> EngineResult<LogitsView<'ctx>> {
+        let mut view = ffi::argus_logits_view_t {
+            struct_size: size_of::<ffi::argus_logits_view_t>() as u32,
+            abi_version: ARGUS_ENGINE_ABI_VERSION,
+            data: ptr::null(),
+            vocab_size: 0,
+            _pad: 0,
+            generation: 0,
+        };
+        let st = unsafe {
+            (self.syms().context_get_logits_view)(self.raw.as_ptr(), output_index, &mut view)
+        };
+        check_status(self.syms(), st)?;
+        if view.data.is_null() || view.vocab_size <= 0 {
+            return Err(EngineError::Native {
+                status: EngineStatus::InternalError,
+                message: "native logits view returned NULL or empty vocab".to_string(),
+            });
+        }
+        // SAFETY: `view.data` is engine-owned and remains valid until the next `&mut self` call;
+        // tying the slice lifetime to `&'ctx self` statically prevents mutation while borrowed.
+        let slice = unsafe { std::slice::from_raw_parts(view.data, view.vocab_size as usize) };
+        Ok(LogitsView {
+            data: slice,
+            generation: view.generation,
+        })
+    }
+
+    pub fn sample_next(
+        &mut self,
+        output_index: i32,
+        params: &SamplingParams,
+        recent_tokens: &[i32],
+    ) -> EngineResult<i32> {
+        let raw_params = ffi::argus_sampling_params_t {
+            struct_size: size_of::<ffi::argus_sampling_params_t>() as u32,
+            abi_version: ARGUS_ENGINE_ABI_VERSION,
+            temperature: params.temperature,
+            top_k: params.top_k,
+            top_p: params.top_p,
+            min_p: params.min_p,
+            repeat_penalty: params.repeat_penalty,
+            repeat_last_n: params.repeat_last_n,
+            seed: params.seed,
+            _pad: 0,
+        };
+        let mut out_tok: i32 = 0;
+        let st = unsafe {
+            (self.syms().sample_next)(
+                self.raw.as_ptr(),
+                output_index,
+                &raw_params,
+                if recent_tokens.is_empty() {
+                    ptr::null()
+                } else {
+                    recent_tokens.as_ptr()
+                },
+                recent_tokens.len(),
+                &mut out_tok,
+            )
+        };
+        check_status(self.syms(), st)?;
+        Ok(out_tok)
+    }
+
+    pub fn telemetry(&self) -> EngineResult<EngineTelemetry> {
+        let mut raw = ffi::argus_telemetry_t {
+            struct_size: size_of::<ffi::argus_telemetry_t>() as u32,
+            abi_version: ARGUS_ENGINE_ABI_VERSION,
+            eval_prefill_calls: 0,
+            eval_decode_calls: 0,
+            tokens_prefilled: 0,
+            tokens_decoded: 0,
+            last_eval_us: 0,
+            last_logits_view_us: 0,
+            last_cancel_us: 0,
+            kv_mirror_cells: 0,
+            kv_total_cells: 0,
+            p3_calls: 0,
+            p3_arena_bytes: 0,
+            p3_buffers_active: 0,
+            p3_ready: false,
+            context_invalid: false,
+            _pad: [0; 2],
+            vram_free_bytes: 0,
+            vram_total_bytes: 0,
+        };
+        let st = unsafe { (self.syms().context_get_telemetry)(self.raw.as_ptr(), &mut raw) };
+        check_status(self.syms(), st)?;
+        Ok(EngineTelemetry {
+            eval_prefill_calls: raw.eval_prefill_calls,
+            eval_decode_calls: raw.eval_decode_calls,
+            tokens_prefilled: raw.tokens_prefilled,
+            tokens_decoded: raw.tokens_decoded,
+            last_eval_us: raw.last_eval_us,
+            last_logits_view_us: raw.last_logits_view_us,
+            last_cancel_us: raw.last_cancel_us,
+            kv_mirror_cells: raw.kv_mirror_cells,
+            kv_total_cells: raw.kv_total_cells,
+            p3_calls: raw.p3_calls,
+            p3_arena_bytes: raw.p3_arena_bytes,
+            p3_buffers_active: raw.p3_buffers_active,
+            p3_ready: raw.p3_ready,
+            context_invalid: raw.context_invalid,
+            vram_free_bytes: raw.vram_free_bytes,
+            vram_total_bytes: raw.vram_total_bytes,
+        })
+    }
+}
+
+fn check_status(syms: &ArgusEngineSymbols, raw_status: ffi::argus_status_t) -> EngineResult<()> {
+    let status = EngineStatus::from_raw(raw_status);
+    if status == EngineStatus::Ok {
+        return Ok(());
+    }
+    let msg_ptr = unsafe { (syms.last_error_message)() };
+    let message = if !msg_ptr.is_null() {
+        unsafe { CStr::from_ptr(msg_ptr) }
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        format!("{:?}", status)
+    };
+    Err(EngineError::Native { status, message })
+}
+
+fn to_cstring(s: &str) -> EngineResult<CString> {
+    CString::new(s).map_err(|_| EngineError::InvalidString(s.to_string()))
+}
+
+fn cstr_buf(buf: &[c_char]) -> String {
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+
+    #[test]
+    fn thread_safety_traits_match_contract() {
+        assert_send::<NativeEngine>();
+        assert_sync::<NativeEngine>();
+        assert_send::<NativeModel>();
+        assert_sync::<NativeModel>();
+        assert_send::<CancelToken>();
+        assert_sync::<CancelToken>();
+        assert_send::<NativeContext>();
+    }
+
+    #[test]
+    fn stream_text_filter_handles_utf8_and_stop_sequences() {
+        let mut f = StreamTextFilter::new(vec!["<turn|>".to_string(), "\nUser:".to_string()]);
+        // Split a 3-byte UTF-8 Turkish character 'ğ' (0xC4 0x9F) across two token pieces.
+        assert_eq!(f.push_bytes(b"Sa\xc4"), "Sa");
+        assert_eq!(f.push_bytes(b"\x9flam "), "ğlam ");
+        // Partial stop prefix held back until resolved.
+        assert_eq!(f.push_bytes(b"ok<tu"), "ok");
+        assert_eq!(f.push_bytes(b"rn|>extra"), "");
+        assert!(f.is_stopped());
+        assert_eq!(f.finish(), "");
+
+        let mut f2 = StreamTextFilter::new(vec!["STOP".to_string()]);
+        assert_eq!(f2.push_bytes(b"hello ST"), "hello ");
+        assert_eq!(f2.push_bytes(b"AR"), "STAR");
+        assert_eq!(f2.finish(), "");
+    }
+}

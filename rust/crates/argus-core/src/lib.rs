@@ -2,6 +2,7 @@ pub mod calibration;
 pub mod capabilities;
 pub mod command;
 pub mod config;
+pub mod engine;
 pub mod error;
 pub mod gguf;
 mod gguf_reader;

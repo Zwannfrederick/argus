@@ -1,0 +1,494 @@
+//! Raw `#[repr(C)]` FFI bindings and dynamic loader for `include/argus_engine.h`.
+//! Zero `llama_*` or `ggml_*` types exist anywhere in this module.
+#![allow(non_camel_case_types)]
+
+use std::ffi::{c_char, c_void};
+use std::path::{Path, PathBuf};
+
+use libloading::Library;
+
+pub const ARGUS_ENGINE_ABI_VERSION: u32 = 1;
+
+pub const ARGUS_CAP_P3_LAYER_MAJOR: u32 = 1 << 0;
+pub const ARGUS_CAP_P3_ASYNC_DMA: u32 = 1 << 1;
+pub const ARGUS_CAP_KV_HOST_MIRROR: u32 = 1 << 2;
+pub const ARGUS_CAP_FLASH_ATTN: u32 = 1 << 3;
+pub const ARGUS_CAP_TOKENIZER: u32 = 1 << 4;
+pub const ARGUS_CAP_CHAT_TEMPLATE: u32 = 1 << 5;
+pub const ARGUS_CAP_ADAPTIVE_MTP: u32 = 1 << 6;
+pub const ARGUS_CAP_VOC_GATE: u32 = 1 << 7;
+pub const ARGUS_CAP_MID_PREFILL_ABORT: u32 = 1 << 8;
+
+#[repr(C)]
+pub struct argus_engine_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct argus_model_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct argus_context_t {
+    _private: [u8; 0],
+}
+
+pub type argus_token_t = i32;
+pub type argus_pos_t = i32;
+pub type argus_seq_id_t = i32;
+pub type argus_status_t = i32;
+pub type argus_abort_callback_fn = Option<unsafe extern "C" fn(*mut c_void) -> bool>;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_engine_params_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub quiet_logs: bool,
+    pub enable_timing: bool,
+    pub _pad: [u8; 2],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_engine_capabilities_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub capability_flags: u32,
+    pub _pad: u32,
+    pub implementation_name: [c_char; 64],
+    pub backend_name: [c_char; 32],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_device_info_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub device_kind: u32,
+    pub backend_kind: u32,
+    pub supports_async: bool,
+    pub supports_events: bool,
+    pub supports_pinned_host: bool,
+    pub supports_p3_async_dma: bool,
+    pub free_vram_bytes: u64,
+    pub total_vram_bytes: u64,
+    pub pci_bus_id: [c_char; 32],
+    pub name: [c_char; 128],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_model_params_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub n_gpu_layers: i32,
+    pub n_cpu_moe: i32,
+    pub load_mode: u32,
+    pub lazy_mode: u32,
+    pub no_host: bool,
+    pub use_mlock: bool,
+    pub _pad: [u8; 2],
+    pub pci_bus_id: *const c_char,
+    pub tensor_overrides: *const *const c_char,
+    pub n_tensor_overrides: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_model_info_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub vocab_size: i32,
+    pub n_layers: i32,
+    pub n_embd: i32,
+    pub n_ctx_train: i32,
+    pub n_experts: i32,
+    pub n_experts_used: i32,
+    pub bos_token: i32,
+    pub eos_token: i32,
+    pub has_chat_template: bool,
+    pub has_recurrent_state: bool,
+    pub has_sparse_indexer: bool,
+    pub has_per_layer_embd: bool,
+    pub model_size_bytes: u64,
+    pub arch_name: [c_char; 64],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_context_params_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub n_ctx: u32,
+    pub n_batch: u32,
+    pub n_ubatch: u32,
+    pub n_seq_max: u32,
+    pub n_threads: i32,
+    pub n_threads_batch: i32,
+    pub kv_offload: bool,
+    pub flash_attn: bool,
+    pub force_ubatch: bool,
+    pub p3_log: bool,
+    pub kv_type_k: u32,
+    pub kv_type_v: u32,
+    pub prefill_mode: u32,
+    pub p3_buffers: u32,
+    pub p3_min_tokens: u32,
+    pub p3_chunk_mib: u32,
+    pub vram_margin_bytes: u64,
+    pub ram_reserve_bytes: u64,
+    pub argus_auto: bool,
+    pub dynamic_ram: bool,
+    pub rs_gpu_opt: bool,
+    pub idx_gpu_opt: bool,
+    pub moe_split_opt: bool,
+    pub adaptive_mtp: bool,
+    pub _pad: [u8; 2],
+    pub pci_bus_id: *const c_char,
+    pub p3_min_tokens_by_k: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_batch_view_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub tokens: *const argus_token_t,
+    pub positions: *const argus_pos_t,
+    pub seq_ids: *const argus_seq_id_t,
+    pub logits_mask: *const u8,
+    pub n_tokens: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_logits_view_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub data: *const f32,
+    pub vocab_size: i32,
+    pub _pad: u32,
+    pub generation: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_sampling_params_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub temperature: f32,
+    pub top_k: i32,
+    pub top_p: f32,
+    pub min_p: f32,
+    pub repeat_penalty: f32,
+    pub repeat_last_n: i32,
+    pub seed: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_chat_message_t {
+    pub role: *const c_char,
+    pub content: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct argus_telemetry_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub eval_prefill_calls: u64,
+    pub eval_decode_calls: u64,
+    pub tokens_prefilled: u64,
+    pub tokens_decoded: u64,
+    pub last_eval_us: u64,
+    pub last_logits_view_us: u64,
+    pub last_cancel_us: u64,
+    pub kv_mirror_cells: u64,
+    pub kv_total_cells: u64,
+    pub p3_calls: u64,
+    pub p3_arena_bytes: u64,
+    pub p3_buffers_active: i32,
+    pub p3_ready: bool,
+    pub context_invalid: bool,
+    pub _pad: [u8; 2],
+    pub vram_free_bytes: u64,
+    pub vram_total_bytes: u64,
+}
+
+/// Resolved raw C ABI function pointers kept alive alongside `_lib`.
+pub struct ArgusEngineSymbols {
+    pub engine_default_params: unsafe extern "C" fn() -> argus_engine_params_t,
+    pub model_default_params: unsafe extern "C" fn() -> argus_model_params_t,
+    pub context_default_params: unsafe extern "C" fn() -> argus_context_params_t,
+    pub sampling_default_params: unsafe extern "C" fn() -> argus_sampling_params_t,
+    pub engine_abi_version: unsafe extern "C" fn() -> u32,
+    pub status_name: unsafe extern "C" fn(argus_status_t) -> *const c_char,
+    pub last_error_message: unsafe extern "C" fn() -> *const c_char,
+    pub clear_last_error: unsafe extern "C" fn(),
+    pub engine_create:
+        unsafe extern "C" fn(*const argus_engine_params_t, *mut *mut argus_engine_t) -> argus_status_t,
+    pub engine_free: unsafe extern "C" fn(*mut argus_engine_t),
+    pub engine_get_capabilities:
+        unsafe extern "C" fn(*const argus_engine_t, *mut argus_engine_capabilities_t) -> argus_status_t,
+    pub engine_discover_devices: unsafe extern "C" fn(
+        *const argus_engine_t,
+        *mut argus_device_info_t,
+        usize,
+        *mut usize,
+    ) -> argus_status_t,
+    pub model_load: unsafe extern "C" fn(
+        *mut argus_engine_t,
+        *const c_char,
+        *const argus_model_params_t,
+        *mut *mut argus_model_t,
+    ) -> argus_status_t,
+    pub model_free: unsafe extern "C" fn(*mut argus_model_t),
+    pub model_get_info:
+        unsafe extern "C" fn(*const argus_model_t, *mut argus_model_info_t) -> argus_status_t,
+    pub context_create: unsafe extern "C" fn(
+        *mut argus_model_t,
+        *const argus_context_params_t,
+        *mut *mut argus_context_t,
+    ) -> argus_status_t,
+    pub context_free: unsafe extern "C" fn(*mut argus_context_t),
+    pub context_is_invalid: unsafe extern "C" fn(*const argus_context_t) -> bool,
+    pub context_reset: unsafe extern "C" fn(*mut argus_context_t) -> argus_status_t,
+    pub context_cancel: unsafe extern "C" fn(*mut argus_context_t),
+    pub context_reset_cancel: unsafe extern "C" fn(*mut argus_context_t),
+    pub context_set_abort_callback: unsafe extern "C" fn(
+        *mut argus_context_t,
+        argus_abort_callback_fn,
+        *mut c_void,
+    ) -> argus_status_t,
+    pub kv_rollback: unsafe extern "C" fn(
+        *mut argus_context_t,
+        argus_seq_id_t,
+        argus_pos_t,
+        argus_pos_t,
+    ) -> argus_status_t,
+    pub kv_seq_pos_max: unsafe extern "C" fn(
+        *const argus_context_t,
+        argus_seq_id_t,
+        *mut argus_pos_t,
+    ) -> argus_status_t,
+    pub eval_prefill: unsafe extern "C" fn(
+        *mut argus_context_t,
+        argus_seq_id_t,
+        *const argus_token_t,
+        usize,
+        argus_pos_t,
+        bool,
+    ) -> argus_status_t,
+    pub eval_decode: unsafe extern "C" fn(
+        *mut argus_context_t,
+        argus_seq_id_t,
+        argus_token_t,
+        argus_pos_t,
+        bool,
+    ) -> argus_status_t,
+    pub eval_batch:
+        unsafe extern "C" fn(*mut argus_context_t, *const argus_batch_view_t) -> argus_status_t,
+    pub context_get_logits_view: unsafe extern "C" fn(
+        *const argus_context_t,
+        i32,
+        *mut argus_logits_view_t,
+    ) -> argus_status_t,
+    pub sample_next: unsafe extern "C" fn(
+        *mut argus_context_t,
+        i32,
+        *const argus_sampling_params_t,
+        *const argus_token_t,
+        usize,
+        *mut argus_token_t,
+    ) -> argus_status_t,
+    pub context_get_telemetry:
+        unsafe extern "C" fn(*const argus_context_t, *mut argus_telemetry_t) -> argus_status_t,
+    pub tokenize: unsafe extern "C" fn(
+        *const argus_model_t,
+        *const c_char,
+        usize,
+        bool,
+        bool,
+        *mut argus_token_t,
+        usize,
+        *mut usize,
+    ) -> argus_status_t,
+    pub token_to_piece: unsafe extern "C" fn(
+        *const argus_model_t,
+        argus_token_t,
+        bool,
+        *mut c_char,
+        usize,
+        *mut usize,
+    ) -> argus_status_t,
+    pub detokenize: unsafe extern "C" fn(
+        *const argus_model_t,
+        *const argus_token_t,
+        usize,
+        bool,
+        bool,
+        *mut c_char,
+        usize,
+        *mut usize,
+    ) -> argus_status_t,
+    pub token_is_eog: unsafe extern "C" fn(*const argus_model_t, argus_token_t) -> bool,
+    pub apply_chat_template: unsafe extern "C" fn(
+        *const argus_model_t,
+        *const c_char,
+        *const argus_chat_message_t,
+        usize,
+        bool,
+        *mut c_char,
+        usize,
+        *mut usize,
+    ) -> argus_status_t,
+    pub loaded_path: PathBuf,
+    // Kept last so `_lib` is dropped only after parent struct drop calls `argus_engine_free`.
+    _lib: Library,
+}
+
+// Safety: `ArgusEngineSymbols` holds immutable function pointers into a loaded shared library.
+unsafe impl Send for ArgusEngineSymbols {}
+unsafe impl Sync for ArgusEngineSymbols {}
+
+impl ArgusEngineSymbols {
+    pub fn load(explicit_path: Option<&Path>) -> Result<Self, String> {
+        let candidates = candidate_library_paths(explicit_path);
+        let mut errors = Vec::new();
+        for cand in candidates {
+            // SAFETY: loading `libargus_engine` whose exported symbols strictly match
+            // `include/argus_engine.h` (verified against `argus_engine_abi_version()` below).
+            match unsafe { Library::new(&cand) } {
+                Ok(lib) => match Self::resolve(lib, cand.clone()) {
+                    Ok(syms) => return Ok(syms),
+                    Err(e) => errors.push(format!("{}: {}", cand.display(), e)),
+                },
+                Err(e) => errors.push(format!("{}: {}", cand.display(), e)),
+            }
+        }
+        Err(format!(
+            "failed to load libargus_engine (set ARGUS_ENGINE_LIB to override): {}",
+            errors.join(" | ")
+        ))
+    }
+
+    fn resolve(lib: Library, loaded_path: PathBuf) -> Result<Self, String> {
+        macro_rules! sym {
+            ($name:literal) => {{
+                // SAFETY: symbol names and signatures are checked against ABI v1.
+                *unsafe { lib.get($name) }
+                    .map_err(|e| format!("missing symbol {}: {}", String::from_utf8_lossy($name), e))?
+            }};
+        }
+        let engine_abi_version: unsafe extern "C" fn() -> u32 = sym!(b"argus_engine_abi_version\0");
+        let abi = unsafe { engine_abi_version() };
+        if abi != ARGUS_ENGINE_ABI_VERSION {
+            return Err(format!(
+                "ABI version mismatch: library reports v{}, Rust expects v{}",
+                abi, ARGUS_ENGINE_ABI_VERSION
+            ));
+        }
+
+        Ok(Self {
+            engine_default_params: sym!(b"argus_engine_default_params\0"),
+            model_default_params: sym!(b"argus_model_default_params\0"),
+            context_default_params: sym!(b"argus_context_default_params\0"),
+            sampling_default_params: sym!(b"argus_sampling_default_params\0"),
+            engine_abi_version,
+            status_name: sym!(b"argus_status_name\0"),
+            last_error_message: sym!(b"argus_last_error_message\0"),
+            clear_last_error: sym!(b"argus_clear_last_error\0"),
+            engine_create: sym!(b"argus_engine_create\0"),
+            engine_free: sym!(b"argus_engine_free\0"),
+            engine_get_capabilities: sym!(b"argus_engine_get_capabilities\0"),
+            engine_discover_devices: sym!(b"argus_engine_discover_devices\0"),
+            model_load: sym!(b"argus_model_load\0"),
+            model_free: sym!(b"argus_model_free\0"),
+            model_get_info: sym!(b"argus_model_get_info\0"),
+            context_create: sym!(b"argus_context_create\0"),
+            context_free: sym!(b"argus_context_free\0"),
+            context_is_invalid: sym!(b"argus_context_is_invalid\0"),
+            context_reset: sym!(b"argus_context_reset\0"),
+            context_cancel: sym!(b"argus_context_cancel\0"),
+            context_reset_cancel: sym!(b"argus_context_reset_cancel\0"),
+            context_set_abort_callback: sym!(b"argus_context_set_abort_callback\0"),
+            kv_rollback: sym!(b"argus_kv_rollback\0"),
+            kv_seq_pos_max: sym!(b"argus_kv_seq_pos_max\0"),
+            eval_prefill: sym!(b"argus_eval_prefill\0"),
+            eval_decode: sym!(b"argus_eval_decode\0"),
+            eval_batch: sym!(b"argus_eval_batch\0"),
+            context_get_logits_view: sym!(b"argus_context_get_logits_view\0"),
+            sample_next: sym!(b"argus_sample_next\0"),
+            context_get_telemetry: sym!(b"argus_context_get_telemetry\0"),
+            tokenize: sym!(b"argus_tokenize\0"),
+            token_to_piece: sym!(b"argus_token_to_piece\0"),
+            detokenize: sym!(b"argus_detokenize\0"),
+            token_is_eog: sym!(b"argus_token_is_eog\0"),
+            apply_chat_template: sym!(b"argus_apply_chat_template\0"),
+            loaded_path,
+            _lib: lib,
+        })
+    }
+}
+
+pub fn candidate_library_paths(explicit_path: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(p) = explicit_path {
+        return vec![p.to_path_buf()];
+    }
+    let mut out = Vec::new();
+    if let Ok(env_path) = std::env::var("ARGUS_ENGINE_LIB") {
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            out.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("libargus_engine.so"));
+            out.push(dir.join("libargus_engine.so.1"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for base in cwd.ancestors().take(6) {
+            for rel in [
+                "scratch/llama.cpp-v240/build-cuda/bin/libargus_engine.so",
+                "scratch/llama.cpp-v240/build/bin/libargus_engine.so",
+                "build/libargus_engine.so",
+            ] {
+                let p = base.join(rel);
+                if p.exists() && !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out.push(PathBuf::from("libargus_engine.so.1"));
+    out.push(PathBuf::from("libargus_engine.so"));
+    out
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use std::mem::size_of;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn pod_struct_sizes_match_c_abi() {
+        assert_eq!(size_of::<argus_engine_params_t>(), 12);
+        assert_eq!(size_of::<argus_engine_capabilities_t>(), 112);
+        assert_eq!(size_of::<argus_device_info_t>(), 200);
+        assert_eq!(size_of::<argus_model_params_t>(), 56);
+        assert_eq!(size_of::<argus_model_info_t>(), 120);
+        assert_eq!(size_of::<argus_context_params_t>(), 104);
+        assert_eq!(size_of::<argus_batch_view_t>(), 48);
+        assert_eq!(size_of::<argus_logits_view_t>(), 32);
+        assert_eq!(size_of::<argus_sampling_params_t>(), 40);
+        assert_eq!(size_of::<argus_chat_message_t>(), 16);
+        assert_eq!(size_of::<argus_telemetry_t>(), 120);
+    }
+}
