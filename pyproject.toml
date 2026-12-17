@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "argus_cache"
-version = "2.6.0"
-description = "ARGUS: General-purpose hardware-adaptive inference runtime for Dense, MoE, Hybrid, SSM, and Embedding models — Rust control plane, auto-tuner, OpenAI gateway, C++/CUDA libargus, and zero-dependency Python SDK"
+name = "zwaan-inference"
+version = "3.0.0.dev0"
+description = "Zwaan Inference: Hardware-adaptive LLM inference engine built with Rust, C++ and CUDA. Native GGUF execution, heterogeneous memory management, and zero-dependency Python SDK."
 readme = "README.md"
 authors = [
     { name = "Muhammed Emin Çelik" }
@@ -30,43 +30,42 @@ classifiers = [
     "Environment :: GPU :: NVIDIA CUDA",
 ]
 keywords = [
+    "llm",
+    "inference",
+    "inference-engine",
     "llm-inference",
-    "adaptive-runtime",
-    "hardware-auto-tuning",
-    "dense-llm",
-    "mixture-of-experts",
-    "moe",
-    "ssm",
-    "rwkv",
-    "embeddings",
-    "llama-cpp",
-    "gguf",
-    "lora",
-    "kv-cache",
-    "vram-optimization",
-    "consumer-gpu",
-    "cuda",
     "rust",
+    "cpp",
+    "cuda",
+    "gguf",
+    "ggml",
     "local-llm",
+    "quantization",
+    "moe",
+    "gpu-computing",
+    "low-vram",
+    "memory-management",
+    "heterogeneous-computing",
 ]
 
 requires-python = ">=3.10"
-# Zero runtime dependencies: the control plane, CLI & WebUI live in native Rust (`argus`/`argusd`),
-# inference kernels live in C++/CUDA (`libargus`), and `argus_cache.ArgusClient` uses Python stdlib only.
+# Zero runtime dependencies: the control plane lives in Rust (`zwaan`/`zwaand`),
+# native execution lives in C++/CUDA (`libzwaan_native_engine`), and `zwaan.ZwaanClient`
+# uses Python stdlib only.
 dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
 
 [tool.setuptools.packages.find]
-include = ["argus_cache*"]
+include = ["zwaan*", "argus_cache*"]
 
 [project.urls]
-Homepage = "https://github.com/Zwannfrederick/argus"
-Repository = "https://github.com/Zwannfrederick/argus"
-Documentation = "https://github.com/Zwannfrederick/argus/blob/main/docs/architecture.md"
-Changelog = "https://github.com/Zwannfrederick/argus/blob/main/CHANGELOG.md"
-Issues = "https://github.com/Zwannfrederick/argus/issues"
+Homepage = "https://github.com/zwaan-labs/zwaan-inference"
+Repository = "https://github.com/zwaan-labs/zwaan-inference"
+Documentation = "https://github.com/zwaan-labs/zwaan-inference/tree/main/docs"
+Changelog = "https://github.com/zwaan-labs/zwaan-inference/blob/main/CHANGELOG.md"
+Issues = "https://github.com/zwaan-labs/zwaan-inference/issues"
 
 [tool.pytest.ini_options]
 # scratch/ holds throwaway experiment scripts, several named test_*.py. They

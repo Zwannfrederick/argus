@@ -195,8 +195,7 @@ fn main() {
     let ttft_ms = t_e2e0.elapsed().as_secs_f64() * 1000.0;
 
     let t_dec0 = Instant::now();
-    let mut pos = toks.len() as i32;
-    for step in 0..n_predict {
+    for (step, pos) in (0..n_predict).zip(toks.len() as i32..) {
         if model.is_eog(tok) {
             break;
         }
@@ -206,7 +205,6 @@ fn main() {
         }
         ctx.eval_decode(0, tok, pos, true).expect("eval_decode");
         ffi_calls_eval += 1;
-        pos += 1;
         tok = ctx.sample_next(-1, &sp, &[]).expect("sample");
         ffi_calls_sample += 1;
     }

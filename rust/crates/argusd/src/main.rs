@@ -14,7 +14,7 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "argusd", version = argus_core::VERSION, about = "ARGUS native inference engine daemon and OpenAI-compatible gateway")]
+#[command(name = "zwaand", version = argus_core::VERSION, about = "Zwaan Inference daemon and OpenAI-compatible gateway")]
 struct Cli {
     #[arg(long)]
     host: Option<String>,
@@ -32,8 +32,8 @@ struct Cli {
     /// Explicitly permit binding to a non-loopback address (requires --api-token or ARGUS_API_TOKEN).
     #[arg(long, default_value_t = false)]
     allow_remote: bool,
-    /// Bearer token required for /api/* when exposing remotely.
-    #[arg(long, env = "ARGUS_API_TOKEN")]
+    /// Bearer token required for /api/* when exposing remotely (or ZWAAN_API_TOKEN / ARGUS_API_TOKEN).
+    #[arg(long)]
     api_token: Option<String>,
     /// Telemetry polling interval in seconds (off HTTP hot path).
     #[arg(long)]
@@ -44,8 +44,8 @@ struct Cli {
     /// Execution engine transport (`subprocess` = managed llama-server [default], `inprocess` = direct C ABI).
     #[arg(long)]
     engine: Option<String>,
-    /// Inference engine implementation (`reference` = libargus_engine [default], `native` = zero-libllama libargus_native_engine).
-    #[arg(long, env = "ARGUS_ENGINE_BACKEND")]
+    /// Inference engine implementation (`reference` = libzwaan_engine [default], `native` = zero-libllama libzwaan_native_engine).
+    #[arg(long)]
     engine_backend: Option<String>,
 }
 

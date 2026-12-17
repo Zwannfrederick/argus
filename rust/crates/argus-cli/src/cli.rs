@@ -6,9 +6,9 @@ use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "argus",
+    name = "zwaan",
     version = argus_core::VERSION,
-    about = "ARGUS adaptive local inference runtime CLI"
+    about = "Zwaan Inference CLI (hardware-adaptive local LLM inference engine)"
 )]
 pub struct Cli {
     #[arg(long, global = true)]
@@ -21,7 +21,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Start ARGUS daemon (`argusd`) and managed `llama-server`.
+    /// Start Zwaan Inference daemon (`zwaand` / legacy `argusd`).
     Start {
         #[arg(long)]
         model: Option<PathBuf>,

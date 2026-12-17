@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a focused capability, CLI improvement, or developer ergonomics enhancement.
+title: "[Feature]: "
+labels: ["type: feature", "status: needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Concrete Problem Being Solved
+      description: Describe the real-world workflow or limitation you ran into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Minimal Proposed Solution
+      description: What is the simplest change that solves this cleanly without unnecessary abstraction?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Existing flags, upstream capabilities, or workarounds you already tried.

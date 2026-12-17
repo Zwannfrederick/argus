@@ -1,0 +1,20 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report Only)
+    url: https://github.com/zwaan-labs/zwaan-inference/blob/main/SECURITY.md
+    about: Never open a public issue for security bugs — follow SECURITY.md instead.
+  - name: Questions & Usage Help (Discussions — Q&A)
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions/categories/q-a
+    about: Ask build, setup, or tuning questions instead of opening a bug issue.
+  - name: Community Hardware Profiles (Discussions — Hardware Reports)
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports
+    about: Share non-bug hardware results and benchmarks across GPUs/CPUs.
+  - name: Exploratory Benchmarks (Discussions — Performance Research)
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions/categories/performance-research
+    about: Discuss optimization hypotheses and profiling studies (use Issues for regressions).
+  - name: Early Design Proposals (Discussions — Architecture RFCs)
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions/categories/architecture-rfcs
+    about: Explore architectural trade-offs before opening a tracked RFC implementation issue.
+  - name: Contributor Coordination & Experiments (Discussions)
+    url: https://github.com/zwaan-labs/zwaan-inference/discussions/categories/contributor-coordination
+    about: Coordinate multi-PR work, request hardware testing, or share experimental prototypes.

@@ -1,0 +1,100 @@
+# Nightly heavy checks: RustSec/cargo-deny audits, native GGUF loader ASan/UBSan,
+# and ROCm/HIP compile verification (compile-only; no physical AMD GPU on hosted runners).
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_CPP_REV: 1579b02545274244eb159d204218d8dfab37baf0
+
+jobs:
+  rust-security-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-audit,cargo-deny
+      - name: RustSec vulnerability audit
+        run: cargo audit --file rust/Cargo.lock
+      - name: Cargo Deny license and advisory check
+        run: cargo deny --manifest-path rust/Cargo.toml --config rust/deny.toml check licenses advisories
+
+  native-loader-sanitizers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch isolated GGML substrate (zero llama.cpp)
+        run: |
+          git init -q ggml-substrate
+          git -C ggml-substrate remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C ggml-substrate fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C ggml-substrate checkout -q FETCH_HEAD
+          rm -rf ggml-substrate/src ggml-substrate/include ggml-substrate/common ggml-substrate/tools
+      - name: Build GGML + Zwaan native loader under ASan/UBSan
+        run: |
+          set -euo pipefail
+          cmake -S ggml-substrate/ggml -B ggml-substrate/build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=OFF
+          cmake --build ggml-substrate/build -j4
+          GGML_LIB_DIR="$(dirname "$(find ggml-substrate/build -name 'libggml.so' | head -n1)")"
+          c++ -std=c++17 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Iengine/include_internal -Iargus_cache/csrc -Iggml-substrate/ggml/include \
+            engine/src/argus_gguf_loader.cpp engine/src/argus_gguf_kv.cpp \
+            engine/src/argus_buffer_pool.cpp engine/src/argus_residency.cpp \
+            tests/cpp/test_argus_native_loader.cpp \
+            -L"$PWD/$GGML_LIB_DIR" -Wl,-rpath,"$PWD/$GGML_LIB_DIR" \
+            -lggml-base -o /tmp/test_native_loader_asan
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 /tmp/test_native_loader_asan
+
+  rocm-compile-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: rocm/dev-ubuntu-24.04:6.3.3-complete
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install build tooling inside ROCm container
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config libssl-dev
+      - name: Fetch pinned llama.cpp & apply argus.patch
+        run: |
+          git init -q llama.cpp
+          git -C llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git
+          git -C llama.cpp fetch -q --depth 1 origin "$LLAMA_CPP_REV"
+          git -C llama.cpp checkout -q FETCH_HEAD
+          git -C llama.cpp apply "$GITHUB_WORKSPACE/integrations/llama.cpp/argus.patch"
+      - name: Compile-check ROCm/HIP gfx942;gfx1100 (compile-only; runtime HW NOT TESTED here)
+        env:
+          ROCM_PATH: /opt/rocm
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build-rocm -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang \
+            -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
+            -DGGML_HIP=ON \
+            -DGPU_TARGETS="gfx942;gfx1100" \
+            -DAMDGPU_TARGETS="gfx942;gfx1100" \
+            -DCMAKE_HIP_ARCHITECTURES="gfx942;gfx1100" \
+            -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;f16-f16" \
+            -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF \
+            -DLLAMA_CURL=OFF -DARGUS_CORE_DIR="$GITHUB_WORKSPACE/argus_cache/csrc"
+          cmake --build llama.cpp/build-rocm --target llama-server -j4

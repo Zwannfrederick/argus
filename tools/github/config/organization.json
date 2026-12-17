@@ -1,0 +1,11 @@
+{
+  "login": "zwaan-labs",
+  "name": "Zwaan Labs",
+  "description": "Open-source AI systems, inference engines and hardware-aware computing.",
+  "profile_repo": ".github",
+  "profile_staging_dir": "org-profile-zwaan-labs",
+  "notes": [
+    "Omit blog/website until an owned domain is live (do not set zwaan.run or zwaan.ai).",
+    "PATCH /orgs/zwaan-labs requires admin:org OAuth scope or GitHub Web UI Organization Settings."
+  ]
+}

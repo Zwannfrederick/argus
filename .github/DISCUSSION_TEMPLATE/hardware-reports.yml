@@ -1,0 +1,47 @@
+title: "[Hardware]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share real-world hardware compatibility and inference measurements. Strip private paths, tokens, and proprietary prompts.
+        For crashes or reproducible bugs, open a **Bug Report** issue instead.
+  - type: textarea
+    id: hardware_env
+    attributes:
+      label: Hardware & OS Environment
+      description: CPU, GPU, RAM, VRAM, and OS/driver (or paste `zwaan bench --hardware-only --markdown`).
+      placeholder: |
+        - OS / Kernel:
+        - CPU / RAM:
+        - GPU / VRAM / Driver:
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Compute Backend
+      options:
+        - "CUDA"
+        - "ROCm / HIP"
+        - "Vulkan"
+        - "CPU"
+        - "Metal"
+        - "Other"
+    validations:
+      required: true
+  - type: textarea
+    id: workload_metrics
+    attributes:
+      label: Model & Performance Measurements (Optional)
+      description: Model, quantization, context, KV dtype, prefill, decode, TTFT, and peak VRAM/RAM (separate cold vs. warm).
+      placeholder: |
+        - Model / Quant / Context / KV dtype:
+        - Prefill tok/s / Decode tok/s / TTFT:
+        - Peak VRAM / Peak RAM:
+        - Notes / Outliers:
+  - type: textarea
+    id: repro_cmd
+    attributes:
+      label: Reproduction Command (Optional)
+      description: Exact command, commit SHA, and relevant flags or env vars.
+      render: bash

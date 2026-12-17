@@ -1,0 +1,29 @@
+title: "[Perf Research]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Discuss exploratory benchmarks, profiling findings, and optimization studies.
+        For reproducible speed/memory regressions on `main`, open a **Performance Regression** issue instead.
+  - type: textarea
+    id: hypothesis_method
+    attributes:
+      label: Baseline, Candidate, Hypothesis & Methodology
+      description: What is being compared, why it should help, and how trials were isolated (cold vs. warm, matched vs. best-supported).
+      placeholder: |
+        - Baseline:
+        - Candidate:
+        - Hypothesis:
+        - Methodology (trials, cache state, prompt/decode lengths):
+    validations:
+      required: true
+  - type: textarea
+    id: hw_measurements
+    attributes:
+      label: Hardware Configuration & Measurements (Optional)
+      description: Device/RAM/driver and median/range/outlier numbers (latency, tok/s, peak VRAM/RAM).
+  - type: textarea
+    id: correctness_repro
+    attributes:
+      label: Correctness & Reproducibility (Optional)
+      description: Logits/hash/KV parity checks and commands/scripts to reproduce.

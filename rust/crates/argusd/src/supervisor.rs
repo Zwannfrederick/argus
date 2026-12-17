@@ -561,10 +561,12 @@ pub fn probe_capabilities_from_props(
 }
 
 pub fn detect_repo_root() -> Option<PathBuf> {
-    if let Ok(env_root) = std::env::var("ARGUS_REPO_ROOT") {
-        let p = PathBuf::from(env_root);
-        if p.is_dir() {
-            return Some(p);
+    for key in ["ZWAAN_REPO_ROOT", "ARGUS_REPO_ROOT"] {
+        if let Ok(env_root) = std::env::var(key) {
+            let p = PathBuf::from(env_root);
+            if p.is_dir() {
+                return Some(p);
+            }
         }
     }
     let cwd = std::env::current_dir().ok()?;

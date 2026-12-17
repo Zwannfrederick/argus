@@ -90,7 +90,8 @@ impl AppState {
         );
         let eng_impl = argus_core::engine::EngineImplementation::parse(&opts.config.engine_backend)
             .unwrap_or(argus_core::engine::EngineImplementation::Reference);
-        let inprocess = is_inprocess.then(|| Arc::new(InProcessRuntime::with_implementation(eng_impl)));
+        let inprocess =
+            is_inprocess.then(|| Arc::new(InProcessRuntime::with_implementation(eng_impl)));
         let mut client_builder =
             reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
         if let Some(key) = supervisor.backend_api_key() {

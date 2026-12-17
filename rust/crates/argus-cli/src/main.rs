@@ -23,10 +23,12 @@ use cli::{Cli, Commands};
 use serde_json::json;
 
 fn detect_repo_root() -> Option<PathBuf> {
-    if let Ok(r) = std::env::var("ARGUS_REPO_ROOT") {
-        let p = PathBuf::from(r);
-        if p.is_dir() {
-            return Some(p);
+    for key in ["ZWAAN_REPO_ROOT", "ARGUS_REPO_ROOT"] {
+        if let Ok(r) = std::env::var(key) {
+            let p = PathBuf::from(r);
+            if p.is_dir() {
+                return Some(p);
+            }
         }
     }
     let cwd = std::env::current_dir().ok()?;
@@ -40,9 +42,14 @@ fn detect_repo_root() -> Option<PathBuf> {
 
 fn resolve_argusd_binary() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name("argusd");
-        if sibling.is_file() {
-            return sibling;
+        for name in ["zwaand", "argusd"] {
+            let sibling = exe.with_file_name(name);
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+        if exe.file_name().and_then(|s| s.to_str()) == Some("zwaan") {
+            return PathBuf::from("zwaand");
         }
     }
     PathBuf::from("argusd")
@@ -583,7 +590,8 @@ async fn main() {
                 std::process::exit(1);
             }
             if eff_engine == "inprocess" && url.is_none() {
-                let model_path = model.or_else(|| cfg.llama_server_model.clone().map(PathBuf::from));
+                let model_path =
+                    model.or_else(|| cfg.llama_server_model.clone().map(PathBuf::from));
                 chat::run_chat_inprocess(
                     &cfg,
                     eff_impl,

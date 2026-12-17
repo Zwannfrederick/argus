@@ -1,0 +1,25 @@
+title: "[Coord]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Coordinate active development, find hardware testers, or align on multi-PR efforts to avoid duplicate work.
+  - type: input
+    id: target_component
+    attributes:
+      label: Target Component
+      placeholder: "e.g. native Qwen2/MoE runtime, C99 ABI, Rust planner, Vulkan/ROCm, docs"
+    validations:
+      required: true
+  - type: textarea
+    id: proposed_work
+    attributes:
+      label: Related Issues & Proposed Work
+      description: Link related issues/PRs and summarize what you plan to work on.
+    validations:
+      required: true
+  - type: textarea
+    id: collab_hardware
+    attributes:
+      label: Required Hardware & Collaboration Needs (Optional)
+      description: Specific GPUs/OS targets needed for verification or review help requested.

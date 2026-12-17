@@ -1,0 +1,38 @@
+name: Model Architecture Support
+description: Request or track native/reference execution support for a GGUF model family.
+title: "[Model]: "
+labels: ["type: model-support", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach private or copyrighted weight files. Reference public Hugging Face / GGUF specifications and metadata keys only.
+  - type: input
+    id: model_family
+    attributes:
+      label: Model Family & GGUF Architecture Key
+      placeholder: "e.g. llama, qwen3moe, gemma4, qwen4exp, deepseek2"
+    validations:
+      required: true
+  - type: dropdown
+    id: target_backend
+    attributes:
+      label: Target Backend
+      options:
+        - "Zwaan Native Engine (zero libllama)"
+        - "Temporary Reference Adapter (llama.cpp)"
+        - "Control-Plane Planner / GGUF Inspector"
+    validations:
+      required: true
+  - type: textarea
+    id: architectural_details
+    attributes:
+      label: Architectural Requirements
+      description: Attention type (GQA/MLA/SWA/Hybrid), MoE routing, recurrent/SSM states, RoPE variant, tokenizer type, and public reference checkpoint link.
+    validations:
+      required: true
+  - type: textarea
+    id: test_hardware
+    attributes:
+      label: Can You Help Verify on Real Hardware?
+      description: Mention what GPU/RAM you can test on if a prototype PR lands.

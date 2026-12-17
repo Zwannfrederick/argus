@@ -16,8 +16,10 @@ use serde_json::{json, Value};
 #[tokio::test]
 async fn inprocess_mode_never_enables_subprocess_supervisor() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut cfg = ArgusConfig::default();
-    cfg.engine_mode = "inprocess".into();
+    let cfg = ArgusConfig {
+        engine_mode: "inprocess".into(),
+        ..Default::default()
+    };
     let state = AppState::new(DaemonOptions {
         config: cfg,
         config_path: tmp.path().join("config.json"),
@@ -47,13 +49,15 @@ async fn live_inprocess_http_sse_stop_and_disconnect_cancel_recovery() {
         .and_then(|v| v.parse().ok());
 
     let tmp = tempfile::tempdir().unwrap();
-    let mut cfg = ArgusConfig::default();
-    cfg.engine_mode = "inprocess".into();
-    cfg.llama_server_model = Some(model_path.to_string_lossy().into_owned());
-    cfg.num_ctx = 2048;
-    cfg.kv_cache_type = "q8_0".into();
-    cfg.n_gpu_layers = Some(ngl);
-    cfg.n_cpu_moe = ncmoe;
+    let cfg = ArgusConfig {
+        engine_mode: "inprocess".into(),
+        llama_server_model: Some(model_path.to_string_lossy().into_owned()),
+        num_ctx: 2048,
+        kv_cache_type: "q8_0".into(),
+        n_gpu_layers: Some(ngl),
+        n_cpu_moe: ncmoe,
+        ..Default::default()
+    };
 
     let state = AppState::new(DaemonOptions {
         config: cfg.clone(),

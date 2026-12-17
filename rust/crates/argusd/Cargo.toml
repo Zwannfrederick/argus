@@ -5,7 +5,15 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "ARGUS Rust inference engine daemon: process supervisor, hardware telemetry, and OpenAI-compatible HTTP/SSE gateway"
+description = "Zwaan Inference daemon (zwaand, legacy alias argusd): process supervisor, hardware telemetry, and OpenAI-compatible HTTP/SSE gateway"
+
+[[bin]]
+name = "zwaand"
+path = "src/main.rs"
+
+[[bin]]
+name = "argusd"
+path = "src/argusd_alias.rs"
 
 [dependencies]
 argus-core.workspace = true

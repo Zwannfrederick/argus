@@ -15,9 +15,7 @@ use tokio::sync::{mpsc, OwnedSemaphorePermit};
 
 use crate::api::AppState;
 use crate::chat_proxy::{ActiveRequestGuard, ChatReq};
-use crate::inprocess::{
-    CancelOnDropStream, GenerationEvent, GenerationRequest, InProcessRuntime,
-};
+use crate::inprocess::{CancelOnDropStream, GenerationEvent, GenerationRequest, InProcessRuntime};
 use crate::openai_validate::openai_error;
 
 fn now_unix_secs() -> u64 {

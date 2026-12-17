@@ -1,0 +1,48 @@
+name: Hardware Compatibility Issue
+description: Track a concrete hardware compatibility bug or missing backend support item.
+title: "[Hardware]: "
+labels: ["type: hardware", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this issue form for **actionable hardware compatibility bugs or support tracking**.
+        For general community hardware benchmark reports, post in [Discussions — Hardware Reports](https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports).
+        Generate anonymized output with `zwaan bench --hardware-only --markdown` (strip private paths, tokens, or proprietary models).
+  - type: input
+    id: device
+    attributes:
+      label: Primary Accelerator / CPU
+      placeholder: "e.g. AMD Radeon RX 7900 XTX 24 GB (ROCm 6.3) or NVIDIA RTX 4060 8 GB (CUDA 12.6)"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Compute Backend
+      options:
+        - "CUDA"
+        - "ROCm / HIP"
+        - "Vulkan"
+        - "CPU only"
+        - "Metal"
+        - "Other"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Overall Result
+      options:
+        - "Pass (build + inference verified)"
+        - "Partial (compile or discovery works, runtime issue)"
+        - "Fail (build or runtime failure)"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Anonymized Hardware & Benchmark Output
+      description: Paste `zwaan bench --hardware-only --markdown` or `zwaan doctor --json` plus model/quant/KV/tok-s measurements if run.
+    validations:
+      required: true

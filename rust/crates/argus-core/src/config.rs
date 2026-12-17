@@ -338,16 +338,55 @@ impl Default for ArgusConfig {
     }
 }
 
+pub fn resolve_runtime_dir_with<F>(get: F) -> PathBuf
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for key in ["ZWAAN_RUNTIME_DIR", "ARGUS_RUNTIME_DIR"] {
+        if let Some(explicit) = get(key) {
+            if !explicit.trim().is_empty() {
+                return PathBuf::from(explicit);
+            }
+        }
+    }
+    let home = get("HOME")
+        .filter(|h| !h.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let zwaan_dir = get("XDG_CONFIG_HOME")
+        .filter(|x| !x.trim().is_empty())
+        .map(|x| PathBuf::from(x).join("zwaan"))
+        .unwrap_or_else(|| home.join(".config").join("zwaan"));
+    if zwaan_dir.is_dir() {
+        return zwaan_dir;
+    }
+    let legacy_dir = home.join(".argus_runtime");
+    if legacy_dir.is_dir() {
+        return legacy_dir;
+    }
+    zwaan_dir
+}
+
 pub fn runtime_dir() -> PathBuf {
-    if let Ok(explicit) = std::env::var("ARGUS_RUNTIME_DIR") {
+    resolve_runtime_dir_with(|k| std::env::var(k).ok())
+}
+
+pub fn cache_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("ZWAAN_CACHE_DIR") {
         if !explicit.trim().is_empty() {
             return PathBuf::from(explicit);
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("zwaan");
         }
     }
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".argus_runtime")
+        .join(".cache")
+        .join("zwaan")
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -623,10 +662,17 @@ impl ArgusConfig {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let non_empty = |k: &str| {
-            get(k)
+        let non_empty = |suffix: &str| {
+            let zwaan_key = format!("ZWAAN_{suffix}");
+            let argus_key = format!("ARGUS_{suffix}");
+            get(&zwaan_key)
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    get(&argus_key)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
         };
         let parse_bool = |name: &str, raw: &str| -> Result<bool> {
             match raw.to_ascii_lowercase().as_str() {
@@ -638,105 +684,105 @@ impl ArgusConfig {
             }
         };
 
-        if let Some(v) = non_empty("ARGUS_HOST") {
+        if let Some(v) = non_empty("HOST") {
             self.host = v;
         }
-        if let Some(v) = non_empty("ARGUS_PORT") {
+        if let Some(v) = non_empty("PORT") {
             self.port = v
                 .parse::<u16>()
-                .map_err(|_| ArgusError::InvalidConfig(format!("invalid ARGUS_PORT: {v:?}")))?;
+                .map_err(|_| ArgusError::InvalidConfig(format!("invalid ZWAAN_PORT: {v:?}")))?;
         }
-        if let Some(v) = non_empty("ARGUS_BACKEND_PORT") {
+        if let Some(v) = non_empty("BACKEND_PORT") {
             self.llama_server_port = v.parse::<u16>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ARGUS_BACKEND_PORT: {v:?}"))
+                ArgusError::InvalidConfig(format!("invalid ZWAAN_BACKEND_PORT: {v:?}"))
             })?;
         }
-        if let Some(v) = non_empty("ARGUS_ALLOW_REMOTE") {
-            self.allow_remote = parse_bool("ARGUS_ALLOW_REMOTE", &v)?;
+        if let Some(v) = non_empty("ALLOW_REMOTE") {
+            self.allow_remote = parse_bool("ZWAAN_ALLOW_REMOTE", &v)?;
         }
-        if let Some(v) = non_empty("ARGUS_API_TOKEN") {
+        if let Some(v) = non_empty("API_TOKEN") {
             self.api_token = Some(v);
         }
-        if let Some(v) = non_empty("ARGUS_NUM_CTX") {
+        if let Some(v) = non_empty("NUM_CTX") {
             self.num_ctx = parse_num_ctx(&v).map_err(ArgusError::InvalidConfig)?;
         }
-        if let Some(v) = non_empty("ARGUS_KV_CACHE_TYPE") {
+        if let Some(v) = non_empty("KV_CACHE_TYPE") {
             self.kv_cache_type = v;
         }
-        if let Some(v) = non_empty("ARGUS_VRAM_PROFILE") {
+        if let Some(v) = non_empty("VRAM_PROFILE") {
             self.vram_profile = v;
         }
-        if let Some(v) = non_empty("ARGUS_ENGINE_MODE") {
+        if let Some(v) = non_empty("ENGINE_MODE") {
             self.engine_mode = v.to_ascii_lowercase();
         }
-        if let Some(v) = non_empty("ARGUS_ENGINE_BACKEND") {
+        if let Some(v) = non_empty("ENGINE_BACKEND") {
             self.engine_backend = v.to_ascii_lowercase();
         }
-        if let Some(v) = non_empty("ARGUS_UBATCH_SIZE") {
+        if let Some(v) = non_empty("UBATCH_SIZE") {
             self.ubatch_size = Some(v.parse::<u32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ARGUS_UBATCH_SIZE: {v:?}"))
+                ArgusError::InvalidConfig(format!("invalid ZWAAN_UBATCH_SIZE: {v:?}"))
             })?);
         }
-        if let Some(v) = non_empty("ARGUS_VOC_DIR") {
+        if let Some(v) = non_empty("VOC_DIR") {
             self.voc_dir = Some(v);
         }
-        if let Some(v) = non_empty("ARGUS_CUDA_GRAPH_EXT") {
-            self.cuda_graph_ext = parse_bool("ARGUS_CUDA_GRAPH_EXT", &v)?;
+        if let Some(v) = non_empty("CUDA_GRAPH_EXT") {
+            self.cuda_graph_ext = parse_bool("ZWAAN_CUDA_GRAPH_EXT", &v)?;
         }
-        if let Some(v) = non_empty("ARGUS_DECODE_PROFILE") {
+        if let Some(v) = non_empty("DECODE_PROFILE") {
             self.decode_profile = v.parse::<u8>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ARGUS_DECODE_PROFILE: {v:?}"))
+                ArgusError::InvalidConfig(format!("invalid ZWAAN_DECODE_PROFILE: {v:?}"))
             })?;
         }
-        if let Some(v) = non_empty("ARGUS_P3_UNREPACK_THREADS") {
+        if let Some(v) = non_empty("P3_UNREPACK_THREADS") {
             self.p3_unrepack_threads = Some(v.parse::<u32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ARGUS_P3_UNREPACK_THREADS: {v:?}"))
+                ArgusError::InvalidConfig(format!("invalid ZWAAN_P3_UNREPACK_THREADS: {v:?}"))
             })?);
         }
-        if let Some(v) = non_empty("ARGUS_P3_COALESCE") {
-            self.p3_coalesce = Some(parse_bool("ARGUS_P3_COALESCE", &v)?);
+        if let Some(v) = non_empty("P3_COALESCE") {
+            self.p3_coalesce = Some(parse_bool("ZWAAN_P3_COALESCE", &v)?);
         }
-        if let Some(v) = non_empty("ARGUS_DYNAMIC_K_POLICY") {
+        if let Some(v) = non_empty("DYNAMIC_K_POLICY") {
             self.dynamic_k_policy = Some(v);
         }
-        if let Some(v) = non_empty("ARGUS_DEVICE_MODE") {
+        if let Some(v) = non_empty("DEVICE_MODE") {
             self.device_mode = v.to_ascii_lowercase();
         }
-        if let Some(v) = non_empty("ARGUS_GPU_DEVICE") {
+        if let Some(v) = non_empty("GPU_DEVICE") {
             self.gpu_device = Some(v);
         }
-        if let Some(v) = non_empty("ARGUS_LAZY_MODE") {
+        if let Some(v) = non_empty("LAZY_MODE") {
             self.lazy_mode = Some(v.to_ascii_lowercase());
         }
-        if let Some(v) = non_empty("ARGUS_ADAPTIVE_MTP") {
-            self.adaptive_mtp = parse_bool("ARGUS_ADAPTIVE_MTP", &v)?;
+        if let Some(v) = non_empty("ADAPTIVE_MTP") {
+            self.adaptive_mtp = parse_bool("ZWAAN_ADAPTIVE_MTP", &v)?;
         }
-        if let Some(v) = non_empty("ARGUS_P3_CHUNK_MIB") {
+        if let Some(v) = non_empty("P3_CHUNK_MIB") {
             self.p3_chunk_mib = Some(v.parse::<u32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ARGUS_P3_CHUNK_MIB: {v:?}"))
+                ArgusError::InvalidConfig(format!("invalid ZWAAN_P3_CHUNK_MIB: {v:?}"))
             })?);
         }
-        if let Some(v) = non_empty("ARGUS_N_GPU_LAYERS") {
+        if let Some(v) = non_empty("N_GPU_LAYERS") {
             self.n_gpu_layers = Some(v.parse::<i32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ARGUS_N_GPU_LAYERS: {v:?}"))
+                ArgusError::InvalidConfig(format!("invalid ZWAAN_N_GPU_LAYERS: {v:?}"))
             })?);
         }
-        if let Some(v) = non_empty("ARGUS_VISION_ENABLED") {
-            self.vision_enabled = parse_bool("ARGUS_VISION_ENABLED", &v)?;
+        if let Some(v) = non_empty("VISION_ENABLED") {
+            self.vision_enabled = parse_bool("ZWAAN_VISION_ENABLED", &v)?;
         }
-        if let Some(v) = non_empty("ARGUS_TUNING_MODE") {
+        if let Some(v) = non_empty("TUNING_MODE") {
             self.tuning_mode = v.to_ascii_lowercase();
         }
-        if let Some(v) = non_empty("ARGUS_QUALITY_MODE") {
+        if let Some(v) = non_empty("QUALITY_MODE") {
             self.quality_mode = v.to_ascii_lowercase();
         }
-        if let Some(v) = non_empty("ARGUS_CPU_AFFINITY") {
+        if let Some(v) = non_empty("CPU_AFFINITY") {
             self.cpu_affinity = Some(v);
         }
-        if let Some(v) = non_empty("ARGUS_NUMA_POLICY") {
+        if let Some(v) = non_empty("NUMA_POLICY") {
             self.numa_policy = Some(v.to_ascii_lowercase());
         }
-        if let Some(v) = non_empty("ARGUS_CALIBRATION_STORE_PATH") {
+        if let Some(v) = non_empty("CALIBRATION_STORE_PATH") {
             self.calibration_store_path = Some(v);
         }
         self.validate()
@@ -776,155 +822,5 @@ impl ArgusConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[test]
-    fn auto_memory_settings_are_opt_in_and_round_trip() {
-        let legacy: ArgusConfig = serde_json::from_str("{}").unwrap();
-        assert!(!legacy.uses_auto_memory_config());
-        assert_eq!(legacy.num_ctx, DEFAULT_NUM_CTX);
-        assert_eq!(legacy.kv_cache_type, "q4_0");
-        let explicit: ArgusConfig =
-            serde_json::from_str(r#"{"num_ctx":0,"kv_cache_type":"f32"}"#).unwrap();
-        assert!(!explicit.uses_auto_memory_config());
-        assert_eq!(serde_json::to_value(&explicit).unwrap()["num_ctx"], 0);
-
-        let mut automatic: ArgusConfig =
-            serde_json::from_str(r#"{"num_ctx":"auto","kv_cache_type":"auto"}"#).unwrap();
-        automatic.validate().unwrap();
-        assert!(automatic.uses_auto_memory_config());
-        assert_eq!(serde_json::to_value(&automatic).unwrap()["num_ctx"], "auto");
-        assert_eq!(parse_num_ctx("auto"), Ok(AUTO_NUM_CTX));
-        assert_eq!(parse_num_ctx("512"), Ok(512));
-        assert!(parse_num_ctx("4294967295").is_err());
-        automatic
-            .apply_env_lookup(|key| (key == "ARGUS_NUM_CTX").then(|| "256".to_string()))
-            .unwrap();
-        assert_eq!(automatic.num_ctx, 256);
-        assert_eq!(automatic.kv_cache_type, "auto");
-    }
-
-    #[test]
-    fn upgrades_v1_config_and_saves_atomically() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.json");
-        fs::write(
-            &path,
-            r#"{"llama_server_model":"/tmp/m.gguf","num_ctx":32768,"kv_cache_type":"q4_0","p3_min_tokens":"auto","studio_port":8090,"sync_claude":false}"#,
-        )
-        .unwrap();
-
-        let cfg = ArgusConfig::load_or_default(&path).unwrap();
-        assert_eq!(cfg.num_ctx, 32768);
-        assert_eq!(cfg.vram_profile, "balanced");
-        assert_eq!(
-            cfg.p3_min_tokens
-                .as_ref()
-                .and_then(AutoOrU32::as_env_string)
-                .as_deref(),
-            Some("auto")
-        );
-
-        cfg.save_atomic(&path).unwrap();
-        let reloaded = ArgusConfig::load_or_default(&path).unwrap();
-        assert_eq!(reloaded.schema_version, CONFIG_SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn rejects_unsafe_remote_bind_and_bad_inputs() {
-        let mut cfg = ArgusConfig {
-            host: "0.0.0.0".into(),
-            ..Default::default()
-        };
-        assert!(cfg.validate().is_err());
-
-        cfg.allow_remote = true;
-        cfg.api_token = Some("short".into());
-        assert!(cfg.validate().is_err());
-
-        cfg.api_token = Some("a_strong_secret_token_123456".into());
-        assert!(cfg.validate().is_ok());
-
-        cfg.kv_cache_type = "q3_k".into();
-        assert!(cfg.validate().is_err());
-
-        assert!(validate_safe_path_str("-evil-flag", "model", true).is_err());
-        assert!(validate_safe_path_str("/tmp/../etc/passwd", "model", true).is_err());
-        assert!(validate_safe_path_str("/tmp/bad\0path", "model", true).is_err());
-
-        // G3.9 transport vs engine implementation orthogonality (zero silent fallback).
-        let mut nat_sub = ArgusConfig::default();
-        nat_sub.engine_mode = "subprocess".into();
-        nat_sub.engine_backend = "native".into();
-        assert!(nat_sub.validate().is_err());
-
-        let mut nat_inp = ArgusConfig::default();
-        nat_inp.engine_mode = "inprocess".into();
-        nat_inp.engine_backend = "native".into();
-        assert!(nat_inp.validate().is_ok());
-
-        let nat_cands = crate::engine::ffi::candidate_library_paths_for(
-            crate::engine::EngineImplementation::Native,
-            None,
-        );
-        assert!(
-            nat_cands
-                .iter()
-                .all(|p| !p.to_string_lossy().contains("libargus_engine.so")),
-            "Native candidate search must NEVER fall back to libargus_engine.so: {nat_cands:?}"
-        );
-    }
-
-    #[test]
-    fn env_overrides_precedence_and_validation() {
-        let mut cfg = ArgusConfig {
-            num_ctx: 16384,
-            kv_cache_type: "q8_0".into(),
-            ..Default::default()
-        };
-        assert!(!cfg.cuda_graph_ext);
-        assert_eq!(cfg.decode_profile, 0);
-
-        let env = std::collections::HashMap::from([
-            ("ARGUS_NUM_CTX", "32768"),
-            ("ARGUS_UBATCH_SIZE", "256"),
-            ("ARGUS_VOC_DIR", "/tmp/voc"),
-            ("ARGUS_CUDA_GRAPH_EXT", "off"),
-            ("ARGUS_DECODE_PROFILE", "2"),
-            ("ARGUS_P3_UNREPACK_THREADS", "4"),
-            ("ARGUS_P3_COALESCE", "false"),
-            ("ARGUS_DYNAMIC_K_POLICY", "balanced"),
-        ]);
-        cfg.apply_env_lookup(|k| env.get(k).map(|v| (*v).to_string()))
-            .unwrap();
-        assert_eq!(cfg.num_ctx, 32768);
-        assert_eq!(cfg.kv_cache_type, "q8_0"); // untouched config.json value survives
-        assert_eq!(cfg.ubatch_size, Some(256));
-        assert_eq!(cfg.voc_dir.as_deref(), Some("/tmp/voc"));
-        assert!(!cfg.cuda_graph_ext);
-        assert_eq!(cfg.decode_profile, 2);
-        assert_eq!(cfg.p3_unrepack_threads, Some(4));
-        assert_eq!(cfg.p3_coalesce, Some(false));
-        assert_eq!(cfg.dynamic_k_policy.as_deref(), Some("balanced"));
-
-        // Invalid values must fail explicitly instead of being silently ignored.
-        let mut bad = ArgusConfig::default();
-        assert!(bad
-            .apply_env_lookup(|k| (k == "ARGUS_DECODE_PROFILE").then(|| "9".into()))
-            .is_err());
-        let mut bad2 = ArgusConfig::default();
-        assert!(bad2
-            .apply_env_lookup(|k| (k == "ARGUS_DYNAMIC_K_POLICY").then(|| "turbo".into()))
-            .is_err());
-        let mut bad3 = ArgusConfig::default();
-        assert!(bad3
-            .apply_env_lookup(|k| (k == "ARGUS_UBATCH_SIZE").then(|| "8".into()))
-            .is_err());
-        let mut bad4 = ArgusConfig::default();
-        assert!(bad4
-            .apply_env_lookup(|k| (k == "ARGUS_CUDA_GRAPH_EXT").then(|| "maybe".into()))
-            .is_err());
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

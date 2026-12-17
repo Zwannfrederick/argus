@@ -144,9 +144,11 @@ pub fn default_argus_llama_server_for_backend(
     preferred: Option<GpuBackendKind>,
     repo_root: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Ok(env_bin) = std::env::var("ARGUS_LLAMA_SERVER") {
-        if !env_bin.trim().is_empty() {
-            return Some(PathBuf::from(env_bin));
+    for key in ["ZWAAN_LLAMA_SERVER", "ARGUS_LLAMA_SERVER"] {
+        if let Ok(env_bin) = std::env::var(key) {
+            if !env_bin.trim().is_empty() {
+                return Some(PathBuf::from(env_bin));
+            }
         }
     }
     let rr = repo_root?;
