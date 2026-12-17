@@ -1,0 +1,45 @@
+{
+  "labels": [
+    { "name": "type: bug", "color": "D73A4A", "description": "Reproducible crash, correctness mismatch, or broken behavior" },
+    { "name": "type: feature", "color": "0E8A16", "description": "Focused capability or developer ergonomics enhancement" },
+    { "name": "type: perf", "color": "FBCA04", "description": "Latency, throughput, memory bandwidth, or residency optimization" },
+    { "name": "type: hardware", "color": "5319E7", "description": "Verified hardware report or backend compatibility issue" },
+    { "name": "type: model-support", "color": "1D76DB", "description": "New GGUF model architecture support request or tracking" },
+    { "name": "type: rfc", "color": "0052CC", "description": "Architecture, C99 ABI, or dependency design proposal" },
+    { "name": "type: docs", "color": "0075CA", "description": "Documentation, examples, or translation improvement" },
+    { "name": "type: maintenance", "color": "BFD4F2", "description": "Dependencies, refactoring, hygiene, or tooling upkeep" },
+    { "name": "type: security", "color": "B60205", "description": "Security hardening or non-sensitive vulnerability tracking" },
+
+    { "name": "area: native-engine", "color": "0A1633", "description": "Zero-libllama native runtime, graph execution, and model runners" },
+    { "name": "area: c-abi", "color": "1B3A6B", "description": "Public C99 ABI (include/zwaan_engine.h) and shared library boundaries" },
+    { "name": "area: gguf-loader", "color": "2B5288", "description": "Native GGUF parser, metadata validation, and sharded weight loading" },
+    { "name": "area: memory-planner", "color": "3B6AA6", "description": "Dynamic VRAM/RAM/PSI/cgroup admission, residency, and placement" },
+    { "name": "area: kv-cache", "color": "4C82C4", "description": "Contiguous/tiered KV cache, quantization, and rollback" },
+    { "name": "area: tokenizer", "color": "5E9BE2", "description": "Native byte-level BPE tokenizer, Unicode pre-tok, and chat templates" },
+    { "name": "area: rust-control-plane", "color": "CE422B", "description": "Rust crates: argus-core, zwaan CLI, and zwaand daemon" },
+    { "name": "area: python-sdk", "color": "3776AB", "description": "Zero-dependency zwaan Python client SDK and packaging" },
+    { "name": "area: reference-adapter", "color": "6E7781", "description": "Temporary llama.cpp reference backend and argus.patch" },
+    { "name": "area: cuda", "color": "76B900", "description": "NVIDIA CUDA execution, DMA staging, and kernels" },
+    { "name": "area: rocm", "color": "ED1C24", "description": "AMD ROCm/HIP backend and compatibility" },
+    { "name": "area: vulkan", "color": "AC162C", "description": "Vulkan compute and integrated UMA GPUs" },
+    { "name": "area: cpu", "color": "57606A", "description": "x86_64/ARM CPU execution, SIMD, and mmap residency" },
+    { "name": "area: build-ci", "color": "24292F", "description": "CMake, Cargo, GitHub Actions, and release engineering" },
+    { "name": "area: benchmarks", "color": "F7932E", "description": "Benchmark harness, methodology, and measurement ledgers" },
+
+    { "name": "priority: p0-critical", "color": "B60205", "description": "Data corruption, safety bug, OOM crash, or broken main CI" },
+    { "name": "priority: p1-high", "color": "D93F0B", "description": "Important correctness, ABI, or milestone blocker" },
+    { "name": "priority: p2-medium", "color": "FBCA04", "description": "Normal scheduled engineering priority" },
+    { "name": "priority: p3-low", "color": "C2E0C6", "description": "Nice-to-have cleanup or backlog item" },
+
+    { "name": "status: needs-triage", "color": "EDEDED", "description": "Awaiting initial maintainer review and classification" },
+    { "name": "status: needs-repro", "color": "F9D0C4", "description": "Waiting on minimal reproduction steps or environment details" },
+    { "name": "status: blocked", "color": "E11D48", "description": "Blocked on external dependency or upstream fix (excluded from PR limit)" },
+    { "name": "status: on hold", "color": "D4C5F9", "description": "Paused intentionally by maintainer or author (excluded from PR limit)" },
+    { "name": "status: over-pr-limit", "color": "FEF2C0", "description": "Author exceeds concurrent open PR limit (informational; never auto-closed)" },
+    { "name": "status: ready-for-review", "color": "0E8A16", "description": "Implementation and tests complete, awaiting review" },
+
+    { "name": "good first issue", "color": "7057FF", "description": "Well-scoped starter task suitable for first-time contributors" },
+    { "name": "help wanted", "color": "008672", "description": "Community contributions or hardware verification welcome" },
+    { "name": "hardware-verification-needed", "color": "A8BDF0", "description": "Needs verification on physical hardware unavailable to maintainers" }
+  ]
+}

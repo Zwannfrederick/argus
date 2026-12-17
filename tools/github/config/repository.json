@@ -1,0 +1,41 @@
+{
+  "owner": "zwaan-labs",
+  "current_name": "argus",
+  "target_name": "zwaan-inference",
+  "description": "Hardware-adaptive LLM inference engine built with Rust, C++ and CUDA. Native GGUF execution and heterogeneous memory management.",
+  "topics": [
+    "llm",
+    "inference",
+    "inference-engine",
+    "llm-inference",
+    "rust",
+    "cpp",
+    "cuda",
+    "gguf",
+    "ggml",
+    "local-llm",
+    "quantization",
+    "moe",
+    "gpu-computing",
+    "low-vram",
+    "memory-management",
+    "heterogeneous-computing",
+    "machine-learning",
+    "edge-ai"
+  ],
+  "settings": {
+    "has_issues": true,
+    "has_discussions": true,
+    "has_wiki": false,
+    "has_projects": false,
+    "allow_squash_merge": true,
+    "allow_merge_commit": false,
+    "allow_rebase_merge": true,
+    "delete_branch_on_merge": true,
+    "allow_update_branch": true
+  },
+  "security": {
+    "private_vulnerability_reporting": true,
+    "automated_security_fixes": true
+  }
+}

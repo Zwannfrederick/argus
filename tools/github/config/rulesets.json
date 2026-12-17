@@ -1,0 +1,67 @@
+{
+  "notes": [
+    "Single-maintainer baseline sets required_approving_review_count=0 so the sole maintainer is not self-locked; raise to 1 once a second maintainer joins.",
+    "ci-gate required status check should only be activated after .github/workflows/ci.yml has merged and executed on main at least once."
+  ],
+  "rulesets": [
+    {
+      "name": "protect-main",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "include": ["~DEFAULT_BRANCH"],
+          "exclude": []
+        }
+      },
+      "bypass_actors": [
+        {
+          "actor_id": 5,
+          "actor_type": "RepositoryRole",
+          "bypass_mode": "pull_request"
+        }
+      ],
+      "rules": [
+        { "type": "deletion" },
+        { "type": "non_fast_forward" },
+        { "type": "required_linear_history" },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "dismiss_stale_reviews_on_push": true,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_approving_review_count": 0,
+            "required_review_thread_resolution": true
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "strict_required_status_checks_policy": true,
+            "required_status_checks": [
+              { "context": "ci-gate" }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "protect-release-tags",
+      "target": "tag",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "include": ["refs/tags/v*"],
+          "exclude": []
+        }
+      },
+      "bypass_actors": [],
+      "rules": [
+        { "type": "deletion" },
+        { "type": "update" },
+        { "type": "non_fast_forward" }
+      ]
+    }
+  ]
+}
