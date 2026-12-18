@@ -135,6 +135,19 @@ ZWAAN_API zwaan_sampling_params_t zwaan_sampling_default_params(void) {
     return p;
 }
 
+ZWAAN_API zwaan_sampling_ex_params_t zwaan_sampling_ex_default_params(void) {
+    zwaan_sampling_ex_params_t p{};
+    p.struct_size       = sizeof(zwaan_sampling_ex_params_t);
+    p.abi_version       = ZWAAN_ENGINE_ABI_VERSION;
+    p.base              = zwaan_sampling_default_params();
+    p.frequency_penalty = 0.0f;
+    p.presence_penalty  = 0.0f;
+    p.stop_tokens       = nullptr;
+    p.n_stop_tokens     = 0;
+    p.out_stopped       = nullptr;
+    return p;
+}
+
 ZWAAN_API uint32_t zwaan_engine_abi_version(void) {
     return ZWAAN_ENGINE_ABI_VERSION;
 }
@@ -452,10 +465,6 @@ ZWAAN_API zwaan_status_t zwaan_context_create(
         if (!validate_pod_in(params, "zwaan_context_params_t")) { return ZWAAN_STATUS_ABI_MISMATCH; }
         const zwaan_context_params_t eff = params ? *params : zwaan_context_default_params();
 
-        if (eff.n_seq_max > 1) {
-            set_last_error("n_seq_max > 1 (continuous batching / multi-seq) is unsupported in G3 native runtime");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
         if (eff.prefill_mode == ZWAAN_PREFILL_MODE_LAYER_MAJOR_P3) {
             set_last_error("P3 layer-major MoE prefill is unsupported in G3 dense native runtime");
             return ZWAAN_STATUS_UNSUPPORTED;
@@ -475,6 +484,7 @@ ZWAAN_API zwaan_status_t zwaan_context_create(
         Qwen2ContextConfig cfg{};
         cfg.n_ctx           = eff.n_ctx > 0 ? static_cast<int32_t>(eff.n_ctx) : 2048;
         cfg.n_ubatch        = eff.n_ubatch > 0 ? static_cast<int32_t>(eff.n_ubatch) : 512;
+        cfg.n_seq_max       = eff.n_seq_max > 0 ? static_cast<int32_t>(eff.n_seq_max) : 1;
         cfg.n_threads       = eff.n_threads > 0 ? eff.n_threads : 4;
         cfg.n_threads_batch = eff.n_threads_batch > 0 ? eff.n_threads_batch : cfg.n_threads;
         cfg.kv_type_k       = tk;

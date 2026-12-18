@@ -261,6 +261,9 @@ ExecResult Qwen2Runner::create(
     if (cfg.n_ctx <= 0 || cfg.n_ubatch <= 0) {
         return {ExecStatus::InvalidArgument, "n_ctx and n_ubatch must be positive"};
     }
+    if (cfg.n_seq_max <= 0 || cfg.n_seq_max > 256 || cfg.n_seq_max > cfg.n_ctx) {
+        return {ExecStatus::InvalidArgument, "n_seq_max must be in [1, min(256, n_ctx)]"};
+    }
 
     ensure_ggml_backends_loaded();
     auto r = std::make_unique<Qwen2Runner>();
@@ -319,6 +322,7 @@ ExecResult Qwen2Runner::create(
     kv_cfg.head_dim_k = arch.head_dim_k;
     kv_cfg.head_dim_v = arch.head_dim_v;
     kv_cfg.n_ctx      = cfg.n_ctx;
+    kv_cfg.n_seq_max  = cfg.n_seq_max;
     kv_cfg.type_k     = cfg.kv_type_k;
     kv_cfg.type_v     = cfg.kv_type_v;
     kv_cfg.kv_offload = cfg.kv_offload && (gpu_dev != nullptr);
@@ -436,6 +440,10 @@ ExecResult Qwen2Runner::create(
     r->stats_.compute_workspace_cpu = ggml_backend_sched_get_buffer_size(r->sched_, r->cpu_backend_);
     r->stats_.kv_cache_bytes        = r->kv_.total_bytes();
     r->stats_.using_flash_attn      = r->use_flash_attn_;
+    r->samplers_.resize(static_cast<size_t>(cfg.n_seq_max));
+    for (int32_t s = 0; s < cfg.n_seq_max; ++s) {
+        r->samplers_[static_cast<size_t>(s)].reset(42u, static_cast<uint64_t>(s) + 1u);
+    }
 
     out_runner = std::move(r);
     return {ExecStatus::Ok, {}};
@@ -443,8 +451,9 @@ ExecResult Qwen2Runner::create(
 
 ExecResult Qwen2Runner::eval_ubatch(
         const int32_t *              tokens,
+        const int32_t *              positions,
+        const int32_t *              seq_ids,
         int32_t                      n_tokens,
-        int32_t                      pos_start,
         const std::vector<int32_t> & out_ids) {
     if (invalidated_.load(std::memory_order_acquire)) {
         return {ExecStatus::ContextInvalid, "context is invalidated; destroy and recreate"};
@@ -457,15 +466,25 @@ ExecResult Qwen2Runner::eval_ubatch(
         }
     }
 
-    const KvWriteCheck wchk = kv_.check_write_range(pos_start, n_tokens);
-    if (!wchk.ok) {
-        const ExecStatus st = (wchk.error.find("overflow") != std::string::npos)
-            ? ExecStatus::ContextOverflow : ExecStatus::InvalidArgument;
-        return {st, wchk.error};
+    BatchKvPlan plan{};
+    if (!kv_.prepare_batch_write(seq_ids, positions, static_cast<size_t>(n_tokens), plan)) {
+        ExecStatus st = ExecStatus::InvalidArgument;
+        if (plan.overflow) {
+            st = (plan.error.find("KV pool capacity exhausted") != std::string::npos)
+                ? ExecStatus::OutOfMemory
+                : ExecStatus::ContextOverflow;
+        }
+        return {st, plan.error};
     }
 
     const auto t_cancel_check = std::chrono::steady_clock::now();
     if (check_aborted()) {
+        if (plan.is_overwrite) {
+            invalidated_.store(true, std::memory_order_release);
+            stats_.context_invalid = true;
+            return {ExecStatus::Cancelled, "execution aborted during KV overwrite; context invalidated for safety"};
+        }
+        kv_.abort_batch_write(plan);
         stats_.last_cancel_us = elapsed_us(t_cancel_check, std::chrono::steady_clock::now());
         return {ExecStatus::Cancelled, "execution cancelled before launch"};
     }
@@ -473,8 +492,7 @@ ExecResult Qwen2Runner::eval_ubatch(
     set_cpu_threads(n_tokens > 1 ? cfg_.n_threads_batch : cfg_.n_threads);
     eval_aborted_.store(false, std::memory_order_release);
 
-    const int32_t prev_used = kv_.n_used();
-    const int32_t n_kv = kv_.active_kv_padded(pos_start + n_tokens);
+    const int32_t n_kv = plan.active_kv_pad;
 
     const bool need_eval_cb = static_cast<bool>(node_observer_) || (abort_cb_ != nullptr);
     if (need_eval_cb != last_eval_cb_) {
@@ -574,14 +592,10 @@ ExecResult Qwen2Runner::eval_ubatch(
     const size_t idx_bytes = static_cast<size_t>(n_tokens) * sizeof(int64_t);
     pinned_pos_.ensure_bytes(pos_bytes);
     pinned_kv_idxs_.ensure_bytes(idx_bytes);
-    int32_t * pos_ptr = pinned_pos_.as<int32_t>();
-    int64_t * idx_ptr = pinned_kv_idxs_.as<int64_t>();
-    for (int32_t i = 0; i < n_tokens; ++i) {
-        pos_ptr[i] = pos_start + i;
-        idx_ptr[i] = static_cast<int64_t>(pos_start + i);
-    }
-    set_input_pinned(gh.inp_pos, pos_ptr, 0, pos_bytes);
-    set_input_pinned(gh.inp_kv_idxs, idx_ptr, 0, idx_bytes);
+    std::memcpy(pinned_pos_.data(), plan.positions.data(), pos_bytes);
+    std::memcpy(pinned_kv_idxs_.data(), plan.kv_idxs.data(), idx_bytes);
+    set_input_pinned(gh.inp_pos, pinned_pos_.data(), 0, pos_bytes);
+    set_input_pinned(gh.inp_kv_idxs, pinned_kv_idxs_.data(), 0, idx_bytes);
 
     if (gh.inp_out_id) {
         const size_t oid_bytes = out_ids.size() * sizeof(int32_t);
@@ -590,35 +604,48 @@ ExecResult Qwen2Runner::eval_ubatch(
         set_input_pinned(gh.inp_out_id, pinned_out_ids_.data(), 0, oid_bytes);
     }
 
-    // 3. Upload unpadded causal mask (O(1) 2-byte delta update on sequential cached decode!)
+    // 3. Upload unpadded causal mask (O(1) 2-byte delta update on contiguous single-seq cached decode;
+    //    per-(seq_id, pos) row isolation mask for multi-sequence batches!)
     const size_t mask_elems = static_cast<size_t>(n_kv) * static_cast<size_t>(n_tokens);
+    const bool single_seq_fast = kv_.is_contiguous_single_seq();
     if (use_flash_attn_) {
         const uint16_t h_zero = f32_to_f16_mask(0.0f);
         const uint16_t h_ninf = f32_to_f16_mask(-INFINITY);
         pinned_mask_.ensure_bytes(mask_elems * sizeof(uint16_t));
         uint16_t * mptr = pinned_mask_.as<uint16_t>();
 
-        if (reusing_cached && n_tokens == 1 &&
-            cached_mask_nkv_ == n_kv && pos_start == cached_mask_pos_ + 1 &&
-            pos_start >= 0 && pos_start < n_kv) {
-            // O(1) host incremental mask update; still upload the full 1-row mask (512-1024 B)
-            // because ggml-alloc may alias inp_mask's GPU compute slot after layer-23 attention.
-            mptr[pos_start] = h_zero;
-            cached_mask_pos_ = pos_start;
+        if (single_seq_fast && reusing_cached && n_tokens == 1 &&
+            cached_mask_nkv_ == n_kv && plan.positions[0] == cached_mask_pos_ + 1 &&
+            plan.positions[0] >= 0 && plan.positions[0] < n_kv) {
+            mptr[plan.positions[0]] = h_zero;
+            cached_mask_pos_ = plan.positions[0];
             set_input_pinned(gh.inp_mask, mptr, 0, mask_elems * sizeof(uint16_t));
         } else {
-            for (int32_t i = 0; i < n_tokens; ++i) {
-                uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-                const int32_t n_zero = std::min<int32_t>(pos_start + i + 1, n_kv);
-                if (n_zero > 0) {
-                    std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(uint16_t));
+            if (single_seq_fast) {
+                for (int32_t i = 0; i < n_tokens; ++i) {
+                    uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
+                    const int32_t n_zero = std::min<int32_t>(plan.positions[static_cast<size_t>(i)] + 1, n_kv);
+                    if (n_zero > 0) {
+                        std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(uint16_t));
+                    }
+                    if (n_zero < n_kv) {
+                        std::fill_n(row + n_zero, static_cast<size_t>(n_kv - n_zero), h_ninf);
+                    }
                 }
-                if (n_zero < n_kv) {
-                    std::fill_n(row + n_zero, static_cast<size_t>(n_kv - n_zero), h_ninf);
+            } else {
+                for (int32_t i = 0; i < n_tokens; ++i) {
+                    uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
+                    const int32_t s_i = plan.seq_ids[static_cast<size_t>(i)];
+                    const int32_t p_i = plan.positions[static_cast<size_t>(i)];
+                    for (int32_t c = 0; c < n_kv; ++c) {
+                        const int32_t cs = kv_.cell_seq_id(c);
+                        const int32_t cp = kv_.cell_pos(c);
+                        row[c] = (cs == s_i && cp >= 0 && cp <= p_i) ? h_zero : h_ninf;
+                    }
                 }
             }
-            if (can_cache_decode && n_tokens == 1) {
-                cached_mask_pos_ = pos_start;
+            if (single_seq_fast && can_cache_decode && n_tokens == 1) {
+                cached_mask_pos_ = plan.positions[0];
                 cached_mask_nkv_ = n_kv;
             } else {
                 cached_mask_pos_ = -2;
@@ -629,14 +656,27 @@ ExecResult Qwen2Runner::eval_ubatch(
     } else {
         pinned_mask_.ensure_bytes(mask_elems * sizeof(float));
         float * mptr = pinned_mask_.as<float>();
-        for (int32_t i = 0; i < n_tokens; ++i) {
-            float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-            const int32_t n_zero = std::min<int32_t>(pos_start + i + 1, n_kv);
-            if (n_zero > 0) {
-                std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(float));
+        if (single_seq_fast) {
+            for (int32_t i = 0; i < n_tokens; ++i) {
+                float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
+                const int32_t n_zero = std::min<int32_t>(plan.positions[static_cast<size_t>(i)] + 1, n_kv);
+                if (n_zero > 0) {
+                    std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(float));
+                }
+                if (n_zero < n_kv) {
+                    std::fill_n(row + n_zero, static_cast<size_t>(n_kv - n_zero), -INFINITY);
+                }
             }
-            if (n_zero < n_kv) {
-                std::fill_n(row + n_zero, static_cast<size_t>(n_kv - n_zero), -INFINITY);
+        } else {
+            for (int32_t i = 0; i < n_tokens; ++i) {
+                float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
+                const int32_t s_i = plan.seq_ids[static_cast<size_t>(i)];
+                const int32_t p_i = plan.positions[static_cast<size_t>(i)];
+                for (int32_t c = 0; c < n_kv; ++c) {
+                    const int32_t cs = kv_.cell_seq_id(c);
+                    const int32_t cp = kv_.cell_pos(c);
+                    row[c] = (cs == s_i && cp >= 0 && cp <= p_i) ? 0.0f : -INFINITY;
+                }
             }
         }
         cached_mask_pos_ = -2;
@@ -683,13 +723,14 @@ ExecResult Qwen2Runner::eval_ubatch(
         if (can_cache_decode) { invalidate_cached_graph(); }
         logits_generation_++;
         n_outputs_ = 0;
-        if (wchk.is_overwrite) {
+        output_seq_ids_.clear();
+        if (plan.is_overwrite) {
             invalidated_.store(true, std::memory_order_release);
             stats_.context_invalid = true;
             return {aborted ? ExecStatus::Cancelled : ExecStatus::InternalError,
                     "execution aborted/failed during KV overwrite; context invalidated for safety"};
         }
-        kv_.truncate(prev_used);
+        kv_.abort_batch_write(plan);
         if (aborted) {
             stats_.last_cancel_us = elapsed_us(t_comp0, std::chrono::steady_clock::now());
             return {ExecStatus::Cancelled, "execution cancelled and KV watermark rolled back cleanly"};
@@ -729,20 +770,35 @@ ExecResult Qwen2Runner::eval_ubatch(
             release_temp_graph_now();
         }
         n_outputs_ = gh.n_outputs;
+        output_seq_ids_.clear();
+        output_seq_ids_.reserve(out_ids.size());
+        for (int32_t oid : out_ids) {
+            output_seq_ids_.push_back(plan.seq_ids[static_cast<size_t>(oid)]);
+        }
     } else {
         gpu_argmax_ready_   = false;
         last_logits_tensor_ = nullptr;
         logits_host_valid_  = false;
         n_outputs_ = 0;
+        output_seq_ids_.clear();
         release_temp_graph_now();
     }
 
-    kv_.commit_write(pos_start, n_tokens);
+    kv_.commit_batch_write(plan);
     logits_generation_++;
     return {ExecStatus::Ok, {}};
 }
 
 ExecResult Qwen2Runner::eval_tokens(
+        const int32_t * tokens,
+        size_t          n_tokens,
+        int32_t         pos_start,
+        bool            compute_last_logits) {
+    return eval_seq_tokens(0, tokens, n_tokens, pos_start, compute_last_logits);
+}
+
+ExecResult Qwen2Runner::eval_seq_tokens(
+        int32_t         seq_id,
         const int32_t * tokens,
         size_t          n_tokens,
         int32_t         pos_start,
@@ -753,24 +809,92 @@ ExecResult Qwen2Runner::eval_tokens(
     if (invalidated_.load(std::memory_order_acquire)) {
         return {ExecStatus::ContextInvalid, "context is invalidated"};
     }
+    std::vector<int32_t> positions(n_tokens);
+    std::vector<int32_t> seq_ids(n_tokens, seq_id);
+    std::vector<uint8_t> logits_mask(n_tokens, 0u);
+    for (size_t i = 0; i < n_tokens; ++i) {
+        positions[i] = pos_start + static_cast<int32_t>(i);
+    }
+    if (compute_last_logits) {
+        logits_mask[n_tokens - 1] = 1u;
+    }
+    return eval_batch(tokens, positions.data(), seq_ids.data(), logits_mask.data(), n_tokens);
+}
 
-    const int32_t saved_watermark = kv_.n_used();
-    const bool whole_is_overwrite = (pos_start < saved_watermark);
+ExecResult Qwen2Runner::eval_tokens_masked(
+        const int32_t * tokens,
+        size_t          n_tokens,
+        int32_t         pos_start,
+        const uint8_t * logits_mask) {
+    if (!tokens || n_tokens == 0) {
+        return {ExecStatus::InvalidArgument, "tokens pointer null or n_tokens == 0"};
+    }
+    std::vector<int32_t> positions(n_tokens);
+    for (size_t i = 0; i < n_tokens; ++i) {
+        positions[i] = pos_start + static_cast<int32_t>(i);
+    }
+    return eval_batch(tokens, positions.data(), nullptr, logits_mask, n_tokens);
+}
+
+ExecResult Qwen2Runner::eval_batch(
+        const int32_t * tokens,
+        const int32_t * positions,
+        const int32_t * seq_ids,
+        const uint8_t * logits_mask,
+        size_t          n_tokens) {
+    if (!tokens || !positions || n_tokens == 0) {
+        return {ExecStatus::InvalidArgument, "tokens/positions pointer null or n_tokens == 0"};
+    }
+    if (invalidated_.load(std::memory_order_acquire)) {
+        return {ExecStatus::ContextInvalid, "context is invalidated"};
+    }
+
+    // Track whole-batch overwrite check so a multi-ubatch failure rolls back cleanly across sequences.
+    std::vector<int32_t> saved_used(static_cast<size_t>(cfg_.n_seq_max), 0);
+    bool whole_is_overwrite = false;
+    for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
+        saved_used[static_cast<size_t>(s)] = kv_.seq_n_used(s);
+    }
+    for (size_t i = 0; i < n_tokens; ++i) {
+        const int32_t s = seq_ids ? seq_ids[i] : 0;
+        if (!kv_.is_seq_active(s)) {
+            return {ExecStatus::InvalidArgument, "invalid or inactive seq_id " + std::to_string(s)};
+        }
+        if (positions[i] < saved_used[static_cast<size_t>(s)]) {
+            whole_is_overwrite = true;
+        }
+    }
 
     uint64_t sum_build = 0, sum_alloc = 0, sum_comp = 0, sum_d2h = 0;
     size_t offset = 0;
     while (offset < n_tokens) {
         const int32_t chunk = static_cast<int32_t>(
             std::min<size_t>(n_tokens - offset, static_cast<size_t>(cfg_.n_ubatch)));
-        const bool is_last_chunk = (offset + static_cast<size_t>(chunk) == n_tokens);
         std::vector<int32_t> out_ids;
-        if (is_last_chunk && compute_last_logits) {
-            out_ids.push_back(chunk - 1);
+        for (int32_t i = 0; i < chunk; ++i) {
+            const bool want = logits_mask
+                ? (logits_mask[offset + static_cast<size_t>(i)] != 0)
+                : (offset + static_cast<size_t>(i) + 1 == n_tokens);
+            if (want) { out_ids.push_back(i); }
         }
-        auto r = eval_ubatch(tokens + offset, chunk, pos_start + static_cast<int32_t>(offset), out_ids);
+        auto r = eval_ubatch(
+            tokens + offset,
+            positions + offset,
+            seq_ids ? (seq_ids + offset) : nullptr,
+            chunk,
+            out_ids);
         if (!r.ok()) {
             if (!whole_is_overwrite && !invalidated_.load(std::memory_order_acquire)) {
-                kv_.truncate(saved_watermark);
+                release_last_temp_graph();
+                invalidate_cached_graph();
+                logits_generation_++;
+                n_outputs_ = 0;
+                output_seq_ids_.clear();
+                for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
+                    if (kv_.is_seq_active(s)) {
+                        kv_.rollback_seq_range(s, saved_used[static_cast<size_t>(s)], -1);
+                    }
+                }
             } else if (whole_is_overwrite) {
                 invalidated_.store(true, std::memory_order_release);
                 stats_.context_invalid = true;
@@ -796,170 +920,6 @@ ExecResult Qwen2Runner::eval_tokens(
         stats_.tokens_prefilled += n_tokens;
     }
     return {ExecStatus::Ok, {}};
-}
-
-ExecResult Qwen2Runner::eval_tokens_masked(
-        const int32_t * tokens,
-        size_t          n_tokens,
-        int32_t         pos_start,
-        const uint8_t * logits_mask) {
-    if (!tokens || n_tokens == 0) {
-        return {ExecStatus::InvalidArgument, "tokens pointer null or n_tokens == 0"};
-    }
-    if (!logits_mask) {
-        return eval_tokens(tokens, n_tokens, pos_start, true);
-    }
-    if (n_tokens > static_cast<size_t>(cfg_.n_ubatch)) {
-        const int32_t saved_watermark = kv_.n_used();
-        const bool whole_is_overwrite = (pos_start < saved_watermark);
-        size_t offset = 0;
-        while (offset < n_tokens) {
-            const int32_t chunk = static_cast<int32_t>(
-                std::min<size_t>(n_tokens - offset, static_cast<size_t>(cfg_.n_ubatch)));
-            std::vector<int32_t> out_ids;
-            for (int32_t i = 0; i < chunk; ++i) {
-                if (logits_mask[offset + static_cast<size_t>(i)] != 0) {
-                    out_ids.push_back(i);
-                }
-            }
-            auto r = eval_ubatch(tokens + offset, chunk, pos_start + static_cast<int32_t>(offset), out_ids);
-            if (!r.ok()) {
-                if (!whole_is_overwrite && !invalidated_.load(std::memory_order_acquire)) {
-                    kv_.truncate(saved_watermark);
-                } else if (whole_is_overwrite) {
-                    invalidated_.store(true, std::memory_order_release);
-                    stats_.context_invalid = true;
-                }
-                return r;
-            }
-            offset += static_cast<size_t>(chunk);
-        }
-    } else {
-        std::vector<int32_t> out_ids;
-        for (size_t i = 0; i < n_tokens; ++i) {
-            if (logits_mask[i] != 0) { out_ids.push_back(static_cast<int32_t>(i)); }
-        }
-        auto r = eval_ubatch(tokens, static_cast<int32_t>(n_tokens), pos_start, out_ids);
-        if (!r.ok()) { return r; }
-    }
-    if (n_tokens == 1) {
-        stats_.eval_decode_calls++;
-        stats_.tokens_decoded += 1;
-    } else {
-        stats_.eval_prefill_calls++;
-        stats_.tokens_prefilled += n_tokens;
-    }
-    return {ExecStatus::Ok, {}};
-}
-
-const float * Qwen2Runner::logits_data(int32_t output_index) const {
-    if (n_outputs_ <= 0) { return nullptr; }
-    const int32_t idx = (output_index < 0) ? (n_outputs_ - 1) : output_index;
-    if (idx < 0 || idx >= n_outputs_) { return nullptr; }
-    ensure_host_logits();
-    if (!logits_host_valid_ || !pinned_logits_.data()) { return nullptr; }
-    return pinned_logits_.as<float>() + static_cast<size_t>(idx) * static_cast<size_t>(model_->arch().n_vocab);
-}
-
-ExecResult Qwen2Runner::sample_greedy(int32_t output_index, int32_t & out_token) const {
-    if (n_outputs_ <= 0) {
-        return {ExecStatus::InvalidArgument, "no computed logits available at requested output_index"};
-    }
-    const int32_t idx = (output_index < 0) ? (n_outputs_ - 1) : output_index;
-    if (idx < 0 || idx >= n_outputs_) {
-        return {ExecStatus::InvalidArgument, "no computed logits available at requested output_index"};
-    }
-    const int64_t n_vocab = model_->arch().n_vocab;
-    // GPU-side greedy fast path: 0 B extra D2H, 0 CPU scan when all logits are finite!
-    if (gpu_argmax_ready_ && idx == n_outputs_ - 1 &&
-        gpu_argmax_token_ >= 0 && gpu_argmax_token_ < n_vocab &&
-        std::isfinite(gpu_logits_sum_)) {
-        out_token = gpu_argmax_token_;
-        return {ExecStatus::Ok, {}};
-    }
-    // Fallback (CPU-only, multi-output, non-finite guard triggered, or __KEEP_ZWAAN_NATIVE_GPU_ARGMAX__=0):
-    const float * logits = logits_data(output_index);
-    if (!logits) {
-        return {ExecStatus::InvalidArgument, "no computed logits available at requested output_index"};
-    }
-    int32_t best_id = 0;
-    float   best_v  = -std::numeric_limits<float>::infinity();
-    for (int64_t i = 0; i < n_vocab; ++i) {
-        const float v = logits[i];
-        if (!std::isnan(v) && v > best_v) {
-            best_v  = v;
-            best_id = static_cast<int32_t>(i);
-        }
-    }
-    if (!std::isfinite(best_v)) {
-        return {ExecStatus::InternalError, "non-finite logits encountered during greedy sampling"};
-    }
-    out_token = best_id;
-    return {ExecStatus::Ok, {}};
-}
-
-ExecResult Qwen2Runner::reset() {
-    if (invalidated_.load(std::memory_order_acquire)) {
-        return {ExecStatus::ContextInvalid, "invalidated context cannot be reset; recreate"};
-    }
-    release_last_temp_graph();
-    invalidate_cached_graph();
-    kv_.clear();
-    n_outputs_ = 0;
-    logits_generation_++;
-    cancel_flag_.store(false, std::memory_order_release);
-    return {ExecStatus::Ok, {}};
-}
-
-ExecResult Qwen2Runner::kv_rollback(int32_t pos_min, int32_t pos_max) {
-    if (invalidated_.load(std::memory_order_acquire)) {
-        return {ExecStatus::ContextInvalid, "invalidated context cannot roll back KV"};
-    }
-    const KvRollbackStatus st = kv_.rollback_range(pos_min, pos_max);
-    release_last_temp_graph();
-    invalidate_cached_graph();
-    logits_generation_++;
-    n_outputs_ = 0;
-    if (st == KvRollbackStatus::Ok) {
-        return {ExecStatus::Ok, {}};
-    }
-    if (st == KvRollbackStatus::NonContiguousHole) {
-        invalidated_.store(true, std::memory_order_release);
-        stats_.context_invalid = true;
-        return {ExecStatus::ContextInvalid,
-                "interior KV range deletion leaves a non-contiguous hole; context invalidated"};
-    }
-    return {ExecStatus::InvalidArgument, "invalid KV rollback range"};
-}
-
-void Qwen2Runner::cancel() {
-    cancel_flag_.store(true, std::memory_order_release);
-}
-
-void Qwen2Runner::reset_cancel() {
-    cancel_flag_.store(false, std::memory_order_release);
-}
-
-void Qwen2Runner::set_abort_callback(NativeAbortCallbackFn cb, void * user_data) {
-    {
-        std::lock_guard<std::mutex> lk(cb_mu_);
-        abort_cb_ = cb;
-        abort_ud_ = user_data;
-    }
-    while (cb_inflight_.load(std::memory_order_acquire) > 0) {
-        std::this_thread::yield();
-    }
-}
-
-void Qwen2Runner::set_node_observer(NodeObserverFn observer, NodeFilterFn filter) {
-    node_observer_ = std::move(observer);
-    node_filter_   = std::move(filter);
-}
-
-RunnerStats Qwen2Runner::stats() const {
-    RunnerStats s = stats_;
-    s.context_invalid = invalidated_.load(std::memory_order_acquire);
-    return s;
 }
 
 } // namespace zwaan::native

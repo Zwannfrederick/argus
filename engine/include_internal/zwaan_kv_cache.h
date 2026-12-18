@@ -30,6 +30,7 @@ struct KvCacheConfig {
     int64_t   head_dim_k  = 0;
     int64_t   head_dim_v  = 0;
     int32_t   n_ctx       = 0;
+    int32_t   n_seq_max   = 1;
     ggml_type type_k      = GGML_TYPE_F16;
     ggml_type type_v      = GGML_TYPE_F16;
     bool      kv_offload         = true;  // true = GPU buffer when gpu_dev != nullptr; false = CPU host
@@ -66,6 +67,20 @@ struct KvWriteCheck {
     std::string error;
 };
 
+struct BatchKvPlan {
+    bool                 ok             = false;
+    bool                 is_overwrite   = false;
+    bool                 overflow       = false;
+    bool                 invalid_seq    = false;
+    int32_t              active_kv_pad  = 256;
+    std::vector<int64_t> kv_idxs;
+    std::vector<int32_t> seq_ids;
+    std::vector<int32_t> positions;
+    std::vector<int32_t> saved_seq_n_used;
+    std::vector<int32_t> allocated_cells;
+    std::string          error;
+};
+
 class NativeKvCache {
 public:
     NativeKvCache() = default;
@@ -86,12 +101,33 @@ public:
     bool        is_allocated() const { return allocated_; }
     bool        on_gpu() const { return on_gpu_; }
     int32_t     n_ctx() const { return cfg_.n_ctx; }
+    int32_t     n_seq_max() const { return cfg_.n_seq_max; }
     int32_t     kv_size_padded() const { return kv_size_pad_; }
-    int32_t     n_used() const { return n_used_; }
-    int32_t     pos_max() const { return n_used_ > 0 ? (n_used_ - 1) : -1; }
+    int32_t     n_used() const { return total_cells_used_; }
+    int32_t     pos_max() const { return seq_pos_max(0); }
     ggml_type   type_k() const { return cfg_.type_k; }
     ggml_type   type_v() const { return cfg_.type_v; }
     uint64_t    total_bytes() const { return total_bytes_; }
+
+    // Sequence ownership & lifecycle (Z1.1)
+    bool        create_seq(int32_t requested_seq_id, int32_t & out_seq_id, std::string * err_out = nullptr);
+    bool        destroy_seq(int32_t seq_id, std::string * err_out = nullptr);
+    bool        reset_seq(int32_t seq_id, std::string * err_out = nullptr);
+    bool        is_seq_active(int32_t seq_id) const;
+    int32_t     seq_n_used(int32_t seq_id) const;
+    int32_t     seq_pos_max(int32_t seq_id) const;
+    int32_t     cell_seq_id(int32_t cell) const {
+        return (cell >= 0 && cell < static_cast<int32_t>(cell_seq_id_.size())) ? cell_seq_id_[static_cast<size_t>(cell)] : -1;
+    }
+    int32_t     cell_pos(int32_t cell) const {
+        return (cell >= 0 && cell < static_cast<int32_t>(cell_pos_.size())) ? cell_pos_[static_cast<size_t>(cell)] : -1;
+    }
+    bool        is_contiguous_single_seq() const;
+
+    // Transactional multi-sequence batch cell reservation & commit/abort.
+    bool        prepare_batch_write(const int32_t * seq_ids, const int32_t * positions, size_t n_tokens, BatchKvPlan & plan);
+    void        commit_batch_write(const BatchKvPlan & plan);
+    void        abort_batch_write(const BatchKvPlan & plan);
 
     // Padded active KV length for graph construction (multiple of 256, <= kv_size_padded).
     int32_t     active_kv_padded(int32_t pos_end_exclusive) const;
@@ -110,8 +146,9 @@ public:
     // O(1) watermark rollback to [0, new_n_used).
     bool truncate(int32_t new_n_used);
 
-    // Range rollback [pos_min, pos_max) (-1 = unbounded tail).
+    // Range rollback [pos_min, pos_max) (-1 = unbounded tail) on seq_id (-1 = all active sequences).
     KvRollbackStatus rollback_range(int32_t pos_min, int32_t pos_max);
+    KvRollbackStatus rollback_seq_range(int32_t seq_id, int32_t pos_min, int32_t pos_max);
 
     // Direct per-layer cache tensor accessors (used with ggml_set_rows for invariant decode graphs).
     ggml_tensor * k_layer(int32_t il) const { return k_layers_[static_cast<size_t>(il)]; }
@@ -137,12 +174,19 @@ private:
     ZwaanBufferPool *          pool_        = nullptr;
     ggml_context *             ggml_ctx_    = nullptr;
     KvCacheConfig              cfg_{};
-    int32_t                    kv_size_pad_ = 0;
-    int32_t                    n_used_      = 0;
-    uint64_t                   total_bytes_ = 0;
-    bool                       on_gpu_      = false;
-    bool                       allocated_   = false;
-    std::vector<BufferHandle>  pool_handles_;
+    int32_t                         kv_size_pad_      = 0;
+    int32_t                         n_used_           = 0;
+    int32_t                         total_cells_used_ = 0;
+    int32_t                         free_cursor_      = 0;
+    uint64_t                        total_bytes_      = 0;
+    bool                            on_gpu_           = false;
+    bool                            allocated_        = false;
+    std::vector<int32_t>            cell_seq_id_;
+    std::vector<int32_t>            cell_pos_;
+    std::vector<bool>               seq_active_;
+    std::vector<int32_t>            seq_n_used_;
+    std::vector<std::vector<int32_t>> seq_cells_;
+    std::vector<BufferHandle>       pool_handles_;
     std::vector<ggml_tensor *> k_layers_;
     std::vector<ggml_tensor *> v_layers_;
     ggml_tensor *              k_rot_   = nullptr;

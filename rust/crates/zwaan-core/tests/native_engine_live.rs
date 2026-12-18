@@ -638,11 +638,11 @@ fn g3_native_engine_end_to_end_zero_libllama() {
     let mut ctx = model.create_context(&cp).expect("create native context");
     ctx.eval_prefill(0, &toks, 0, true).expect("native prefill");
 
-    // Unsupported stochastic sampling must return Unsupported explicitly (never silently ignored)
+    // Invalid sampling parameters must be rejected explicitly
     let bad_sample = ctx.sample_next(
         -1,
         &SamplingParams {
-            temperature: 0.7,
+            temperature: -0.5,
             ..SamplingParams::default()
         },
         &[],
@@ -650,45 +650,120 @@ fn g3_native_engine_end_to_end_zero_libllama() {
     assert!(matches!(
         bad_sample,
         Err(EngineError::Native {
-            status: EngineStatus::Unsupported,
+            status: EngineStatus::InvalidArgument,
             ..
         })
     ));
 
-    // Greedy token 0 must match golden 330
+    // Stochastic sampling determinism with explicit per-sequence seed (Z1.0)
+    let stoch = SamplingParams {
+        temperature: 0.7,
+        top_k: 40,
+        top_p: 0.9,
+        min_p: 0.05,
+        repeat_penalty: 1.1,
+        repeat_last_n: 16,
+        seed: 12345,
+    };
+    let st_a = ctx
+        .sample_next(-1, &stoch, &toks)
+        .expect("stochastic sample A");
+    ctx.seq_set_seed(0, 12345).expect("reseed seq 0");
+    let st_b = ctx
+        .sample_next(-1, &stoch, &toks)
+        .expect("stochastic sample B");
+    assert_eq!(
+        st_a, st_b,
+        "identical seed must reproduce stochastic sample"
+    );
+
+    // Greedy token 0 must match golden 330 (with greedy fast path)
     let tok0 = ctx
         .sample_next(-1, &SamplingParams::default(), &[])
         .expect("native greedy sample");
     assert_eq!(tok0, 330);
 
     // Move context to a different OS thread, decode 5 tokens, rollback, verify recovery
+    let toks_len = toks.len() as i32;
     let ctx_back = thread::spawn(move || {
         let mut c = ctx;
         let mut cur = tok0;
-        for pos in (toks.len() as i32..).take(5) {
+        for pos in (toks_len..).take(5) {
             c.eval_decode(0, cur, pos, true)
                 .expect("migrated native decode");
             cur = c
                 .sample_next(-1, &SamplingParams::default(), &[])
                 .expect("migrated native sample");
         }
-        assert_eq!(
-            c.kv_seq_pos_max(0).expect("pos_max"),
-            (toks.len() as i32) + 4
-        );
-        c.kv_rollback(0, toks.len() as i32, -1)
-            .expect("tail rollback");
+        assert_eq!(c.kv_seq_pos_max(0).expect("pos_max"), toks_len + 4);
+        c.kv_rollback(0, toks_len, -1).expect("tail rollback");
         assert_eq!(
             c.kv_seq_pos_max(0).expect("pos_max after rollback"),
-            (toks.len() as i32) - 1
+            toks_len - 1
         );
         c
     })
     .join()
     .expect("join native migration thread");
 
+    // Multi-sequence Z1.1 single-graph batched execution on shared weights
+    {
+        drop(ctx_back);
+        let m_cp = ContextParams { n_seq_max: 2, ..cp };
+        let mut mctx = model
+            .create_context(&m_cp)
+            .expect("create multi-seq context");
+        let seq1 = mctx.seq_create(None).expect("create seq 1");
+        assert_eq!(seq1, 1);
+        let p2 = "List the first three prime numbers:";
+        let toks2 = model.tokenize(p2, true, false).expect("tokenize p2");
+
+        // Serial reference for p2 on seq 1 alone
+        mctx.eval_prefill(seq1, &toks2, 0, true)
+            .expect("prefill seq1");
+        let p2_tok0 = mctx
+            .sample_next(-1, &SamplingParams::default(), &[])
+            .expect("sample seq1");
+        mctx.seq_reset(seq1).expect("reset seq1");
+
+        // Batched prefill (interleaved tokens from seq 0 and seq 1 in one eval_batch graph)
+        let mut b_toks = Vec::with_capacity(toks.len() + toks2.len());
+        let mut b_pos = Vec::with_capacity(toks.len() + toks2.len());
+        let mut b_seqs = Vec::with_capacity(toks.len() + toks2.len());
+        let mut b_mask = Vec::with_capacity(toks.len() + toks2.len());
+        for (i, &t) in toks.iter().enumerate() {
+            b_toks.push(t);
+            b_pos.push(i as i32);
+            b_seqs.push(0);
+            b_mask.push(u8::from(i + 1 == toks.len()));
+        }
+        for (i, &t) in toks2.iter().enumerate() {
+            b_toks.push(t);
+            b_pos.push(i as i32);
+            b_seqs.push(seq1);
+            b_mask.push(u8::from(i + 1 == toks2.len()));
+        }
+        mctx.eval_batch(&b_toks, &b_pos, Some(&b_seqs), Some(&b_mask))
+            .expect("batched multi-seq eval_batch");
+        let got0 = mctx
+            .sample_next(0, &SamplingParams::default(), &[])
+            .expect("batched seq 0 sample");
+        let got1 = mctx
+            .sample_next(1, &SamplingParams::default(), &[])
+            .expect("batched seq 1 sample");
+        assert_eq!(got0, tok0);
+        assert_eq!(got1, p2_tok0);
+        assert_eq!(mctx.kv_seq_pos_max(0).unwrap(), (toks.len() as i32) - 1);
+        assert_eq!(mctx.kv_seq_pos_max(seq1).unwrap(), (toks2.len() as i32) - 1);
+
+        // Destroying seq1 reclaims ID while seq 0 remains intact
+        mctx.seq_destroy(seq1).expect("destroy seq1");
+        assert_eq!(mctx.kv_seq_pos_max(0).unwrap(), (toks.len() as i32) - 1);
+        let reused = mctx.seq_create(None).expect("reuse seq1 slot");
+        assert_eq!(reused, 1);
+    }
+
     // Re-verify still zero libllama.so after full end-to-end execution
     let maps_after = std::fs::read_to_string("/proc/self/maps").expect("read maps after");
     assert!(!maps_after.contains("libllama"));
-    drop(ctx_back);
 }

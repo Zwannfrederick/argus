@@ -63,6 +63,9 @@ bool validate_kv_config(const KvCacheConfig & cfg, std::string * err_out) {
     if (cfg.n_ctx <= 0 || cfg.n_ctx > (1 << 20)) {
         return fail("invalid KV context length: " + std::to_string(cfg.n_ctx));
     }
+    if (cfg.n_seq_max <= 0 || cfg.n_seq_max > 256) {
+        return fail("invalid KV n_seq_max: " + std::to_string(cfg.n_seq_max));
+    }
     if (!is_supported_kv_dtype(cfg.type_k)) {
         return fail(std::string("unsupported KV K dtype: ") + ggml_type_name(cfg.type_k));
     }
@@ -113,12 +116,19 @@ void NativeKvCache::destroy() {
         ggml_free(ggml_ctx_);
         ggml_ctx_ = nullptr;
     }
-    pool_        = nullptr;
-    kv_size_pad_ = 0;
-    n_used_      = 0;
-    total_bytes_ = 0;
-    on_gpu_      = false;
-    allocated_   = false;
+    pool_             = nullptr;
+    kv_size_pad_      = 0;
+    n_used_           = 0;
+    total_cells_used_ = 0;
+    free_cursor_      = 0;
+    total_bytes_      = 0;
+    on_gpu_           = false;
+    allocated_        = false;
+    cell_seq_id_.clear();
+    cell_pos_.clear();
+    seq_active_.clear();
+    seq_n_used_.clear();
+    seq_cells_.clear();
 }
 
 bool NativeKvCache::allocate(
@@ -291,9 +301,238 @@ bool NativeKvCache::allocate(
 
     total_bytes_ = pool_handles_[0].capacity + pool_handles_[1].capacity +
                    (rot_total > 0 ? pool_handles_[2].capacity : 0);
-    n_used_      = 0;
-    allocated_   = true;
+    n_used_           = 0;
+    total_cells_used_ = 0;
+    free_cursor_      = 0;
+    cell_seq_id_.assign(static_cast<size_t>(kv_size_pad_), -1);
+    cell_pos_.assign(static_cast<size_t>(kv_size_pad_), -1);
+    seq_active_.assign(static_cast<size_t>(cfg_.n_seq_max), false);
+    seq_active_[0] = true;
+    seq_n_used_.assign(static_cast<size_t>(cfg_.n_seq_max), 0);
+    seq_cells_.assign(static_cast<size_t>(cfg_.n_seq_max), {});
+    allocated_        = true;
     return true;
+}
+
+bool NativeKvCache::create_seq(int32_t requested_seq_id, int32_t & out_seq_id, std::string * err_out) {
+    if (!allocated_) {
+        if (err_out) { *err_out = "KV cache is not allocated"; }
+        return false;
+    }
+    int32_t chosen = requested_seq_id;
+    if (chosen < 0) {
+        if (chosen != -1) {
+            if (err_out) { *err_out = "invalid negative seq_id"; }
+            return false;
+        }
+        for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
+            if (!seq_active_[static_cast<size_t>(s)]) {
+                chosen = s;
+                break;
+            }
+        }
+        if (chosen < 0) {
+            if (err_out) { *err_out = "no free sequence slots (n_seq_max=" + std::to_string(cfg_.n_seq_max) + ")"; }
+            return false;
+        }
+    } else {
+        if (chosen >= cfg_.n_seq_max) {
+            if (err_out) { *err_out = "seq_id exceeds n_seq_max=" + std::to_string(cfg_.n_seq_max); }
+            return false;
+        }
+        if (seq_active_[static_cast<size_t>(chosen)]) {
+            if (err_out) { *err_out = "seq_id " + std::to_string(chosen) + " is already active"; }
+            return false;
+        }
+    }
+    seq_active_[static_cast<size_t>(chosen)] = true;
+    seq_n_used_[static_cast<size_t>(chosen)] = 0;
+    seq_cells_[static_cast<size_t>(chosen)].clear();
+    out_seq_id = chosen;
+    return true;
+}
+
+bool NativeKvCache::destroy_seq(int32_t seq_id, std::string * err_out) {
+    if (!allocated_ || seq_id < 0 || seq_id >= cfg_.n_seq_max || !seq_active_[static_cast<size_t>(seq_id)]) {
+        if (err_out) { *err_out = "cannot destroy inactive or out-of-range seq_id " + std::to_string(seq_id); }
+        return false;
+    }
+    for (int32_t c : seq_cells_[static_cast<size_t>(seq_id)]) {
+        if (c >= 0 && c < kv_size_pad_) {
+            cell_seq_id_[static_cast<size_t>(c)] = -1;
+            cell_pos_[static_cast<size_t>(c)]    = -1;
+            total_cells_used_ = std::max<int32_t>(0, total_cells_used_ - 1);
+            free_cursor_      = std::min<int32_t>(free_cursor_, c);
+        }
+    }
+    seq_cells_[static_cast<size_t>(seq_id)].clear();
+    seq_n_used_[static_cast<size_t>(seq_id)] = 0;
+    seq_active_[static_cast<size_t>(seq_id)] = false;
+    n_used_ = total_cells_used_;
+    return true;
+}
+
+bool NativeKvCache::reset_seq(int32_t seq_id, std::string * err_out) {
+    if (!allocated_ || seq_id < 0 || seq_id >= cfg_.n_seq_max || !seq_active_[static_cast<size_t>(seq_id)]) {
+        if (err_out) { *err_out = "cannot reset inactive or out-of-range seq_id " + std::to_string(seq_id); }
+        return false;
+    }
+    for (int32_t c : seq_cells_[static_cast<size_t>(seq_id)]) {
+        if (c >= 0 && c < kv_size_pad_) {
+            cell_seq_id_[static_cast<size_t>(c)] = -1;
+            cell_pos_[static_cast<size_t>(c)]    = -1;
+            total_cells_used_ = std::max<int32_t>(0, total_cells_used_ - 1);
+            free_cursor_      = std::min<int32_t>(free_cursor_, c);
+        }
+    }
+    seq_cells_[static_cast<size_t>(seq_id)].clear();
+    seq_n_used_[static_cast<size_t>(seq_id)] = 0;
+    n_used_ = total_cells_used_;
+    return true;
+}
+
+bool NativeKvCache::is_seq_active(int32_t seq_id) const {
+    return allocated_ && seq_id >= 0 && seq_id < cfg_.n_seq_max && seq_active_[static_cast<size_t>(seq_id)];
+}
+
+int32_t NativeKvCache::seq_n_used(int32_t seq_id) const {
+    if (!is_seq_active(seq_id)) { return 0; }
+    return seq_n_used_[static_cast<size_t>(seq_id)];
+}
+
+int32_t NativeKvCache::seq_pos_max(int32_t seq_id) const {
+    if (!is_seq_active(seq_id)) { return -1; }
+    const int32_t used = seq_n_used_[static_cast<size_t>(seq_id)];
+    return used > 0 ? (used - 1) : -1;
+}
+
+bool NativeKvCache::is_contiguous_single_seq() const {
+    return allocated_ && cfg_.n_seq_max == 1 && seq_active_[0];
+}
+
+bool NativeKvCache::prepare_batch_write(
+        const int32_t * seq_ids,
+        const int32_t * positions,
+        size_t          n_tokens,
+        BatchKvPlan &   plan) {
+    plan = BatchKvPlan{};
+    if (!allocated_) {
+        plan.error = "KV cache is not allocated";
+        return false;
+    }
+    if (!positions || n_tokens == 0) {
+        plan.error = "empty batch or null positions";
+        return false;
+    }
+    plan.saved_seq_n_used = seq_n_used_;
+    plan.kv_idxs.reserve(n_tokens);
+    plan.seq_ids.reserve(n_tokens);
+    plan.positions.reserve(n_tokens);
+
+    for (size_t i = 0; i < n_tokens; ++i) {
+        const int32_t s = seq_ids ? seq_ids[i] : 0;
+        const int32_t p = positions[i];
+        if (s < 0 || s >= cfg_.n_seq_max || !seq_active_[static_cast<size_t>(s)]) {
+            abort_batch_write(plan);
+            plan.invalid_seq = true;
+            plan.error = "invalid or inactive seq_id " + std::to_string(s);
+            return false;
+        }
+        if (p < 0 || p >= cfg_.n_ctx) {
+            const bool is_ovf = (p >= cfg_.n_ctx);
+            abort_batch_write(plan);
+            plan.overflow = is_ovf;
+            plan.error = is_ovf
+                ? ("context overflow: pos=" + std::to_string(p) + " >= n_ctx=" + std::to_string(cfg_.n_ctx))
+                : ("invalid negative pos=" + std::to_string(p));
+            return false;
+        }
+        for (size_t k = 0; k < i; ++k) {
+            if (plan.seq_ids[k] == s && plan.positions[k] == p) {
+                abort_batch_write(plan);
+                plan.error = "duplicate (seq_id, pos) in batch: (" + std::to_string(s) + ", " + std::to_string(p) + ")";
+                return false;
+            }
+        }
+        const size_t su = static_cast<size_t>(s);
+        if (p > seq_n_used_[su]) {
+            abort_batch_write(plan);
+            plan.error = "non-contiguous KV gap for seq_id " + std::to_string(s) +
+                         ": pos=" + std::to_string(p) + " > n_used=" + std::to_string(seq_n_used_[su]);
+            return false;
+        }
+
+        int32_t phys = -1;
+        if (p < seq_n_used_[su]) {
+            plan.is_overwrite = true;
+            phys = seq_cells_[su][static_cast<size_t>(p)];
+        } else {
+            if (total_cells_used_ >= cfg_.n_ctx) {
+                abort_batch_write(plan);
+                plan.overflow = true;
+                plan.error = "context overflow: KV pool capacity exhausted (n_ctx=" + std::to_string(cfg_.n_ctx) + ")";
+                return false;
+            }
+            while (free_cursor_ < kv_size_pad_ && cell_seq_id_[static_cast<size_t>(free_cursor_)] != -1) {
+                ++free_cursor_;
+            }
+            if (free_cursor_ >= kv_size_pad_) {
+                free_cursor_ = 0;
+                while (free_cursor_ < kv_size_pad_ && cell_seq_id_[static_cast<size_t>(free_cursor_)] != -1) {
+                    ++free_cursor_;
+                }
+            }
+            if (free_cursor_ >= kv_size_pad_) {
+                abort_batch_write(plan);
+                plan.overflow = true;
+                plan.error = "KV physical pool full";
+                return false;
+            }
+            phys = free_cursor_;
+            cell_seq_id_[static_cast<size_t>(phys)] = s;
+            cell_pos_[static_cast<size_t>(phys)]    = p;
+            seq_cells_[su].push_back(phys);
+            seq_n_used_[su] = p + 1;
+            ++total_cells_used_;
+            ++free_cursor_;
+            plan.allocated_cells.push_back(phys);
+        }
+        plan.kv_idxs.push_back(static_cast<int64_t>(phys));
+        plan.seq_ids.push_back(s);
+        plan.positions.push_back(p);
+    }
+
+    int32_t hi = kv_size_pad_ - 1;
+    while (hi > 0 && cell_seq_id_[static_cast<size_t>(hi)] == -1) {
+        --hi;
+    }
+    plan.active_kv_pad = active_kv_padded(hi + 1);
+    n_used_            = total_cells_used_;
+    plan.ok            = true;
+    return true;
+}
+
+void NativeKvCache::commit_batch_write(const BatchKvPlan & /*plan*/) {
+    n_used_ = total_cells_used_;
+}
+
+void NativeKvCache::abort_batch_write(const BatchKvPlan & plan) {
+    for (auto it = plan.allocated_cells.rbegin(); it != plan.allocated_cells.rend(); ++it) {
+        const int32_t c = *it;
+        if (c >= 0 && c < kv_size_pad_) {
+            cell_seq_id_[static_cast<size_t>(c)] = -1;
+            cell_pos_[static_cast<size_t>(c)]    = -1;
+            total_cells_used_ = std::max<int32_t>(0, total_cells_used_ - 1);
+            free_cursor_      = std::min<int32_t>(free_cursor_, c);
+        }
+    }
+    if (plan.saved_seq_n_used.size() == seq_n_used_.size()) {
+        seq_n_used_ = plan.saved_seq_n_used;
+        for (size_t s = 0; s < seq_cells_.size(); ++s) {
+            seq_cells_[s].resize(static_cast<size_t>(seq_n_used_[s]));
+        }
+    }
+    n_used_ = total_cells_used_;
 }
 
 int32_t NativeKvCache::active_kv_padded(int32_t pos_end_exclusive) const {
@@ -333,49 +572,106 @@ KvWriteCheck NativeKvCache::check_write_range(int32_t pos_start, int32_t n_token
             << ") exceeds n_ctx=" << cfg_.n_ctx;
         return {false, false, oss.str()};
     }
-    if (pos_start > n_used_) {
+    const int32_t cur_used = seq_n_used(0);
+    if (pos_start > cur_used) {
         std::ostringstream oss;
-        oss << "non-contiguous KV gap: pos_start=" << pos_start << " > n_used=" << n_used_;
+        oss << "non-contiguous KV gap: pos_start=" << pos_start << " > n_used=" << cur_used;
         return {false, false, oss.str()};
     }
-    return {true, pos_start < n_used_, {}};
+    return {true, pos_start < cur_used, {}};
 }
 
 void NativeKvCache::commit_write(int32_t pos_start, int32_t n_tokens) {
+    if (!is_seq_active(0)) { return; }
     const int32_t end_pos = pos_start + n_tokens;
-    if (end_pos > n_used_) {
-        n_used_ = end_pos;
+    for (int32_t p = seq_n_used_[0]; p < end_pos && p < kv_size_pad_; ++p) {
+        cell_seq_id_[static_cast<size_t>(p)] = 0;
+        cell_pos_[static_cast<size_t>(p)]    = p;
+        seq_cells_[0].push_back(p);
+        ++total_cells_used_;
+        free_cursor_ = std::max<int32_t>(free_cursor_, p + 1);
     }
+    if (end_pos > seq_n_used_[0]) {
+        seq_n_used_[0] = end_pos;
+    }
+    n_used_ = total_cells_used_;
 }
 
 void NativeKvCache::clear() {
-    n_used_ = 0;
+    for (size_t s = 0; s < seq_cells_.size(); ++s) {
+        for (int32_t c : seq_cells_[s]) {
+            if (c >= 0 && c < kv_size_pad_) {
+                cell_seq_id_[static_cast<size_t>(c)] = -1;
+                cell_pos_[static_cast<size_t>(c)]    = -1;
+            }
+        }
+        seq_cells_[s].clear();
+        seq_n_used_[s] = 0;
+    }
+    total_cells_used_ = 0;
+    n_used_           = 0;
+    free_cursor_      = 0;
 }
 
 bool NativeKvCache::truncate(int32_t new_n_used) {
-    if (new_n_used < 0 || new_n_used > n_used_) {
+    if (!is_seq_active(0) || new_n_used < 0 || new_n_used > seq_n_used_[0]) {
         return false;
     }
-    n_used_ = new_n_used;
+    while (static_cast<int32_t>(seq_cells_[0].size()) > new_n_used) {
+        const int32_t c = seq_cells_[0].back();
+        seq_cells_[0].pop_back();
+        if (c >= 0 && c < kv_size_pad_) {
+            cell_seq_id_[static_cast<size_t>(c)] = -1;
+            cell_pos_[static_cast<size_t>(c)]    = -1;
+            total_cells_used_ = std::max<int32_t>(0, total_cells_used_ - 1);
+            free_cursor_      = std::min<int32_t>(free_cursor_, c);
+        }
+    }
+    seq_n_used_[0] = new_n_used;
+    n_used_        = total_cells_used_;
     return true;
 }
 
 KvRollbackStatus NativeKvCache::rollback_range(int32_t pos_min, int32_t pos_max) {
+    return rollback_seq_range(0, pos_min, pos_max);
+}
+
+KvRollbackStatus NativeKvCache::rollback_seq_range(int32_t seq_id, int32_t pos_min, int32_t pos_max) {
     if (!allocated_) { return KvRollbackStatus::InvalidRange; }
+    if (seq_id == -1) {
+        for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
+            if (!seq_active_[static_cast<size_t>(s)]) { continue; }
+            const KvRollbackStatus st = rollback_seq_range(s, pos_min, pos_max);
+            if (st != KvRollbackStatus::Ok) { return st; }
+        }
+        return KvRollbackStatus::Ok;
+    }
+    if (!is_seq_active(seq_id)) { return KvRollbackStatus::InvalidRange; }
+    const size_t su = static_cast<size_t>(seq_id);
+    const int32_t cur_used = seq_n_used_[su];
     const int32_t p0 = std::max<int32_t>(0, pos_min);
-    const int32_t p1 = (pos_max < 0 || pos_max > n_used_) ? n_used_ : pos_max;
+    const int32_t p1 = (pos_max < 0 || pos_max > cur_used) ? cur_used : pos_max;
     if (pos_max >= 0 && pos_max < p0) {
         return KvRollbackStatus::InvalidRange;
     }
-    if (p0 >= n_used_ || p0 >= p1) {
-        return KvRollbackStatus::Ok; // nothing to remove
-    }
-    if (p1 >= n_used_) {
-        // Pure suffix/tail truncation — safe O(1) watermark rollback!
-        n_used_ = p0;
+    if (p0 >= cur_used || p0 >= p1) {
         return KvRollbackStatus::Ok;
     }
-    // Interior range removal [p0, p1) where p1 < n_used_ would leave a hole in contiguous KV.
+    if (p1 >= cur_used) {
+        while (static_cast<int32_t>(seq_cells_[su].size()) > p0) {
+            const int32_t c = seq_cells_[su].back();
+            seq_cells_[su].pop_back();
+            if (c >= 0 && c < kv_size_pad_) {
+                cell_seq_id_[static_cast<size_t>(c)] = -1;
+                cell_pos_[static_cast<size_t>(c)]    = -1;
+                total_cells_used_ = std::max<int32_t>(0, total_cells_used_ - 1);
+                free_cursor_      = std::min<int32_t>(free_cursor_, c);
+            }
+        }
+        seq_n_used_[su] = p0;
+        n_used_         = total_cells_used_;
+        return KvRollbackStatus::Ok;
+    }
     return KvRollbackStatus::NonContiguousHole;
 }
 

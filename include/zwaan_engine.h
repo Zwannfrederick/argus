@@ -295,6 +295,17 @@ typedef struct zwaan_sampling_params {
     uint32_t _pad;
 } zwaan_sampling_params_t;
 
+typedef struct zwaan_sampling_ex_params {
+    uint32_t                struct_size;
+    uint32_t                abi_version;
+    zwaan_sampling_params_t base;
+    float                   frequency_penalty;
+    float                   presence_penalty;
+    const zwaan_token_t *   stop_tokens;
+    size_t                  n_stop_tokens;
+    bool *                  out_stopped; /* optional: true if token is EOG or in stop_tokens */
+} zwaan_sampling_ex_params_t;
+
 typedef struct zwaan_chat_message {
     const char * role;        /* e.g. "system", "user", "assistant" */
     const char * content;
@@ -324,10 +335,11 @@ typedef struct zwaan_telemetry {
 
 /* ---------- Default Initializers ---------- */
 
-ZWAAN_API zwaan_engine_params_t   zwaan_engine_default_params(void);
-ZWAAN_API zwaan_model_params_t    zwaan_model_default_params(void);
-ZWAAN_API zwaan_context_params_t  zwaan_context_default_params(void);
-ZWAAN_API zwaan_sampling_params_t zwaan_sampling_default_params(void);
+ZWAAN_API zwaan_engine_params_t      zwaan_engine_default_params(void);
+ZWAAN_API zwaan_model_params_t       zwaan_model_default_params(void);
+ZWAAN_API zwaan_context_params_t     zwaan_context_default_params(void);
+ZWAAN_API zwaan_sampling_params_t    zwaan_sampling_default_params(void);
+ZWAAN_API zwaan_sampling_ex_params_t zwaan_sampling_ex_default_params(void);
 
 /* ---------- Diagnostics & Error Handling ---------- */
 
@@ -403,6 +415,25 @@ ZWAAN_API zwaan_status_t zwaan_kv_seq_pos_max(
     zwaan_seq_id_t          seq_id,
     zwaan_pos_t *           out_pos);
 
+/* Multi-sequence lifecycle & per-sequence sampler state (Z1.0 / Z1.1). */
+ZWAAN_API zwaan_status_t zwaan_seq_create(
+    zwaan_context_t * ctx,
+    zwaan_seq_id_t    requested_seq_id, /* -1 => lowest free seq_id */
+    zwaan_seq_id_t *  out_seq_id);
+
+ZWAAN_API zwaan_status_t zwaan_seq_destroy(
+    zwaan_context_t * ctx,
+    zwaan_seq_id_t    seq_id);
+
+ZWAAN_API zwaan_status_t zwaan_seq_reset(
+    zwaan_context_t * ctx,
+    zwaan_seq_id_t    seq_id);
+
+ZWAAN_API zwaan_status_t zwaan_seq_set_seed(
+    zwaan_context_t * ctx,
+    zwaan_seq_id_t    seq_id,
+    uint32_t          seed);
+
 /* ---------- Coarse-Grained Execution & Logits ---------- */
 
 ZWAAN_API zwaan_status_t zwaan_eval_prefill(
@@ -438,6 +469,14 @@ ZWAAN_API zwaan_status_t zwaan_sample_next(
     const zwaan_token_t *           recent_tokens,
     size_t                          n_recent_tokens,
     zwaan_token_t *                 out_token);
+
+ZWAAN_API zwaan_status_t zwaan_sample_next_ex(
+    zwaan_context_t *                  ctx,
+    int32_t                            output_index,
+    const zwaan_sampling_ex_params_t * params,
+    const zwaan_token_t *              recent_tokens,
+    size_t                             n_recent_tokens,
+    zwaan_token_t *                    out_token);
 
 ZWAAN_API zwaan_status_t zwaan_context_get_telemetry(
     const zwaan_context_t * ctx,
