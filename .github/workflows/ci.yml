@@ -13,6 +13,12 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      native_model_validation:
+        description: "Run pinned Qwen2 CPU model validation (about 409 MiB download)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,7 +67,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest pillow setuptools build twine pyyaml
       - name: Packaging hygiene, SDK, CI workflow, and PR policy tests
-        run: python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py tests/test_pr_policy.py tests/test_ci_workflows.py
+        run: python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py tests/test_pr_policy.py tests/test_ci_workflows.py tests/test_validation_runner.py
       - name: Build wheel + sdist, verify metadata, and clean-venv smoke install
         run: |
           set -euo pipefail
@@ -230,6 +236,51 @@ jobs:
             -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
             -lzwaan_native_core -lggml-base -o /tmp/test_native_loader
           LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" /tmp/test_native_loader
+      - name: Run shared validation against the source build
+        run: |
+          set -euo pipefail
+          GGML_LIB_DIR="$(dirname "$(find ggml-substrate/build -name 'libggml.so' | head -n1)")"
+          ZWAAN_BACKEND_DIR="$PWD/$GGML_LIB_DIR" LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
+            python3 tools/validation/run.py --library build-native/out/libzwaan_native_engine.so \
+              --artifact-revision "$GITHUB_SHA" --out validation-source.json
+      - name: Upload source validation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-validation
+          path: validation-source.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: inputs.native_model_validation
+      - name: Required pinned-model native CPU validation
+        if: inputs.native_model_validation
+        env:
+          MODEL_REVISION: 9217f5db79a29953eb74d5343926648285ec7e67
+          MODEL_SHA256: 7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed
+        run: |
+          set -euo pipefail
+          GGML_LIB_DIR="$(dirname "$(find ggml-substrate/build -name 'libggml.so' | head -n1)")"
+          export ZWAAN_BACKEND_DIR="$PWD/$GGML_LIB_DIR"
+          export LD_LIBRARY_PATH="$PWD/build-native/out:$ZWAAN_BACKEND_DIR"
+          export ZWAAN_NATIVE_ENGINE_LIB="$PWD/build-native/out/libzwaan_native_engine.so"
+          export ZWAAN_G3_NATIVE_NGL=0
+          export ZWAAN_G3_NATIVE_MODEL="$RUNNER_TEMP/qwen2.5-0.5b-instruct-q4_0.gguf"
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 --max-time 300 \
+            "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/$MODEL_REVISION/qwen2.5-0.5b-instruct-q4_0.gguf" \
+            --output "$ZWAAN_G3_NATIVE_MODEL"
+          printf '%s  %s\n' "$MODEL_SHA256" "$ZWAAN_G3_NATIVE_MODEL" | sha256sum -c -
+          python3 tools/validation/run.py --library "$ZWAAN_NATIVE_ENGINE_LIB" \
+            --artifact-revision "$GITHUB_SHA" --model "$ZWAAN_G3_NATIVE_MODEL" \
+            --model-revision "$MODEL_REVISION" --model-sha256 "$MODEL_SHA256" \
+            --weight-quantization Q4_0 --no-flash-attn --teacher-token-ids 576 37611 2038 \
+            --matrix-ubatches 17 64 128 200 --out validation-native-model.json
+          cargo test --locked --manifest-path rust/Cargo.toml -p zwaan-core --test native_engine_live \
+            -- g3_native_engine_end_to_end_zero_libllama --exact --ignored
+      - name: Upload native model validation report
+        if: always() && inputs.native_model_validation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-model-validation
+          path: validation-native-model.json
 
   native-wheel-linux:
     runs-on: ubuntu-latest

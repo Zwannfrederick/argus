@@ -1,7 +1,7 @@
 //! Integration tests for `zwaan_core::engine` Rust RAII bindings over `libargus_engine.so`.
 //! Run live GPU tests with:
 //!   ZWAAN_LIVE_MODEL=scratch/models/gemma-4-E4B-it-Q4_K_M.gguf \
-//!     cargo test -p zwaan-core --test native_engine_live -- --nocapture
+//!     cargo test -p zwaan-core --test native_engine_live -- live_native_engine_lifecycle_cancel_and_concurrency --exact --ignored --nocapture
 
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -31,12 +31,26 @@ fn native_context_is_send_and_not_sync() {
     assert!(!<Wrapper<NativeContext> as NotSync>::is_sync());
 }
 
+fn required_reference_model() -> PathBuf {
+    let model = PathBuf::from(
+        std::env::var_os("ZWAAN_LIVE_MODEL")
+            .or_else(|| std::env::var_os("ARGUS_LIVE_MODEL"))
+            .expect(
+                "ZWAAN_LIVE_MODEL must point to a local GGUF when a reference live test is selected",
+            ),
+    );
+    assert!(
+        model.is_file(),
+        "Model fixture missing: {}",
+        model.display()
+    );
+    model
+}
+
 #[test]
+#[ignore = "requires ZWAAN_LIVE_MODEL and a built reference engine"]
 fn live_native_engine_lifecycle_cancel_and_concurrency() {
-    let Some(model_path) = std::env::var_os("ZWAAN_LIVE_MODEL").map(PathBuf::from) else {
-        eprintln!("skipping live Rust native engine test (set ZWAAN_LIVE_MODEL to run)");
-        return;
-    };
+    let model_path = required_reference_model();
     let ngl: i32 = std::env::var("ZWAAN_LIVE_NGL")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -228,11 +242,9 @@ fn live_native_engine_lifecycle_cancel_and_concurrency() {
 ///    rollback/telemetry on T2 -> Drop on T4 with 0 VRAM leak and bit-exact greedy parity).
 /// 4. CancelToken / context Drop race stress + borrowed logits generation monotonicity + repeated load/unload.
 #[test]
+#[ignore = "requires ZWAAN_LIVE_MODEL and a built reference engine"]
 fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
-    let Some(model_path) = std::env::var_os("ZWAAN_LIVE_MODEL").map(PathBuf::from) else {
-        eprintln!("skipping G2.8 live regressions (set ZWAAN_LIVE_MODEL to run)");
-        return;
-    };
+    let model_path = required_reference_model();
     let ngl: i32 = std::env::var("ZWAAN_LIVE_NGL")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -523,17 +535,30 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
 }
 
 #[test]
+#[ignore = "requires ZWAAN_G3_NATIVE_MODEL and a built native engine"]
 fn g3_native_engine_end_to_end_zero_libllama() {
     use zwaan_core::engine::EngineImplementation;
 
-    let Ok(model_path) =
-        std::env::var("ZWAAN_G3_NATIVE_MODEL").or_else(|_| std::env::var("ZWAAN_G3_NATIVE_MODEL"))
-    else {
-        eprintln!(
-            "[SKIP] Set ZWAAN_G3_NATIVE_MODEL (or ZWAAN_G3_NATIVE_MODEL) to run G3 M8 zero-libllama Rust live test"
-        );
-        return;
-    };
+    let model_path = PathBuf::from(
+        std::env::var_os("ZWAAN_G3_NATIVE_MODEL")
+            .or_else(|| std::env::var_os("ARGUS_G3_NATIVE_MODEL"))
+            .expect(
+                "ZWAAN_G3_NATIVE_MODEL must point to a local Qwen2 GGUF for the native live test",
+            ),
+    );
+    assert!(
+        model_path.is_file(),
+        "Model fixture missing: {}",
+        model_path.display()
+    );
+    let gpu_layers: i32 = std::env::var("ZWAAN_G3_NATIVE_NGL")
+        .map(|value| {
+            value
+                .parse()
+                .expect("ZWAAN_G3_NATIVE_NGL must be an integer")
+        })
+        .unwrap_or(99);
+    assert!(gpu_layers >= 0, "ZWAAN_G3_NATIVE_NGL must be nonnegative");
     let engine = NativeEngine::open_with_implementation(
         EngineImplementation::Native,
         &EngineParams {
@@ -577,13 +602,13 @@ fn g3_native_engine_end_to_end_zero_libllama() {
     // 3. Load Qwen2.5-0.5B natively, check metadata, tokenize, prefill, greedy decode & thread migration
     let model = engine
         .load_model(
-            Path::new(&model_path),
+            &model_path,
             &ModelParams {
-                n_gpu_layers: 99,
+                n_gpu_layers: gpu_layers,
                 ..ModelParams::default()
             },
         )
-        .expect("load Qwen2.5 via libargus_native_engine");
+        .expect("load Qwen2.5 via libzwaan_native_engine");
     let info = model.info().expect("model info");
     assert_eq!(info.arch_name, "qwen2");
     assert_eq!(info.n_layers, 24);
@@ -604,7 +629,7 @@ fn g3_native_engine_end_to_end_zero_libllama() {
         n_ctx: 512,
         n_batch: 256,
         n_ubatch: 256,
-        kv_offload: true,
+        kv_offload: gpu_layers > 0,
         flash_attn: true,
         kv_type_k: KvDtype::F16,
         kv_type_v: KvDtype::F16,
