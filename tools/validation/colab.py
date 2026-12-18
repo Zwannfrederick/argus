@@ -3,6 +3,8 @@
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -11,10 +13,29 @@ from uuid import uuid4
 from run import EXIT_CODES, write_report
 
 
+def colab_cmd():
+    exe = shutil.which("colab")
+    if exe:
+        return [exe]
+    if shutil.which("uvx"):
+        return ["uvx", "--offline", "--from", "google-colab-cli", "colab"]
+    return ["colab"]
+
+
+def colab_env():
+    env = os.environ.copy()
+    if "DBUS_SESSION_BUS_ADDRESS" not in env:
+        bus = Path(f"/run/user/{os.getuid()}/bus")
+        if bus.exists():
+            env.setdefault("XDG_RUNTIME_DIR", str(bus.parent))
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    return env
+
+
 def invoke(timeout, *args):
     result = subprocess.run(
-        ["colab", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=timeout, check=False,
+        [*colab_cmd(), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        env=colab_env(), timeout=timeout, check=False,
     )
     if result.returncode:
         raise RuntimeError(f"colab {args[0]} exited {result.returncode}; check CLI auth and session status")
@@ -37,6 +58,7 @@ def main():
 
     remote_report = f"/tmp/zwaan-validation-{uuid4().hex}.json"
     runner = Path(__file__).with_name("run.py").read_text()
+    matrix_mod = Path(__file__).with_name("z02_matrix.py").read_text()
     with tempfile.TemporaryDirectory(prefix="zwaan-colab-") as temp:
         launcher = Path(temp) / "launcher.py"
         downloaded = Path(temp) / "report.json"
@@ -45,12 +67,14 @@ def main():
             "with tempfile.TemporaryDirectory(prefix='zwaan-validation-') as directory:\n"
             "    runner = pathlib.Path(directory) / 'run.py'\n"
             f"    runner.write_text({runner!r})\n"
+            "    matrix = pathlib.Path(directory) / 'z02_matrix.py'\n"
+            f"    matrix.write_text({matrix_mod!r})\n"
             f"    args = {[*runner_args, '--out', remote_report]!r}\n"
             "    subprocess.run([sys.executable, str(runner), *args], check=False,\n"
             "                   env=dict(os.environ, COLAB_RELEASE_TAG='cli'))\n"
         )
         try:
-            invoke(args.transport_timeout, "exec", "-s", args.session, "-f", str(launcher))
+            invoke(args.transport_timeout, "exec", "--timeout", str(args.transport_timeout), "-s", args.session, "-f", str(launcher))
             invoke(60, "download", "-s", args.session, remote_report, str(downloaded))
             report = json.loads(downloaded.read_text())
             outcome = report["outcome"]

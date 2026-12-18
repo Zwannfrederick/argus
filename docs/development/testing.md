@@ -87,7 +87,13 @@ Outcomes and exit codes are `PASS` (0), `FAIL` (1), `INFRASTRUCTURE_ERROR` (2), 
 session_dir="/run/user/$(id -u)"
 test -S "$session_dir/bus" &&
   XDG_RUNTIME_DIR="$session_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$session_dir/bus" \
-    colab --auth=oauth2 sessions
+    uvx --offline --from google-colab-cli colab --auth=oauth2 sessions
 ```
+
+Colab validation rules:
+- Use `tools/validation/colab.py --session <name> --transport-timeout 900 --out <report.json> -- ...` (preserves `--timeout` propagation to `colab exec` so silent runs do not hit the CLI's 30s default idle timeout, and falls back to `uvx --offline --from google-colab-cli colab` when `colab` is not on `PATH`).
+- **Keep PyPI/wheel and source validation strictly isolated:** never allow source-built `libzwaan_*` libraries or custom `LD_LIBRARY_PATH`/`ZWAAN_BACKEND_DIR` to mask or contaminate `--pypi` or `--wheel` tests. Report published-wheel compatibility and source-build compatibility separately, and preserve initial environment/venv failures (`INFRASTRUCTURE_ERROR`) alongside root-cause fixes.
+- **Identical gates across hardware:** reuse verified model SHA256s, prompts, seeds, and diagnostic tolerances (`0.2` logit / `0.05` log-prob) across all accelerators; discover GPU arch, driver, CUDA version, and free VRAM dynamically; mark unexecuted accelerators `NOT_TESTED`.
+- **Compute efficiency:** cache verified GGUF weights and builds keyed by `(git_sha, compiler, cuda_version, sm_arch, build_flags)` where safe, run local and remote workloads concurrently, download reports/logs locally before termination, and always release GPU sessions (`colab stop -s <name>`) once evidence is collected.
 
 See the [Z0.1 CUDA investigation](z01-cuda-numerics.md) for the fixed-token matrix, kernel traces, operator oracle and validation policy.

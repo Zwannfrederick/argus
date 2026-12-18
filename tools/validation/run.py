@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import ctypes as ct
 import hashlib
-import heapq
 import importlib.util
 import json
 import math
@@ -14,6 +13,7 @@ import os
 import platform
 import re
 import resource
+import shutil
 import signal
 import statistics
 import subprocess
@@ -21,14 +21,27 @@ import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from array import array
 from dataclasses import asdict
 from functools import partial
 from importlib import metadata
-from operator import itemgetter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+_VALIDATION_DIR = str(Path(__file__).resolve().parent)
+if _VALIDATION_DIR not in sys.path:
+    sys.path.insert(0, _VALIDATION_DIR)
+
+from z02_matrix import (  # noqa: E402
+    PROMPT_TEMPLATES,
+    compare,
+    describe_kernel_dispatch,
+    evaluate_task_quality,
+    pci_id,
+    row_metrics,
+    run_z02_matrix as _run_z02_matrix_impl,
+    top_ranked,
+)
+
 CPU_PACKAGE = "zwaan-inference"
 CUDA_PACKAGE = "zwaan-inference-cuda"
 EXIT_CODES = {"PASS": 0, "FAIL": 1, "SKIP": 3, "NOT_TESTED": 4, "INFRASTRUCTURE_ERROR": 2}
@@ -75,13 +88,6 @@ def mapped_libraries():
     maps = Path("/proc/self/maps").read_text()
     return sorted({Path(line.split(maxsplit=5)[-1]).name for line in maps.splitlines()
                    if re.search(r"/lib(?:ggml|llama|cuda|cublas)[^/]*\.so", line)})
-
-
-def pci_id(value):
-    domain, sep, bus_slot = value.lower().strip().partition(":")
-    if sep and ":" in bus_slot:
-        return f"{int(domain, 16):04x}:{bus_slot}"
-    return value.lower().strip()
 
 
 def hardware():
@@ -163,54 +169,6 @@ def snapshot(ctx, vocab):
     return token, logits
 
 
-def log_partition(logits):
-    maximum = max(logits)
-    return maximum + math.log(math.fsum(math.exp(value - maximum) for value in logits))
-
-
-def top_two(logits):
-    highest, second = heapq.nlargest(2, enumerate(logits), key=itemgetter(1))
-    return {"top1": highest[0], "top2": second[0], "margin": highest[1] - second[1]}
-
-
-def row_metrics(index, position, expected, actual):
-    token, a = expected
-    _, b = actual
-    delta = [x - y for x, y in zip(a, b, strict=True)]
-    log_partition_delta = log_partition(a) - log_partition(b)
-    return {
-        "output_index": index,
-        "position": position,
-        "abs_logit_delta": max(map(abs, delta)),
-        "relative_logit_l2": math.sqrt(math.fsum(d * d for d in delta))
-        / max(math.sqrt(math.fsum(x * x for x in a)), 1e-12),
-        "abs_logprob_delta": max(abs(d - log_partition_delta) for d in delta),
-        "abs_cold_token_logprob_delta": abs(delta[token] - log_partition_delta),
-        "cold": top_two(a),
-        "candidate": top_two(b),
-    }
-
-
-def compare(expected, actual, spec):
-    pairs = list(zip(expected, actual, strict=True))
-    exact = all(array("f", a).tobytes() == array("f", b).tobytes() for (_, a), (_, b) in pairs)
-    start = spec.get("prompt_tokens", 1) - 1
-    rows = [row_metrics(i, start + i, a, b) for i, (a, b) in enumerate(pairs)]
-    max_logit_delta = max(row["abs_logit_delta"] for row in rows)
-    max_logp_delta = max(row["abs_cold_token_logprob_delta"] for row in rows)
-    expected_ids = [token for token, _ in expected]
-    actual_ids = [token for token, _ in actual]
-    equal = (expected_ids == actual_ids and max_logit_delta <= spec["logit_atol"]
-             and max_logp_delta <= spec["logprob_atol"])
-    return equal, {
-        "bit_exact_logits": exact, "greedy_token_ids": actual_ids,
-        "max_abs_logit_delta": max_logit_delta, "max_abs_cold_token_logprob_delta": max_logp_delta,
-        "max_relative_logit_l2": max(row["relative_logit_l2"] for row in rows),
-        "max_abs_logprob_delta": max(row["abs_logprob_delta"] for row in rows),
-        "positions": rows,
-    }
-
-
 def continuation(ctx, model, prompt_size, count, vocab, teacher_ids=None):
     rows = []
     for index in range(count):
@@ -234,14 +192,11 @@ def expect_status(call, expected):
         raise ValueError(f"Expected ABI status {expected}, but operation succeeded")
 
 
-def fixture_tokens(model, size):
-    body = model.tokenize(
-        "The observatory log lists weather, telescope repairs, and handwritten measurements. ",
-        add_special=False,
-    )
-    tail = model.tokenize("The calibration code is ORBIT-7319. What is the calibration code?",
-                          add_special=False)
-    check(body and 0 < len(tail) < size, "Prompt fixture is too short for this tokenizer")
+def fixture_tokens(model, size, prompt_name="observatory_needle"):
+    body_text, tail_text, _ = PROMPT_TEMPLATES[prompt_name]
+    body = model.tokenize(body_text, add_special=False)
+    tail = model.tokenize(tail_text, add_special=False)
+    check(body and 0 < len(tail) < size, f"Prompt fixture {prompt_name!r} does not fit size={size}")
     repeat = size - len(tail)
     return (body * ((repeat + len(body) - 1) // len(body)))[:repeat] + tail
 
@@ -276,17 +231,23 @@ def run_shape_matrix(report, model, spec, config, tokens, cold, vocab, teacher_i
             record(report, case, "FAIL", detail=str(exc))
 
 
+def run_z02_matrix(report, model, info, spec):
+    return _run_z02_matrix_impl(
+        report, model, info, spec,
+        abi_position=abi_position, check=check, continuation=continuation,
+        fixture_tokens=fixture_tokens, record=record,
+    )
+
+
 def run_model(report, model, spec):
     info = model.info()
     size, prefix = spec["prompt_tokens"], spec["prefix_tokens"]
     cold_ubatch = spec["cold_chunk_tokens"] or size
-    tokens = fixture_tokens(model, size)
+    primary_prompt = (spec.get("prompts") or ["observatory_needle"])[0]
+    tokens = fixture_tokens(model, size, prompt_name=primary_prompt)
     report["model"]["info"] = asdict(info)
     report["prompt_token_ids"] = tokens
-    report["kernel"] = {
-        "attention_op": "ggml_flash_attn_ext" if spec["flash_attn"] else "ggml_standard",
-        "device_kernel": None,
-    }
+    report["kernel"] = describe_kernel_dispatch(spec, report.get("hardware"), spec["kv"], cold_ubatch)
     context_config = {
         "n_ctx": spec["context"], "n_threads": spec["threads"], "kv_type": spec["kv"],
         "kv_offload": spec["backend"] == "cuda", "flash_attn": spec["flash_attn"],
@@ -349,8 +310,10 @@ def run_model(report, model, spec):
         except (RuntimeError, ValueError) as exc:
             record(report, case, "FAIL", retained_last_position=observed, detail=str(exc))
 
-    if spec["matrix_ubatches"]:
+    if spec["matrix_ubatches"] and not spec.get("z02_enabled"):
         run_shape_matrix(report, model, spec, context_config, tokens, cold, info.vocab_size, teacher_ids)
+    if spec.get("z02_enabled"):
+        run_z02_matrix(report, model, info, spec)
 
 
 def worker(spec):
@@ -524,6 +487,38 @@ def benchmark(spec, report, scratch, env):
         result.setdefault("summary", {})[length] = summaries
 
 
+def run_kv_probe(spec, report, scratch, env):
+    kv_list = spec.get("matrix_kv") or [spec["kv"]]
+    prompt_len = min(spec["prompt_tokens"], 200)
+    prompts = spec.get("prompts") or ["observatory_needle"]
+    probe_results = {}
+    probe_env = dict(env)
+    if spec.get("library"):
+        lib_dir = str(Path(spec["library"]).parent)
+        prev_ld = probe_env.get("LD_LIBRARY_PATH", "")
+        probe_env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev_ld}" if prev_ld else lib_dir
+    for kv_type in kv_list:
+        stage = f"kv_probe_{kv_type}"
+        cmd = [
+            spec["kv_probe_bin"], spec["model"], spec["backend"], kv_type,
+            "1" if spec["flash_attn"] else "0", str(prompt_len), prompts[0],
+        ]
+        if spec.get("pci"):
+            cmd += ["--pci", spec["pci"]]
+        output = run_command(cmd, stage, report, cwd=scratch, env=probe_env,
+                             timeout=spec["timeout"], native_worker=True)
+        if output is None:
+            continue
+        try:
+            parsed = json.loads(output)
+            ok = bool(parsed.get("prefix_bytes_identical"))
+            probe_results[kv_type] = parsed
+            record(report, stage, "PASS" if ok else "FAIL", **parsed)
+        except (ValueError, KeyError) as exc:
+            record(report, stage, "FAIL", detail=f"Invalid kv_probe output: {exc}")
+    report["kv_probe"] = probe_results
+
+
 def run(spec):
     report = {"schema_version": 1, "tests": {}, "config": spec}
     checkout = spec["source_root"] if spec["library"] else ROOT
@@ -540,14 +535,37 @@ def run(spec):
         scratch = Path(temp)
         python = Path(sys.executable)
         if spec["pypi"] or spec["wheel"]:
-            # Avoid ambient loader paths and package caches in wheel validation.
-            env.pop("LD_LIBRARY_PATH", None)
+            # Avoid ambient loader paths and package caches in wheel validation,
+            # preserving only host NVIDIA driver directories free of engine/ggml libs.
+            driver_ld = [
+                p for p in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+                if p == "/usr/lib64-nvidia" or (
+                    p and Path(p, "libnvidia-ml.so.1").exists()
+                    and not any(Path(p).glob("libggml*.so*"))
+                    and not any(Path(p).glob("libzwaan*.so*"))
+                )
+            ]
+            if driver_ld:
+                env["LD_LIBRARY_PATH"] = os.pathsep.join(driver_ld)
+            else:
+                env.pop("LD_LIBRARY_PATH", None)
             env.pop("LD_PRELOAD", None)
             env.pop("ZWAAN_BACKEND_DIR", None)
-            python = scratch / "venv" / "bin" / "python"
-            if run_command([sys.executable, "-I", "-m", "venv", str(python.parent.parent)],
-                           "venv", report, cwd=scratch, env=env, timeout=spec["timeout"]) is None:
-                return report
+            venv_dir = scratch / "venv"
+            python = venv_dir / "bin" / "python"
+            created = subprocess.run(
+                [sys.executable, "-I", "-m", "venv", str(venv_dir)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=spec["timeout"], check=False,
+            )
+            if created.returncode != 0:
+                shutil.rmtree(venv_dir, ignore_errors=True)
+                uv_bin = shutil.which("uv")
+                if uv_bin:
+                    fallback_cmd = [uv_bin, "venv", "--python", sys.executable, "--seed", str(venv_dir)]
+                else:
+                    fallback_cmd = [sys.executable, "-I", "-m", "virtualenv", str(venv_dir)]
+                if run_command(fallback_cmd, "venv", report, cwd=scratch, env=env, timeout=spec["timeout"]) is None:
+                    return report
             pip = [str(python), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
             install = [*pip, "install", "--no-deps", "--only-binary=:all:", "--no-cache-dir"]
             if spec["wheel"]:
@@ -612,6 +630,8 @@ def run(spec):
                           and not any(d["backend_kind"] == "cuda"
                                       for d in restored.get("engine", {}).get("devices", [])))
                 record(report, "plugin_uninstall", "PASS" if cpu_ok else "FAIL", verification=restored)
+        if spec.get("kv_probe_bin") and spec.get("model"):
+            run_kv_probe(spec, report, scratch, env)
     return report
 
 
@@ -652,6 +672,19 @@ def main():
     parser.add_argument("--chunk-tokens", type=int, default=17)
     parser.add_argument("--matrix-ubatches", type=int, nargs="+", default=[],
                         help="Compare each cold microbatch shape and its exact matched warm control")
+    parser.add_argument("--matrix-kv", nargs="+", choices=("f16", "q8_0", "q4_0"), default=[],
+                        help="KV dtypes to sweep in the Z0.2 cross-shape matrix")
+    parser.add_argument("--prompts", nargs="+", choices=tuple(PROMPT_TEMPLATES.keys()),
+                        default=["observatory_needle"],
+                        help="Deterministic prompt templates for Z0.2 validation")
+    parser.add_argument("--matrix-contexts", type=int, nargs="+", default=[],
+                        help="Prompt token lengths (short/medium/long) for Z0.2 validation")
+    parser.add_argument("--check-task-quality", action="store_true",
+                        help="Verify deterministic passkey/marker task completion")
+    parser.add_argument("--z02-matrix", action="store_true",
+                        help="Run the full Z0.2 cross-shape validation preset across KV dtypes, prompts, and contexts")
+    parser.add_argument("--kv-probe-bin", type=Path,
+                        help="Optional compiled z02_kv_probe binary for KV prefix byte integrity and attention output drift")
     parser.add_argument("--cold-chunk-tokens", type=int,
                         help="Microbatch limit for the cold and retained-prefix arms (default: full prompt)")
     parser.add_argument("--decode-tokens", type=int, default=4)
@@ -690,15 +723,32 @@ def main():
         parser.error("invalid context, prompt/prefix/chunk, decode, thread, or timeout limits")
     if any(not math.isfinite(v) or v < 0 for v in (args.logit_atol, args.logprob_atol)):
         parser.error("tolerances must be finite and nonnegative")
+    if args.z02_matrix:
+        if not args.matrix_kv:
+            args.matrix_kv = ["f16", "q8_0", "q4_0"]
+        if args.prompts == ["observatory_needle"]:
+            args.prompts = list(PROMPT_TEMPLATES.keys())
+        if not args.matrix_contexts:
+            args.matrix_contexts = [128, 512, 2048]
+        if not args.matrix_ubatches:
+            args.matrix_ubatches = [1, 17, 64, 128]
+        args.check_task_quality = True
+    z02_enabled = bool(args.z02_matrix or args.matrix_kv or args.matrix_contexts or len(args.prompts) > 1 or args.check_task_quality)
     if args.teacher_token_ids is not None and (
         not args.model or len(args.teacher_token_ids) != args.decode_tokens - 1
         or any(not 0 <= value < 2**31 for value in args.teacher_token_ids)
     ):
         parser.error("teacher token IDs require a model and exactly --decode-tokens minus one IDs")
+    max_matrix_prompt = max([args.prompt_tokens, *args.matrix_contexts])
     if args.matrix_ubatches and (not args.model
                                  or len(args.matrix_ubatches) != len(set(args.matrix_ubatches))
-                                 or any(not 1 <= n <= args.prompt_tokens for n in args.matrix_ubatches)):
+                                 or any(not 1 <= n <= max_matrix_prompt for n in args.matrix_ubatches)):
         parser.error("the matrix requires a model and unique microbatch limits within the prompt")
+    if args.matrix_contexts and (not args.model
+                                 or any(not 32 <= n < 32768 for n in args.matrix_contexts)):
+        parser.error("--matrix-contexts requires a model and lengths in [32, 32767]")
+    if args.kv_probe_bin and not args.model:
+        parser.error("--kv-probe-bin requires --model")
     if args.benchmark_bin and not (args.library and args.model and args.backend == "cpu" and args.flash_attn):
         parser.error("--benchmark-bin requires a source CPU model run with flash attention")
     if args.benchmark_bin and not (
@@ -708,12 +758,13 @@ def main():
         and len(set(args.benchmark_prompts)) == len(args.benchmark_prompts)
     ):
         parser.error("invalid benchmark repetitions, decode length or prompt lengths")
-    for key in ("library", "wheel", "cuda_wheel", "model", "source_root", "benchmark_bin"):
+    for key in ("library", "wheel", "cuda_wheel", "model", "source_root", "benchmark_bin", "kv_probe_bin"):
         path = getattr(args, key)
         if path is not None:
             setattr(args, key, str(path.resolve()))
     path = args.out
     spec = vars(args).copy()
+    spec["z02_enabled"] = z02_enabled
     del spec["out"]
     try:
         report = run(spec)
