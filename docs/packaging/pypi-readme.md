@@ -16,6 +16,15 @@
 
 ---
 
+- **Zero `libllama` native engine:** Independent GGUF loader, contiguous KV cache, BPE tokenizer, and execution directly over isolated `libggml` (`35` `zwaan_*` C99 ABI symbols).
+- **Up to `331.8 tok/s` (`+11.5%` decode vs. vanilla `llama.cpp` `1579b02`):** Measured on RTX 3050 Ti 4 GB (`Qwen2.5-0.5B-Instruct`, `Q4_0`, `n=5`, `7/7` exact greedy hash parity).
+- **`~268 MiB` lower peak VRAM & `1.30–1.55×` faster warm load:** Dynamic `n_outputs=1` logits workspace on tested `Q4` configs (prefill caveats disclosed below).
+- **Zero Python runtime dependencies:** Linux `x86_64` CPU (`manylinux_2_28_x86_64`, `6.36 MiB`) + optional disjoint `zwaan-inference-cuda` plugin (zero bundled NVIDIA binaries).
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zwaan-labs/zwaan-inference/main/assets/branding/benchmark-overview.svg" alt="Zwaan Native vs Vanilla llama.cpp 1579b02 Decode Throughput and Peak VRAM chart">
+</p>
+
 ## Platform & Distribution Scope (`v0.1.0-alpha.2`)
 
 | Target Platform | `pip install` Behavior | What Is Included |

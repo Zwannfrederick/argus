@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 356" width="920" height="356" role="img" aria-label="Zwaan Native vs Vanilla llama.cpp 1579b02 benchmark chart on RTX 3050 Ti 4 GB for Qwen2.5-0.5B-Instruct">
+  <defs>
+    <style>
+      .title { font: 700 18px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #F8FAFC; }
+      .sub { font: 400 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94A3B8; }
+      .panel { font: 600 13.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #E2E8F0; }
+      .lbl { font: 500 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #CBD5E1; }
+      .val-z { font: 700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #38BDF8; }
+      .val-v { font: 500 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #94A3B8; }
+      .delta { font: 700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #34D399; }
+      .legend { font: 500 11.5px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #CBD5E1; }
+      .foot { font: 400 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #94A3B8; }
+    </style>
+  </defs>
+
+  <!-- Card frame -->
+  <rect x="0.5" y="0.5" width="919" height="355" rx="12" fill="#0B1220" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="title">Zwaan Native vs. Vanilla llama.cpp (1579b02)</text>
+  <text x="28" y="53" class="sub">Qwen2.5-0.5B-Instruct · 256p/64d warm · RTX 3050 Ti 4 GB (SM 8.6) · n=5 median · zero libllama</text>
+
+  <!-- Legend -->
+  <rect x="646" y="23" width="12" height="12" rx="3" fill="#38BDF8"/>
+  <text x="664" y="33" class="legend">Zwaan Native</text>
+  <rect x="760" y="23" width="12" height="12" rx="3" fill="#475569"/>
+  <text x="778" y="33" class="legend">llama.cpp 1579b02</text>
+
+  <line x1="28" y1="68" x2="892" y2="68" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- LEFT PANEL: Decode Throughput (max scale 360 tok/s -> 260px bar width) -->
+  <text x="28" y="96" class="panel">Decode Throughput (tok/s, higher is better)</text>
+
+  <!-- Row 1: Q4_0 -->
+  <text x="28" y="126" class="lbl">Q4_0 + F16 KV</text>
+  <text x="380" y="126" class="delta" text-anchor="end">+11.5%</text>
+  <rect x="28" y="134" width="239.6" height="16" rx="4" fill="#38BDF8"/>
+  <text x="275" y="146" class="val-z">331.8 tok/s</text>
+  <rect x="28" y="154" width="214.9" height="14" rx="4" fill="#475569"/>
+  <text x="250" y="165" class="val-v">297.5 tok/s</text>
+
+  <!-- Row 2: Q4_K_M -->
+  <text x="28" y="196" class="lbl">Q4_K_M + F16 KV</text>
+  <text x="380" y="196" class="delta" text-anchor="end">+9.5%</text>
+  <rect x="28" y="204" width="210.8" height="16" rx="4" fill="#38BDF8"/>
+  <text x="246" y="216" class="val-z">291.9 tok/s</text>
+  <rect x="28" y="224" width="192.4" height="14" rx="4" fill="#475569"/>
+  <text x="228" y="235" class="val-v">266.4 tok/s</text>
+
+  <!-- Row 3: Q4_K_M + Q8 KV -->
+  <text x="28" y="266" class="lbl">Q4_K_M + Q8_0 KV</text>
+  <text x="380" y="266" class="delta" text-anchor="end">+9.3%</text>
+  <rect x="28" y="274" width="202.7" height="16" rx="4" fill="#38BDF8"/>
+  <text x="238" y="286" class="val-z">280.6 tok/s</text>
+  <rect x="28" y="294" width="185.4" height="14" rx="4" fill="#475569"/>
+  <text x="221" y="305" class="val-v">256.7 tok/s</text>
+
+  <!-- Vertical divider -->
+  <line x1="460" y1="84" x2="460" y2="314" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- RIGHT PANEL: Peak VRAM (max scale 800 MiB -> 260px bar width) -->
+  <text x="488" y="96" class="panel">Peak VRAM (MiB, lower is better)</text>
+
+  <!-- Row 1: Q4_0 -->
+  <text x="488" y="126" class="lbl">Q4_0 + F16 KV</text>
+  <text x="892" y="126" class="delta" text-anchor="end">-268 MiB</text>
+  <rect x="488" y="134" width="132.6" height="16" rx="4" fill="#38BDF8"/>
+  <text x="628" y="146" class="val-z">408 MiB</text>
+  <rect x="488" y="154" width="219.7" height="14" rx="4" fill="#475569"/>
+  <text x="715" y="165" class="val-v">676 MiB</text>
+
+  <!-- Row 2: Q4_K_M -->
+  <text x="488" y="196" class="lbl">Q4_K_M + F16 KV</text>
+  <text x="892" y="196" class="delta" text-anchor="end">-268 MiB</text>
+  <rect x="488" y="204" width="146.3" height="16" rx="4" fill="#38BDF8"/>
+  <text x="642" y="216" class="val-z">450 MiB</text>
+  <rect x="488" y="224" width="233.4" height="14" rx="4" fill="#475569"/>
+  <text x="729" y="235" class="val-v">718 MiB</text>
+
+  <!-- Row 3: Q4_K_M + Q8 KV -->
+  <text x="488" y="266" class="lbl">Q4_K_M + Q8_0 KV</text>
+  <text x="892" y="266" class="delta" text-anchor="end">-268 MiB</text>
+  <rect x="488" y="274" width="144.3" height="16" rx="4" fill="#38BDF8"/>
+  <text x="640" y="286" class="val-z">444 MiB</text>
+  <rect x="488" y="294" width="231.4" height="14" rx="4" fill="#475569"/>
+  <text x="727" y="305" class="val-v">712 MiB</text>
+
+  <!-- Footer -->
+  <line x1="28" y1="324" x2="892" y2="324" stroke="#1E293B" stroke-width="1"/>
+  <text x="28" y="343" class="foot">7/7 exact greedy hash parity · Warm load 1.30-1.55x faster · Scoped to Qwen2.5-0.5B on RTX 3050 Ti (see README for prefill caveats)</text>
+</svg>
