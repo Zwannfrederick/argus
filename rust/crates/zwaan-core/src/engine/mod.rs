@@ -25,7 +25,8 @@ use ffi::{ZwaanEngineSymbols, ZWAAN_ENGINE_ABI_VERSION};
 pub use types::{
     BackendKind, ChatMessage, ContextParams, DeviceInfo, DeviceKind, EngineCapabilities,
     EngineError, EngineImplementation, EngineParams, EngineStatus, EngineTelemetry, KvDtype,
-    LazyMode, LoadMode, ModelInfo, ModelParams, PrefillMode, SamplingParams, StreamTextFilter,
+    LazyMode, LoadMode, ModelInfo, ModelParams, PrefillMode, SamplingExParams, SamplingParams,
+    StreamTextFilter,
 };
 
 pub type EngineResult<T> = std::result::Result<T, EngineError>;
@@ -769,24 +770,60 @@ impl NativeContext {
         })
     }
 
+    pub fn seq_create(&mut self, requested_seq_id: Option<i32>) -> EngineResult<i32> {
+        let f = self.syms().seq_create.ok_or_else(|| EngineError::Native {
+            status: EngineStatus::Unsupported,
+            message: "loaded engine library does not export zwaan_seq_create".to_string(),
+        })?;
+        let mut out_seq_id: i32 = -1;
+        let st = unsafe {
+            f(
+                self.raw.as_ptr(),
+                requested_seq_id.unwrap_or(-1),
+                &mut out_seq_id,
+            )
+        };
+        check_status(self.syms(), st)?;
+        Ok(out_seq_id)
+    }
+
+    pub fn seq_destroy(&mut self, seq_id: i32) -> EngineResult<()> {
+        let f = self.syms().seq_destroy.ok_or_else(|| EngineError::Native {
+            status: EngineStatus::Unsupported,
+            message: "loaded engine library does not export zwaan_seq_destroy".to_string(),
+        })?;
+        let st = unsafe { f(self.raw.as_ptr(), seq_id) };
+        check_status(self.syms(), st)
+    }
+
+    pub fn seq_reset(&mut self, seq_id: i32) -> EngineResult<()> {
+        let f = self.syms().seq_reset.ok_or_else(|| EngineError::Native {
+            status: EngineStatus::Unsupported,
+            message: "loaded engine library does not export zwaan_seq_reset".to_string(),
+        })?;
+        let st = unsafe { f(self.raw.as_ptr(), seq_id) };
+        check_status(self.syms(), st)
+    }
+
+    pub fn seq_set_seed(&mut self, seq_id: i32, seed: u32) -> EngineResult<()> {
+        let f = self
+            .syms()
+            .seq_set_seed
+            .ok_or_else(|| EngineError::Native {
+                status: EngineStatus::Unsupported,
+                message: "loaded engine library does not export zwaan_seq_set_seed".to_string(),
+            })?;
+        let st = unsafe { f(self.raw.as_ptr(), seq_id, seed) };
+        check_status(self.syms(), st)
+    }
+
     pub fn sample_next(
         &mut self,
         output_index: i32,
         params: &SamplingParams,
         recent_tokens: &[i32],
     ) -> EngineResult<i32> {
-        let raw_params = ffi::zwaan_sampling_params_t {
-            struct_size: size_of::<ffi::zwaan_sampling_params_t>() as u32,
-            abi_version: ZWAAN_ENGINE_ABI_VERSION,
-            temperature: params.temperature,
-            top_k: params.top_k,
-            top_p: params.top_p,
-            min_p: params.min_p,
-            repeat_penalty: params.repeat_penalty,
-            repeat_last_n: params.repeat_last_n,
-            seed: params.seed,
-            _pad: 0,
-        };
+        let raw_params = to_raw_sampling(params);
         let mut out_tok: i32 = 0;
         let st = unsafe {
             (self.syms().sample_next)(
@@ -804,6 +841,55 @@ impl NativeContext {
         };
         check_status(self.syms(), st)?;
         Ok(out_tok)
+    }
+
+    /// Sample next token with frequency/presence penalties and stop-token check.
+    /// Returns `(token, stopped)` where `stopped` is true if `token` is EOG or in `params.stop_tokens`.
+    pub fn sample_next_ex(
+        &mut self,
+        output_index: i32,
+        params: &SamplingExParams,
+        recent_tokens: &[i32],
+    ) -> EngineResult<(i32, bool)> {
+        let f = self
+            .syms()
+            .sample_next_ex
+            .ok_or_else(|| EngineError::Native {
+                status: EngineStatus::Unsupported,
+                message: "loaded engine library does not export zwaan_sample_next_ex".to_string(),
+            })?;
+        let mut stopped = false;
+        let raw_ex = ffi::zwaan_sampling_ex_params_t {
+            struct_size: size_of::<ffi::zwaan_sampling_ex_params_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
+            base: to_raw_sampling(&params.base),
+            frequency_penalty: params.frequency_penalty,
+            presence_penalty: params.presence_penalty,
+            stop_tokens: if params.stop_tokens.is_empty() {
+                ptr::null()
+            } else {
+                params.stop_tokens.as_ptr()
+            },
+            n_stop_tokens: params.stop_tokens.len(),
+            out_stopped: &mut stopped,
+        };
+        let mut out_tok: i32 = 0;
+        let st = unsafe {
+            f(
+                self.raw.as_ptr(),
+                output_index,
+                &raw_ex,
+                if recent_tokens.is_empty() {
+                    ptr::null()
+                } else {
+                    recent_tokens.as_ptr()
+                },
+                recent_tokens.len(),
+                &mut out_tok,
+            )
+        };
+        check_status(self.syms(), st)?;
+        Ok((out_tok, stopped))
     }
 
     pub fn telemetry(&self) -> EngineResult<EngineTelemetry> {
@@ -851,6 +937,21 @@ impl NativeContext {
     }
 }
 
+fn to_raw_sampling(params: &SamplingParams) -> ffi::zwaan_sampling_params_t {
+    ffi::zwaan_sampling_params_t {
+        struct_size: size_of::<ffi::zwaan_sampling_params_t>() as u32,
+        abi_version: ZWAAN_ENGINE_ABI_VERSION,
+        temperature: params.temperature,
+        top_k: params.top_k,
+        top_p: params.top_p,
+        min_p: params.min_p,
+        repeat_penalty: params.repeat_penalty,
+        repeat_last_n: params.repeat_last_n,
+        seed: params.seed,
+        _pad: 0,
+    }
+}
+
 fn check_status(syms: &ZwaanEngineSymbols, raw_status: ffi::zwaan_status_t) -> EngineResult<()> {
     let status = EngineStatus::from_raw(raw_status);
     if status == EngineStatus::Ok {
@@ -881,38 +982,4 @@ fn cstr_buf(buf: &[c_char]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_send<T: Send>() {}
-    fn assert_sync<T: Sync>() {}
-
-    #[test]
-    fn thread_safety_traits_match_contract() {
-        assert_send::<NativeEngine>();
-        assert_sync::<NativeEngine>();
-        assert_send::<NativeModel>();
-        assert_sync::<NativeModel>();
-        assert_send::<CancelToken>();
-        assert_sync::<CancelToken>();
-        assert_send::<NativeContext>();
-    }
-
-    #[test]
-    fn stream_text_filter_handles_utf8_and_stop_sequences() {
-        let mut f = StreamTextFilter::new(vec!["<turn|>".to_string(), "\nUser:".to_string()]);
-        // Split a 3-byte UTF-8 Turkish character 'ğ' (0xC4 0x9F) across two token pieces.
-        assert_eq!(f.push_bytes(b"Sa\xc4"), "Sa");
-        assert_eq!(f.push_bytes(b"\x9flam "), "ğlam ");
-        // Partial stop prefix held back until resolved.
-        assert_eq!(f.push_bytes(b"ok<tu"), "ok");
-        assert_eq!(f.push_bytes(b"rn|>extra"), "");
-        assert!(f.is_stopped());
-        assert_eq!(f.finish(), "");
-
-        let mut f2 = StreamTextFilter::new(vec!["STOP".to_string()]);
-        assert_eq!(f2.push_bytes(b"hello ST"), "hello ");
-        assert_eq!(f2.push_bytes(b"AR"), "STAR");
-        assert_eq!(f2.finish(), "");
-    }
-}
+mod tests;

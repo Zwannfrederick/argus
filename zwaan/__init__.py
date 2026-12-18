@@ -15,6 +15,7 @@ from zwaan.native import (
     NativeEngine,
     NativeEngineError,
     NativeModel,
+    SamplingParams,
     native_library_path,
 )
 
@@ -26,6 +27,7 @@ __all__ = [
     "NativeEngine",
     "NativeEngineError",
     "NativeModel",
+    "SamplingParams",
     "SseEvent",
     "ZwaanClient",
     "ZwaanClientError",

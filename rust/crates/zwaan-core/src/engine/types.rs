@@ -334,6 +334,25 @@ impl Default for SamplingParams {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SamplingExParams {
+    pub base: SamplingParams,
+    pub frequency_penalty: f32,
+    pub presence_penalty: f32,
+    pub stop_tokens: Vec<i32>,
+}
+
+impl Default for SamplingExParams {
+    fn default() -> Self {
+        Self {
+            base: SamplingParams::default(),
+            frequency_penalty: 0.0,
+            presence_penalty: 0.0,
+            stop_tokens: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,

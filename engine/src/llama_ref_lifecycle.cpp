@@ -216,6 +216,19 @@ ZWAAN_API zwaan_sampling_params_t zwaan_sampling_default_params(void) {
     return p;
 }
 
+ZWAAN_API zwaan_sampling_ex_params_t zwaan_sampling_ex_default_params(void) {
+    zwaan_sampling_ex_params_t p{};
+    p.struct_size       = sizeof(zwaan_sampling_ex_params_t);
+    p.abi_version       = ZWAAN_ENGINE_ABI_VERSION;
+    p.base              = zwaan_sampling_default_params();
+    p.frequency_penalty = 0.0f;
+    p.presence_penalty  = 0.0f;
+    p.stop_tokens       = nullptr;
+    p.n_stop_tokens     = 0;
+    p.out_stopped       = nullptr;
+    return p;
+}
+
 /* ---------- Diagnostics & Error Handling ---------- */
 
 ZWAAN_API uint32_t zwaan_engine_abi_version(void) {

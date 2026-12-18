@@ -192,6 +192,19 @@ pub struct zwaan_sampling_params_t {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct zwaan_sampling_ex_params_t {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub base: zwaan_sampling_params_t,
+    pub frequency_penalty: f32,
+    pub presence_penalty: f32,
+    pub stop_tokens: *const zwaan_token_t,
+    pub n_stop_tokens: usize,
+    pub out_stopped: *mut bool,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct zwaan_chat_message_t {
     pub role: *const c_char,
     pub content: *const c_char,
@@ -311,6 +324,30 @@ pub struct ZwaanEngineSymbols {
         usize,
         *mut zwaan_token_t,
     ) -> zwaan_status_t,
+    pub sampling_ex_default_params: Option<unsafe extern "C" fn() -> zwaan_sampling_ex_params_t>,
+    pub sample_next_ex: Option<
+        unsafe extern "C" fn(
+            *mut zwaan_context_t,
+            i32,
+            *const zwaan_sampling_ex_params_t,
+            *const zwaan_token_t,
+            usize,
+            *mut zwaan_token_t,
+        ) -> zwaan_status_t,
+    >,
+    pub seq_create: Option<
+        unsafe extern "C" fn(
+            *mut zwaan_context_t,
+            zwaan_seq_id_t,
+            *mut zwaan_seq_id_t,
+        ) -> zwaan_status_t,
+    >,
+    pub seq_destroy:
+        Option<unsafe extern "C" fn(*mut zwaan_context_t, zwaan_seq_id_t) -> zwaan_status_t>,
+    pub seq_reset:
+        Option<unsafe extern "C" fn(*mut zwaan_context_t, zwaan_seq_id_t) -> zwaan_status_t>,
+    pub seq_set_seed:
+        Option<unsafe extern "C" fn(*mut zwaan_context_t, zwaan_seq_id_t, u32) -> zwaan_status_t>,
     pub context_get_telemetry:
         unsafe extern "C" fn(*const zwaan_context_t, *mut zwaan_telemetry_t) -> zwaan_status_t,
     pub tokenize: unsafe extern "C" fn(
@@ -414,6 +451,11 @@ impl ZwaanEngineSymbols {
                 })?
             }};
         }
+        macro_rules! opt_sym {
+            ($zwaan:literal) => {
+                unsafe { lib.get($zwaan) }.ok().map(|s| *s)
+            };
+        }
         let engine_abi_version: unsafe extern "C" fn() -> u32 =
             sym!(b"zwaan_engine_abi_version\0", b"argus_engine_abi_version\0");
         let abi = unsafe { engine_abi_version() };
@@ -481,6 +523,12 @@ impl ZwaanEngineSymbols {
                 b"argus_context_get_logits_view\0"
             ),
             sample_next: sym!(b"zwaan_sample_next\0", b"argus_sample_next\0"),
+            sampling_ex_default_params: opt_sym!(b"zwaan_sampling_ex_default_params\0"),
+            sample_next_ex: opt_sym!(b"zwaan_sample_next_ex\0"),
+            seq_create: opt_sym!(b"zwaan_seq_create\0"),
+            seq_destroy: opt_sym!(b"zwaan_seq_destroy\0"),
+            seq_reset: opt_sym!(b"zwaan_seq_reset\0"),
+            seq_set_seed: opt_sym!(b"zwaan_seq_set_seed\0"),
             context_get_telemetry: sym!(
                 b"zwaan_context_get_telemetry\0",
                 b"argus_context_get_telemetry\0"
@@ -592,6 +640,7 @@ mod layout_tests {
         assert_eq!(size_of::<zwaan_batch_view_t>(), 48);
         assert_eq!(size_of::<zwaan_logits_view_t>(), 32);
         assert_eq!(size_of::<zwaan_sampling_params_t>(), 40);
+        assert_eq!(size_of::<zwaan_sampling_ex_params_t>(), 80);
         assert_eq!(size_of::<zwaan_chat_message_t>(), 16);
         assert_eq!(size_of::<zwaan_telemetry_t>(), 120);
     }

@@ -14,9 +14,9 @@ import ctypes
 import importlib.util
 import os
 import platform
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence, Union
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 ZWAAN_ENGINE_ABI_VERSION = 1
 
@@ -154,6 +154,18 @@ class _ContextParams(ctypes.Structure):
     ]
 
 
+class _BatchView(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("tokens", ctypes.POINTER(ctypes.c_int32)),
+        ("positions", ctypes.POINTER(ctypes.c_int32)),
+        ("seq_ids", ctypes.POINTER(ctypes.c_int32)),
+        ("logits_mask", ctypes.POINTER(ctypes.c_uint8)),
+        ("n_tokens", ctypes.c_size_t),
+    ]
+
+
 class _SamplingParams(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -167,6 +179,36 @@ class _SamplingParams(ctypes.Structure):
         ("seed", ctypes.c_uint32),
         ("_pad", ctypes.c_uint32),
     ]
+
+
+class _SamplingExParams(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("base", _SamplingParams),
+        ("frequency_penalty", ctypes.c_float),
+        ("presence_penalty", ctypes.c_float),
+        ("stop_tokens", ctypes.POINTER(ctypes.c_int32)),
+        ("n_stop_tokens", ctypes.c_size_t),
+        ("out_stopped", ctypes.POINTER(ctypes.c_bool)),
+    ]
+
+
+@dataclass(frozen=True)
+class SamplingParams:
+    """Native per-request sampling & stopping configuration (greedy by default)."""
+
+    temperature: float = 0.0
+    top_k: int = 40
+    top_p: float = 0.95
+    min_p: float = 0.0
+    repeat_penalty: float = 1.0
+    frequency_penalty: float = 0.0
+    presence_penalty: float = 0.0
+    repeat_last_n: int = 64
+    seed: int = 42
+    stop_tokens: Tuple[int, ...] = ()
+    stop_sequences: Tuple[str, ...] = ()
 
 
 class _ChatMessage(ctypes.Structure):
@@ -298,6 +340,8 @@ def _bind_api(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.zwaan_model_default_params.restype = _ModelParams
     lib.zwaan_context_default_params.restype = _ContextParams
     lib.zwaan_sampling_default_params.restype = _SamplingParams
+    if hasattr(lib, "zwaan_sampling_ex_default_params"):
+        lib.zwaan_sampling_ex_default_params.restype = _SamplingExParams
 
     lib.zwaan_engine_create.argtypes = [ctypes.POINTER(_EngineParams), ctypes.POINTER(vp)]
     lib.zwaan_engine_create.restype = i32
@@ -322,8 +366,29 @@ def _bind_api(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.zwaan_eval_prefill.restype = i32
     lib.zwaan_eval_decode.argtypes = [vp, i32, i32, i32, cb]
     lib.zwaan_eval_decode.restype = i32
+    lib.zwaan_eval_batch.argtypes = [vp, ctypes.POINTER(_BatchView)]
+    lib.zwaan_eval_batch.restype = i32
+    lib.zwaan_kv_rollback.argtypes = [vp, i32, i32, i32]
+    lib.zwaan_kv_rollback.restype = i32
+    lib.zwaan_kv_seq_pos_max.argtypes = [vp, i32, ctypes.POINTER(i32)]
+    lib.zwaan_kv_seq_pos_max.restype = i32
+    if hasattr(lib, "zwaan_seq_create"):
+        lib.zwaan_seq_create.argtypes = [vp, i32, ctypes.POINTER(i32)]
+        lib.zwaan_seq_create.restype = i32
+    if hasattr(lib, "zwaan_seq_destroy"):
+        lib.zwaan_seq_destroy.argtypes = [vp, i32]
+        lib.zwaan_seq_destroy.restype = i32
+    if hasattr(lib, "zwaan_seq_reset"):
+        lib.zwaan_seq_reset.argtypes = [vp, i32]
+        lib.zwaan_seq_reset.restype = i32
+    if hasattr(lib, "zwaan_seq_set_seed"):
+        lib.zwaan_seq_set_seed.argtypes = [vp, i32, u32]
+        lib.zwaan_seq_set_seed.restype = i32
     lib.zwaan_sample_next.argtypes = [vp, i32, ctypes.POINTER(_SamplingParams), ctypes.POINTER(i32), sz, ctypes.POINTER(i32)]
     lib.zwaan_sample_next.restype = i32
+    if hasattr(lib, "zwaan_sample_next_ex"):
+        lib.zwaan_sample_next_ex.argtypes = [vp, i32, ctypes.POINTER(_SamplingExParams), ctypes.POINTER(i32), sz, ctypes.POINTER(i32)]
+        lib.zwaan_sample_next_ex.restype = i32
 
     lib.zwaan_tokenize.argtypes = [vp, cp, sz, cb, cb, ctypes.POINTER(i32), sz, ctypes.POINTER(sz)]
     lib.zwaan_tokenize.restype = i32
@@ -571,6 +636,7 @@ class NativeModel:
         *,
         n_ctx: int = 2048,
         n_ubatch: int = 512,
+        n_seq_max: int = 1,
         n_threads: Optional[int] = None,
         kv_type: str = "f16",
         kv_offload: bool = True,
@@ -583,6 +649,7 @@ class NativeModel:
         params.n_ctx = int(n_ctx)
         params.n_batch = int(n_ctx)
         params.n_ubatch = int(min(n_ubatch, n_ctx))
+        params.n_seq_max = int(n_seq_max)
         threads = int(n_threads) if n_threads is not None else max(1, min(4, os.cpu_count() or 1))
         params.n_threads = threads
         params.n_threads_batch = threads
@@ -604,8 +671,9 @@ class NativeModel:
         kv_type: str = "f16",
         add_special: bool = True,
         parse_special: bool = False,
+        sampling: Optional[SamplingParams] = None,
     ) -> Iterator[str]:
-        """Greedy deterministic streaming generation directly on the native engine."""
+        """Streaming generation directly on the native engine (greedy by default)."""
         tokens = self.tokenize(prompt, add_special=add_special, parse_special=parse_special)
         if not tokens:
             return
@@ -614,7 +682,7 @@ class NativeModel:
             n_threads=n_threads,
             kv_type=kv_type,
         ) as ctx:
-            yield from ctx.generate_tokens_stream(tokens, max_tokens=max_tokens)
+            yield from ctx.generate_tokens_stream(tokens, max_tokens=max_tokens, sampling=sampling)
 
     def generate(
         self,
@@ -626,8 +694,9 @@ class NativeModel:
         kv_type: str = "f16",
         add_special: bool = True,
         parse_special: bool = False,
+        sampling: Optional[SamplingParams] = None,
     ) -> str:
-        """Greedy deterministic text generation directly on the native engine."""
+        """Text generation directly on the native engine (greedy by default)."""
         return "".join(
             self.generate_stream(
                 prompt,
@@ -637,6 +706,7 @@ class NativeModel:
                 kv_type=kv_type,
                 add_special=add_special,
                 parse_special=parse_special,
+                sampling=sampling,
             )
         )
 
@@ -676,27 +746,169 @@ class NativeContext:
     def decode(self, token: int, *, pos: int, seq_id: int = 0, compute_logits: bool = True) -> None:
         _check(self._lib, self._lib.zwaan_eval_decode(self._handle, seq_id, int(token), pos, compute_logits), "zwaan_eval_decode")
 
-    def sample_greedy(self, *, output_index: int = -1) -> int:
-        sp = self._lib.zwaan_sampling_default_params()
-        sp.temperature = 0.0
+    def seq_create(self, requested_seq_id: Optional[int] = None) -> int:
+        if not hasattr(self._lib, "zwaan_seq_create"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_seq_create")
+        out_id = ctypes.c_int32(-1)
+        req = -1 if requested_seq_id is None else int(requested_seq_id)
+        _check(self._lib, self._lib.zwaan_seq_create(self._handle, req, ctypes.byref(out_id)), "zwaan_seq_create")
+        return int(out_id.value)
+
+    def seq_destroy(self, seq_id: int) -> None:
+        if not hasattr(self._lib, "zwaan_seq_destroy"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_seq_destroy")
+        _check(self._lib, self._lib.zwaan_seq_destroy(self._handle, int(seq_id)), "zwaan_seq_destroy")
+
+    def seq_reset(self, seq_id: int) -> None:
+        if not hasattr(self._lib, "zwaan_seq_reset"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_seq_reset")
+        _check(self._lib, self._lib.zwaan_seq_reset(self._handle, int(seq_id)), "zwaan_seq_reset")
+
+    def seq_set_seed(self, seq_id: int, seed: int) -> None:
+        if not hasattr(self._lib, "zwaan_seq_set_seed"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_seq_set_seed")
+        _check(self._lib, self._lib.zwaan_seq_set_seed(self._handle, int(seq_id), int(seed)), "zwaan_seq_set_seed")
+
+    def kv_rollback(self, pos_min: int, pos_max: int = -1, *, seq_id: int = 0) -> None:
+        _check(self._lib, self._lib.zwaan_kv_rollback(self._handle, int(seq_id), int(pos_min), int(pos_max)), "zwaan_kv_rollback")
+
+    def kv_pos_max(self, seq_id: int = 0) -> int:
         out = ctypes.c_int32(-1)
-        _check(self._lib, self._lib.zwaan_sample_next(self._handle, output_index, ctypes.byref(sp), None, 0, ctypes.byref(out)), "zwaan_sample_next")
+        _check(self._lib, self._lib.zwaan_kv_seq_pos_max(self._handle, int(seq_id), ctypes.byref(out)), "zwaan_kv_seq_pos_max")
         return int(out.value)
 
-    def generate_tokens_stream(self, prompt_tokens: Sequence[int], *, max_tokens: int = 64) -> Iterator[str]:
+    def eval_batch(
+        self,
+        tokens: Sequence[int],
+        positions: Sequence[int],
+        *,
+        seq_ids: Optional[Sequence[int]] = None,
+        logits_mask: Optional[Sequence[int]] = None,
+    ) -> None:
+        n = len(tokens)
+        if len(positions) != n or (seq_ids is not None and len(seq_ids) != n) or (logits_mask is not None and len(logits_mask) != n):
+            raise ValueError("eval_batch sequences must have matching length")
+        t_arr = (ctypes.c_int32 * n)(*tokens)
+        p_arr = (ctypes.c_int32 * n)(*positions)
+        s_arr = (ctypes.c_int32 * n)(*seq_ids) if seq_ids is not None else None
+        m_arr = (ctypes.c_uint8 * n)(*logits_mask) if logits_mask is not None else None
+        view = _BatchView(
+            struct_size=ctypes.sizeof(_BatchView),
+            abi_version=ZWAAN_ENGINE_ABI_VERSION,
+            tokens=t_arr,
+            positions=p_arr,
+            seq_ids=s_arr,
+            logits_mask=m_arr,
+            n_tokens=n,
+        )
+        _check(self._lib, self._lib.zwaan_eval_batch(self._handle, ctypes.byref(view)), "zwaan_eval_batch")
+
+    def sample_next(
+        self,
+        sampling: Optional[SamplingParams] = None,
+        *,
+        output_index: int = -1,
+        recent_tokens: Sequence[int] = (),
+    ) -> int:
+        cfg = sampling or SamplingParams()
+        recent_arr = (ctypes.c_int32 * len(recent_tokens))(*recent_tokens) if recent_tokens else None
+        out = ctypes.c_int32(-1)
+        if (cfg.frequency_penalty != 0.0 or cfg.presence_penalty != 0.0 or cfg.stop_tokens) and hasattr(
+            self._lib, "zwaan_sample_next_ex"
+        ):
+            ex = self._lib.zwaan_sampling_ex_default_params()
+            ex.base.temperature = float(cfg.temperature)
+            ex.base.top_k = int(cfg.top_k)
+            ex.base.top_p = float(cfg.top_p)
+            ex.base.min_p = float(cfg.min_p)
+            ex.base.repeat_penalty = float(cfg.repeat_penalty)
+            ex.base.repeat_last_n = int(cfg.repeat_last_n)
+            ex.base.seed = int(cfg.seed)
+            ex.frequency_penalty = float(cfg.frequency_penalty)
+            ex.presence_penalty = float(cfg.presence_penalty)
+            stop_arr = (ctypes.c_int32 * len(cfg.stop_tokens))(*cfg.stop_tokens) if cfg.stop_tokens else None
+            ex.stop_tokens = stop_arr
+            ex.n_stop_tokens = len(cfg.stop_tokens)
+            _check(
+                self._lib,
+                self._lib.zwaan_sample_next_ex(
+                    self._handle, int(output_index), ctypes.byref(ex), recent_arr, len(recent_tokens), ctypes.byref(out)
+                ),
+                "zwaan_sample_next_ex",
+            )
+            return int(out.value)
+        sp = self._lib.zwaan_sampling_default_params()
+        sp.temperature = float(cfg.temperature)
+        sp.top_k = int(cfg.top_k)
+        sp.top_p = float(cfg.top_p)
+        sp.min_p = float(cfg.min_p)
+        sp.repeat_penalty = float(cfg.repeat_penalty)
+        sp.repeat_last_n = int(cfg.repeat_last_n)
+        sp.seed = int(cfg.seed)
+        _check(
+            self._lib,
+            self._lib.zwaan_sample_next(
+                self._handle, int(output_index), ctypes.byref(sp), recent_arr, len(recent_tokens), ctypes.byref(out)
+            ),
+            "zwaan_sample_next",
+        )
+        return int(out.value)
+
+    def sample_greedy(self, *, output_index: int = -1) -> int:
+        return self.sample_next(SamplingParams(temperature=0.0), output_index=output_index)
+
+    def generate_tokens_stream(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        max_tokens: int = 64,
+        sampling: Optional[SamplingParams] = None,
+    ) -> Iterator[str]:
+        cfg = sampling or SamplingParams()
+        stops = [s for s in cfg.stop_sequences if s]
+        stop_tok_set = set(cfg.stop_tokens)
         self.prefill(prompt_tokens, pos_start=0, compute_last_logits=True)
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        history: List[int] = list(prompt_tokens)
+        pending = ""
         pos = len(prompt_tokens)
+        stopped_by_seq = False
         for step in range(max_tokens):
-            tok = self.sample_greedy()
-            if self._model.is_eog(tok):
+            tok = self.sample_next(cfg, recent_tokens=history)
+            if self._model.is_eog(tok) or tok in stop_tok_set:
                 break
+            history.append(tok)
             piece = decoder.decode(self._model.token_to_bytes(tok), final=False)
             if piece:
-                yield piece
+                pending += piece
+                if stops:
+                    cut = min((idx for idx in (pending.find(s) for s in stops) if idx >= 0), default=-1)
+                    if cut >= 0:
+                        if cut > 0:
+                            yield pending[:cut]
+                        pending = ""
+                        stopped_by_seq = True
+                        break
+                    hold = max(
+                        (k for s in stops for k in range(1, min(len(pending), len(s) - 1) + 1) if pending.endswith(s[:k])),
+                        default=0,
+                    )
+                    emit = len(pending) - hold
+                    if emit > 0:
+                        yield pending[:emit]
+                        pending = pending[emit:]
+                else:
+                    yield pending
+                    pending = ""
             if step + 1 < max_tokens:
                 self.decode(tok, pos=pos, compute_logits=True)
                 pos += 1
-        tail = decoder.decode(b"", final=True)
-        if tail:
-            yield tail
+        if not stopped_by_seq:
+            tail = pending + decoder.decode(b"", final=True)
+            if tail:
+                if stops:
+                    cut = min((idx for idx in (tail.find(s) for s in stops) if idx >= 0), default=-1)
+                    if cut >= 0:
+                        tail = tail[:cut]
+                if tail:
+                    yield tail

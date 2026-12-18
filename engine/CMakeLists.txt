@@ -45,6 +45,8 @@ add_library(zwaan_native_runtime_objs OBJECT
     src/zwaan_kv_cache.cpp
     src/zwaan_qwen2_graph.cpp
     src/zwaan_qwen2_runner.cpp
+    src/zwaan_qwen2_lifecycle_seq.cpp
+    src/zwaan_sampling.cpp
     src/zwaan_tokenizer.cpp
 )
 target_compile_options(zwaan_native_runtime_objs PRIVATE -Wall -Wextra)

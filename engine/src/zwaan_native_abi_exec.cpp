@@ -21,11 +21,19 @@ ZWAAN_API zwaan_status_t zwaan_kv_rollback(
     clear_last_error_impl();
     try {
         if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
-        if (seq_id != 0 && seq_id != -1) {
-            set_last_error("G3 native runtime supports seq_id=0 only");
-            return ZWAAN_STATUS_UNSUPPORTED;
+        if (seq_id == -1) {
+            const int32_t n_seq_max = ctx->runner->kv_cache().n_seq_max();
+            for (int32_t s = 0; s < n_seq_max; ++s) {
+                if (!ctx->runner->kv_cache().is_seq_active(s)) { continue; }
+                auto r = ctx->runner->kv_rollback_seq(s, pos_min, pos_max);
+                if (!r.ok()) {
+                    set_last_error(r.error);
+                    return map_exec_status(r.status);
+                }
+            }
+            return ZWAAN_STATUS_OK;
         }
-        auto r = ctx->runner->kv_rollback(pos_min, pos_max);
+        auto r = ctx->runner->kv_rollback_seq(seq_id, pos_min, pos_max);
         if (!r.ok()) { set_last_error(r.error); }
         return map_exec_status(r.status);
     } catch (const std::exception & e) {
@@ -45,17 +53,97 @@ ZWAAN_API zwaan_status_t zwaan_kv_seq_pos_max(
     try {
         if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
         if (!out_pos) { set_last_error("out_pos is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
-        if (seq_id != 0) {
-            set_last_error("G3 native runtime supports seq_id=0 only");
-            return ZWAAN_STATUS_UNSUPPORTED;
+        if (!ctx->runner->kv_cache().is_seq_active(seq_id)) {
+            set_last_error("invalid or inactive seq_id");
+            return ZWAAN_STATUS_INVALID_ARGUMENT;
         }
-        *out_pos = ctx->runner->kv_pos_max();
+        *out_pos = ctx->runner->kv_pos_max(seq_id);
         return ZWAAN_STATUS_OK;
     } catch (const std::exception & e) {
         set_last_error(e.what());
         return ZWAAN_STATUS_INTERNAL_ERROR;
     } catch (...) {
         set_last_error("unknown exception in zwaan_kv_seq_pos_max");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_create(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    requested_seq_id,
+        zwaan_seq_id_t *  out_seq_id) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        if (!out_seq_id) { set_last_error("out_seq_id is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
+        int32_t allocated = -1;
+        auto r = ctx->runner->seq_create(requested_seq_id, allocated);
+        if (!r.ok()) {
+            set_last_error(r.error);
+            return map_exec_status(r.status);
+        }
+        *out_seq_id = allocated;
+        return ZWAAN_STATUS_OK;
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_seq_create");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_destroy(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    seq_id) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        auto r = ctx->runner->seq_destroy(seq_id);
+        if (!r.ok()) { set_last_error(r.error); }
+        return map_exec_status(r.status);
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_seq_destroy");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_reset(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    seq_id) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        auto r = ctx->runner->seq_reset(seq_id);
+        if (!r.ok()) { set_last_error(r.error); }
+        return map_exec_status(r.status);
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_seq_reset");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_set_seed(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    seq_id,
+        uint32_t          seed) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        auto r = ctx->runner->seq_set_seed(seq_id, seed);
+        if (!r.ok()) { set_last_error(r.error); }
+        return map_exec_status(r.status);
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_seq_set_seed");
         return ZWAAN_STATUS_INTERNAL_ERROR;
     }
 }
@@ -70,11 +158,7 @@ ZWAAN_API zwaan_status_t zwaan_eval_prefill(
     clear_last_error_impl();
     try {
         if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
-        if (seq_id != 0) {
-            set_last_error("G3 native runtime supports seq_id=0 only");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-        auto r = ctx->runner->eval_tokens(tokens, n_tokens, pos_start, compute_last_logits);
+        auto r = ctx->runner->eval_seq_tokens(seq_id, tokens, n_tokens, pos_start, compute_last_logits);
         if (!r.ok()) { set_last_error(r.error); }
         return map_exec_status(r.status);
     } catch (const std::exception & e) {
@@ -95,11 +179,7 @@ ZWAAN_API zwaan_status_t zwaan_eval_decode(
     clear_last_error_impl();
     try {
         if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
-        if (seq_id != 0) {
-            set_last_error("G3 native runtime supports seq_id=0 only");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-        auto r = ctx->runner->eval_tokens(&token, 1, pos, compute_logits);
+        auto r = ctx->runner->eval_seq_tokens(seq_id, &token, 1, pos, compute_logits);
         if (!r.ok()) { set_last_error(r.error); }
         return map_exec_status(r.status);
     } catch (const std::exception & e) {
@@ -123,18 +203,8 @@ ZWAAN_API zwaan_status_t zwaan_eval_batch(
             set_last_error("empty batch or null tokens/positions");
             return ZWAAN_STATUS_INVALID_ARGUMENT;
         }
-        for (size_t i = 0; i < batch->n_tokens; ++i) {
-            if (batch->seq_ids && batch->seq_ids[i] != 0) {
-                set_last_error("G3 native runtime supports seq_id=0 only");
-                return ZWAAN_STATUS_UNSUPPORTED;
-            }
-            if (i > 0 && batch->positions[i] != batch->positions[i - 1] + 1) {
-                set_last_error("G3 native runtime requires contiguous ascending positions within a batch");
-                return ZWAAN_STATUS_UNSUPPORTED;
-            }
-        }
-        auto r = ctx->runner->eval_tokens_masked(
-            batch->tokens, batch->n_tokens, batch->positions[0], batch->logits_mask);
+        auto r = ctx->runner->eval_batch(
+            batch->tokens, batch->positions, batch->seq_ids, batch->logits_mask, batch->n_tokens);
         if (!r.ok()) { set_last_error(r.error); }
         return map_exec_status(r.status);
     } catch (const std::exception & e) {
@@ -179,12 +249,54 @@ ZWAAN_API zwaan_status_t zwaan_context_get_logits_view(
     }
 }
 
+static zwaan_status_t run_sample_next(
+        zwaan_context_t *               ctx,
+        int32_t                         output_index,
+        const zwaan_sampling_params_t & base,
+        float                           frequency_penalty,
+        float                           presence_penalty,
+        const zwaan_token_t *           recent_tokens,
+        size_t                          n_recent_tokens,
+        const zwaan_token_t *           stop_tokens,
+        size_t                          n_stop_tokens,
+        bool *                          out_stopped,
+        zwaan_token_t *                 out_token) {
+    SamplingConfig cfg{};
+    cfg.temperature       = base.temperature;
+    cfg.top_k             = base.top_k;
+    cfg.top_p             = base.top_p;
+    cfg.min_p             = base.min_p;
+    cfg.repeat_penalty    = base.repeat_penalty;
+    cfg.frequency_penalty = frequency_penalty;
+    cfg.presence_penalty  = presence_penalty;
+    cfg.repeat_last_n     = base.repeat_last_n;
+    cfg.seed              = base.seed;
+
+    int32_t tok = -1;
+    auto r = ctx->runner->sample_next(output_index, cfg, recent_tokens, n_recent_tokens, tok);
+    if (!r.ok()) { set_last_error(r.error); return map_exec_status(r.status); }
+    *out_token = tok;
+    if (out_stopped) {
+        bool stopped = ctx->model && ctx->model->tokenizer && ctx->model->tokenizer->is_eog(tok);
+        if (!stopped && stop_tokens && n_stop_tokens > 0) {
+            for (size_t i = 0; i < n_stop_tokens; ++i) {
+                if (stop_tokens[i] == tok) {
+                    stopped = true;
+                    break;
+                }
+            }
+        }
+        *out_stopped = stopped;
+    }
+    return ZWAAN_STATUS_OK;
+}
+
 ZWAAN_API zwaan_status_t zwaan_sample_next(
         zwaan_context_t *               ctx,
         int32_t                         output_index,
         const zwaan_sampling_params_t * params,
-        const zwaan_token_t *           /*recent_tokens*/,
-        size_t                          /*n_recent_tokens*/,
+        const zwaan_token_t *           recent_tokens,
+        size_t                          n_recent_tokens,
         zwaan_token_t *                 out_token) {
     clear_last_error_impl();
     try {
@@ -196,26 +308,55 @@ ZWAAN_API zwaan_status_t zwaan_sample_next(
             return ZWAAN_STATUS_CONTEXT_INVALID;
         }
         const zwaan_sampling_params_t eff = params ? *params : zwaan_sampling_default_params();
-        // G3.7 contract: deterministic greedy first; NEVER silently ignore unsupported stochastic options!
-        const bool is_greedy = (eff.temperature <= 0.0f || eff.top_k == 1);
-        if (!is_greedy) {
-            set_last_error("stochastic sampling (temperature > 0 with top_k != 1) is unsupported in G3 native runtime; use temperature=0 for greedy");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-        if (eff.repeat_penalty > 1.0f && eff.repeat_last_n > 0) {
-            set_last_error("repeat_penalty > 1.0 is unsupported in G3 native greedy sampling");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-        int32_t tok = -1;
-        auto r = ctx->runner->sample_greedy(output_index, tok);
-        if (!r.ok()) { set_last_error(r.error); return map_exec_status(r.status); }
-        *out_token = tok;
-        return ZWAAN_STATUS_OK;
+        return run_sample_next(
+            ctx, output_index, eff, 0.0f, 0.0f, recent_tokens, n_recent_tokens, nullptr, 0, nullptr, out_token);
     } catch (const std::exception & e) {
         set_last_error(e.what());
         return ZWAAN_STATUS_INTERNAL_ERROR;
     } catch (...) {
         set_last_error("unknown exception in zwaan_sample_next");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_sample_next_ex(
+        zwaan_context_t *                  ctx,
+        int32_t                            output_index,
+        const zwaan_sampling_ex_params_t * params,
+        const zwaan_token_t *              recent_tokens,
+        size_t                             n_recent_tokens,
+        zwaan_token_t *                    out_token) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        if (!out_token) { set_last_error("out_token is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
+        if (!validate_pod_in(params, "zwaan_sampling_ex_params_t")) { return ZWAAN_STATUS_ABI_MISMATCH; }
+        if (ctx->runner->is_invalid()) {
+            set_last_error("context is invalidated");
+            return ZWAAN_STATUS_CONTEXT_INVALID;
+        }
+        const zwaan_sampling_ex_params_t eff = params ? *params : zwaan_sampling_ex_default_params();
+        if (params && params->base.struct_size != 0 &&
+            !validate_pod_in(&params->base, "zwaan_sampling_ex_params_t.base")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
+        }
+        return run_sample_next(
+            ctx,
+            output_index,
+            eff.base,
+            eff.frequency_penalty,
+            eff.presence_penalty,
+            recent_tokens,
+            n_recent_tokens,
+            eff.stop_tokens,
+            eff.n_stop_tokens,
+            eff.out_stopped,
+            out_token);
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_sample_next_ex");
         return ZWAAN_STATUS_INTERNAL_ERROR;
     }
 }

@@ -12,6 +12,7 @@
 
 #include "zwaan_buffer_pool.h"
 #include "zwaan_kv_cache.h"
+#include "zwaan_sampling.h"
 #include "zwaan_weight_loader.h"
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -86,6 +87,7 @@ enum class AttentionDispatch : uint8_t {
 struct Qwen2ContextConfig {
     int32_t           n_ctx             = 2048;
     int32_t           n_ubatch          = 512;
+    int32_t           n_seq_max         = 1;
     int32_t           n_threads         = 4;
     int32_t           n_threads_batch   = 4;
     ggml_type         kv_type_k         = GGML_TYPE_F16;
@@ -222,11 +224,25 @@ public:
         int32_t         pos_start,
         bool            compute_last_logits);
 
+    ExecResult eval_seq_tokens(
+        int32_t         seq_id,
+        const int32_t * tokens,
+        size_t          n_tokens,
+        int32_t         pos_start,
+        bool            compute_last_logits);
+
     ExecResult eval_tokens_masked(
         const int32_t * tokens,
         size_t          n_tokens,
         int32_t         pos_start,
         const uint8_t * logits_mask);
+
+    ExecResult eval_batch(
+        const int32_t * tokens,
+        const int32_t * positions,
+        const int32_t * seq_ids,
+        const uint8_t * logits_mask,
+        size_t          n_tokens);
 
     const float * logits_data(int32_t output_index = -1) const;
     int32_t       n_outputs() const { return n_outputs_; }
@@ -234,12 +250,24 @@ public:
     uint64_t      logits_generation() const { return logits_generation_; }
 
     ExecResult sample_greedy(int32_t output_index, int32_t & out_token) const;
+    ExecResult sample_next(
+        int32_t                output_index,
+        const SamplingConfig & cfg,
+        const int32_t *        recent_tokens,
+        size_t                 n_recent_tokens,
+        int32_t &              out_token) const;
 
     bool       is_invalid() const { return invalidated_.load(std::memory_order_acquire); }
     ExecResult reset();
     ExecResult kv_rollback(int32_t pos_min, int32_t pos_max);
-    int32_t    kv_pos_max() const { return kv_.pos_max(); }
+    ExecResult kv_rollback_seq(int32_t seq_id, int32_t pos_min, int32_t pos_max);
+    int32_t    kv_pos_max(int32_t seq_id = 0) const { return kv_.seq_pos_max(seq_id); }
     int32_t    kv_n_used() const { return kv_.n_used(); }
+
+    ExecResult seq_create(int32_t requested_seq_id, int32_t & out_seq_id);
+    ExecResult seq_destroy(int32_t seq_id);
+    ExecResult seq_reset(int32_t seq_id);
+    ExecResult seq_set_seed(int32_t seq_id, uint32_t seed);
 
     void cancel();
     void reset_cancel();
@@ -288,8 +316,9 @@ private:
     void pin_graph_inputs_to_gpu(const GraphHandles & gh);
     ExecResult eval_ubatch(
         const int32_t *              tokens,
+        const int32_t *              positions,
+        const int32_t *              seq_ids,
         int32_t                      n_tokens,
-        int32_t                      pos_start,
         const std::vector<int32_t> & out_ids);
     void set_cpu_threads(int32_t n_threads);
     bool check_aborted() const;
@@ -312,6 +341,8 @@ private:
 
     ZwaanBufferPool           pool_;
     NativeKvCache             kv_;
+    mutable std::vector<SequenceSamplerState> samplers_;
+    std::vector<int32_t>      output_seq_ids_;
     std::vector<uint8_t>      graph_meta_buf_;
     GraphHandles              cached_decode_{};
     GraphHandles              last_temp_gh_{};

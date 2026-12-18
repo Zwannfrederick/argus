@@ -119,12 +119,16 @@ int main(int argc, char ** argv) {
     zwaan_model_t * model = nullptr;
     CHECK(zwaan_model_load(eng, qwen_path.c_str(), &mp, &model) == ZWAAN_STATUS_OK && model != nullptr, "load qwen gpu");
 
-    // 4. Unsupported context params (n_seq_max > 1, P3, Q4_0 KV + standard attn)
+    // 4. Multi-seq context supported in Z1.1; P3 and Q4_0+standard remain unsupported
     {
-        zwaan_context_t * bad_c = nullptr;
+        zwaan_context_t * multi_c = nullptr;
         zwaan_context_params_t cp = zwaan_context_default_params();
         cp.n_seq_max = 2;
-        CHECK(zwaan_context_create(model, &cp, &bad_c) == ZWAAN_STATUS_UNSUPPORTED, "n_seq_max>1 must return UNSUPPORTED");
+        CHECK(zwaan_context_create(model, &cp, &multi_c) == ZWAAN_STATUS_OK && multi_c != nullptr,
+              "n_seq_max=2 must succeed in Z1.1");
+        zwaan_context_free(multi_c);
+
+        zwaan_context_t * bad_c = nullptr;
         cp = zwaan_context_default_params();
         cp.prefill_mode = ZWAAN_PREFILL_MODE_LAYER_MAJOR_P3;
         CHECK(zwaan_context_create(model, &cp, &bad_c) == ZWAAN_STATUS_UNSUPPORTED, "P3 must return UNSUPPORTED");

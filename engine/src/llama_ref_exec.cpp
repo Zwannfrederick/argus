@@ -373,6 +373,57 @@ ZWAAN_API zwaan_status_t zwaan_sample_next(
     }
 }
 
+ZWAAN_API zwaan_status_t zwaan_sample_next_ex(
+        zwaan_context_t *                  ctx,
+        int32_t                            output_index,
+        const zwaan_sampling_ex_params_t * params,
+        const zwaan_token_t *              recent_tokens,
+        size_t                             n_recent_tokens,
+        zwaan_token_t *                    out_token) {
+    if (params && !check_abi_struct(params, sizeof(zwaan_sampling_ex_params_t), "zwaan_sampling_ex_params_t")) {
+        return ZWAAN_STATUS_ABI_MISMATCH;
+    }
+    if (params && (params->frequency_penalty != 0.0f || params->presence_penalty != 0.0f)) {
+        return fail(ZWAAN_STATUS_UNSUPPORTED, "frequency/presence penalties require zwaan_native_engine");
+    }
+    const zwaan_status_t st = zwaan_sample_next(
+        ctx, output_index, params ? &params->base : nullptr, recent_tokens, n_recent_tokens, out_token);
+    if (st == ZWAAN_STATUS_OK && params && params->out_stopped && out_token) {
+        bool stopped = ctx && ctx->model && zwaan_token_is_eog(ctx->model, *out_token);
+        if (!stopped && params->stop_tokens && params->n_stop_tokens > 0) {
+            for (size_t i = 0; i < params->n_stop_tokens; ++i) {
+                if (params->stop_tokens[i] == *out_token) { stopped = true; break; }
+            }
+        }
+        *params->out_stopped = stopped;
+    }
+    return st;
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_create(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    /*requested_seq_id*/,
+        zwaan_seq_id_t *  out_seq_id) {
+    if (!valid_context(ctx)) { return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle"); }
+    if (!out_seq_id) { return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_seq_id is NULL"); }
+    return fail(ZWAAN_STATUS_UNSUPPORTED, "zwaan_seq_create requires zwaan_native_engine");
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_destroy(zwaan_context_t * ctx, zwaan_seq_id_t /*seq_id*/) {
+    if (!valid_context(ctx)) { return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle"); }
+    return fail(ZWAAN_STATUS_UNSUPPORTED, "zwaan_seq_destroy requires zwaan_native_engine");
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_reset(zwaan_context_t * ctx, zwaan_seq_id_t /*seq_id*/) {
+    if (!valid_context(ctx)) { return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle"); }
+    return fail(ZWAAN_STATUS_UNSUPPORTED, "zwaan_seq_reset requires zwaan_native_engine");
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_set_seed(zwaan_context_t * ctx, zwaan_seq_id_t /*seq_id*/, uint32_t /*seed*/) {
+    if (!valid_context(ctx)) { return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle"); }
+    return fail(ZWAAN_STATUS_UNSUPPORTED, "zwaan_seq_set_seed requires zwaan_native_engine");
+}
+
 ZWAAN_API zwaan_status_t zwaan_context_get_telemetry(
         const zwaan_context_t * ctx,
         zwaan_telemetry_t *     out_telemetry) {
