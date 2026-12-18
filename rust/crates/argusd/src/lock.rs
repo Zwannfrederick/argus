@@ -47,7 +47,7 @@ impl InstanceLock {
                         .map(|pid| format!(" (holder pid={pid})"))
                         .unwrap_or_default();
                     return Err(format!(
-                        "another argusd instance already holds {}{detail}; refusing to start duplicate daemon",
+                        "another zwaand instance already holds {}{detail}; refusing to start duplicate daemon",
                         path.display()
                     ));
                 }

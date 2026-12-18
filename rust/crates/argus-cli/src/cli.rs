@@ -99,13 +99,13 @@ pub enum Commands {
         /// Execution engine transport (`subprocess` = managed llama-server [default], `inprocess` = direct C ABI).
         #[arg(long)]
         engine: Option<String>,
-        /// Inference engine implementation (`reference` = libargus_engine [default], `native` = zero-libllama libargus_native_engine).
+        /// Inference engine implementation (`reference` = libzwaan_engine [default], `native` = zero-libllama libzwaan_native_engine).
         #[arg(long, env = "ARGUS_ENGINE_BACKEND")]
         engine_backend: Option<String>,
     },
-    /// Stop running ARGUS daemon and backend cleanly.
+    /// Stop running Zwaan daemon and backend cleanly.
     Stop,
-    /// Restart ARGUS daemon and backend.
+    /// Restart Zwaan daemon and backend.
     Restart,
     /// Show live daemon, backend, and hardware status.
     Status {
@@ -280,7 +280,7 @@ pub enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Interactive or one-shot terminal chat over `argusd`.
+    /// Interactive or one-shot terminal chat over `zwaand`.
     Chat {
         prompt: Vec<String>,
         #[arg(long)]
@@ -301,13 +301,13 @@ pub enum Commands {
         url: Option<String>,
         #[arg(long, env = "ARGUS_API_TOKEN")]
         api_token: Option<String>,
-        /// Execution engine transport (`subprocess` = talk to argusd [default], `inprocess` = direct C ABI).
+        /// Execution engine transport (`subprocess` = talk to zwaand [default], `inprocess` = direct C ABI).
         #[arg(long)]
         engine: Option<String>,
-        /// Inference engine implementation (`reference` = libargus_engine [default], `native` = zero-libllama libargus_native_engine).
+        /// Inference engine implementation (`reference` = libzwaan_engine [default], `native` = zero-libllama libzwaan_native_engine).
         #[arg(long, env = "ARGUS_ENGINE_BACKEND")]
         engine_backend: Option<String>,
-        /// Direct GGUF model path when using `argus chat --engine inprocess`.
+        /// Direct GGUF model path when using `zwaan chat --engine inprocess`.
         #[arg(long)]
         model: Option<PathBuf>,
     },
@@ -317,7 +317,7 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Show running ARGUS processes and loaded model.
+    /// Show running Zwaan processes and loaded model.
     Ps {
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -348,7 +348,7 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Print ARGUS CLI and protocol version.
+    /// Print Zwaan CLI and protocol version.
     Version {
         #[arg(long, default_value_t = false)]
         json: bool,

@@ -171,7 +171,7 @@ pub async fn run_profile(opts: ProfileOptions) -> i32 {
         .get("model_path")
         .and_then(|v| v.as_str())
         .unwrap_or("—");
-    println!("ARGUS Profile | url={} | model={}", opts.url, model);
+    println!("Zwaan Profile | url={} | model={}", opts.url, model);
     if let Some(gpu) = snap.get("gpu") {
         let gname = gpu
             .get("gpu_name")

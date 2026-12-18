@@ -116,7 +116,7 @@ pub fn reject_unknown_keys(
                 "dimensions" => " (embedding dimensions are fixed by the loaded model)",
                 "audio" | "modalities" => " (audio output modalities are not supported)",
                 "store" | "service_tier" | "prediction" | "web_search_options" => {
-                    " (cloud-only OpenAI feature not supported by local ARGUS runtime)"
+                    " (cloud-only OpenAI feature not supported by local Zwaan runtime)"
                 }
                 _ => "",
             };
@@ -184,7 +184,7 @@ pub fn validate_single_slot_n(obj: &Map<String, Value>, endpoint: &str) -> Resul
                 "unsupported_parameter",
                 Some("n"),
                 format!(
-                    "'{endpoint}' only supports n=1 on single-slot (-np 1) ARGUS runtime (got n={n})"
+                    "'{endpoint}' only supports n=1 on single-slot (-np 1) Zwaan runtime (got n={n})"
                 ),
             ));
         }
@@ -196,7 +196,7 @@ pub fn validate_single_slot_n(obj: &Map<String, Value>, endpoint: &str) -> Resul
                 "invalid_request_error",
                 "unsupported_parameter",
                 Some("best_of"),
-                "'best_of' > 1 is not supported on single-slot (-np 1) ARGUS runtime",
+                "'best_of' > 1 is not supported on single-slot (-np 1) Zwaan runtime",
             ));
         }
     }

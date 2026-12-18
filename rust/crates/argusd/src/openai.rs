@@ -165,7 +165,7 @@ fn acquire_queue_permit(state: &AppState) -> Result<OwnedSemaphorePermit, Respon
                 "rate_limit_error",
                 "queue_full",
                 None,
-                "ARGUS request queue is full; retry after the active request finishes.",
+                "Zwaan request queue is full; retry after the active request finishes.",
             )
         })
 }

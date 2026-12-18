@@ -183,7 +183,7 @@ pub async fn api_chat(State(state): State<AppState>, Json(req): Json<ChatReq>) -
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(json!({
                     "error": "queue_full",
-                    "message": "ARGUS istek kuyruğu dolu; lütfen aktif isteğin bitmesini bekleyin."
+                    "message": "Zwaan istek kuyruğu dolu; lütfen aktif isteğin bitmesini bekleyin."
                 })),
             )
                 .into_response();

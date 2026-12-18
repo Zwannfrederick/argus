@@ -887,9 +887,9 @@ fn plan_launch_once(
         active_backend
     };
     let engine_label = if has_libargus {
-        format!("ARGUS {}+libargus", label_backend.display_label())
+        format!("Zwaan {}+libargus", label_backend.display_label())
     } else if is_local_argus_bin {
-        format!("ARGUS {}", label_backend.display_label())
+        format!("Zwaan {}", label_backend.display_label())
     } else if label_backend != GpuBackendKind::CpuOnly {
         format!("stock ({})", label_backend.display_label())
     } else {

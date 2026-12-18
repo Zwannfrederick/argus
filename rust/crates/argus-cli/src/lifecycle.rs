@@ -32,7 +32,7 @@ pub fn spawn_daemon_background(
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(err_log))
         .spawn()
-        .map_err(|e| format!("argusd çalıştırılamadı ({}): {e}", daemon_bin.display()))
+        .map_err(|e| format!("zwaand çalıştırılamadı ({}): {e}", daemon_bin.display()))
 }
 
 pub struct ConfigBackup {
@@ -78,7 +78,7 @@ pub struct WaitReadyArgs<'a> {
 }
 
 fn rollback_and_report(args: &mut WaitReadyArgs<'_>, reason: &str) -> i32 {
-    eprintln!("ARGUS başlatma başarısız: {reason}");
+    eprintln!("Zwaan başlatma başarısız: {reason}");
     let _ = stop_pid_file(&args.rt_dir.join("gateway.pid"));
     let _ = stop_pid_file(&args.rt_dir.join("backend.pid"));
     if matches!(args.daemon.try_wait(), Ok(None)) {
@@ -107,7 +107,7 @@ fn rollback_and_report(args: &mut WaitReadyArgs<'_>, reason: &str) -> i32 {
     1
 }
 
-/// Wait until `argusd` (and managed `llama-server` when `expect_backend` is true) becomes READY.
+/// Wait until `zwaand` (and managed `llama-server` when `expect_backend` is true) becomes READY.
 /// On early exit, supervisor ERROR state, or timeout, stops spawned processes, rolls back
 /// `config.json`, prints diagnostic log tails, and returns exit code 1.
 pub async fn wait_for_ready_or_rollback(mut args: WaitReadyArgs<'_>) -> i32 {
@@ -125,13 +125,13 @@ pub async fn wait_for_ready_or_rollback(mut args: WaitReadyArgs<'_>) -> i32 {
             Ok(Some(status)) => {
                 return rollback_and_report(
                     &mut args,
-                    &format!("argusd (pid={daemon_pid}) hazır olmadan sonlandı ({status})"),
+                    &format!("zwaand (pid={daemon_pid}) hazır olmadan sonlandı ({status})"),
                 );
             }
             Err(e) => {
                 return rollback_and_report(
                     &mut args,
-                    &format!("argusd (pid={daemon_pid}) durumu okunamadı: {e}"),
+                    &format!("zwaand (pid={daemon_pid}) durumu okunamadı: {e}"),
                 );
             }
             Ok(None) => {}
@@ -141,7 +141,7 @@ pub async fn wait_for_ready_or_rollback(mut args: WaitReadyArgs<'_>) -> i32 {
             if let Ok(r) = client.get(&health_url).send().await {
                 if r.status().is_success() {
                     println!(
-                        "ARGUS ● READY (argusd pid={daemon_pid}, http://{}:{})",
+                        "Zwaan ● READY (zwaand pid={daemon_pid}, http://{}:{})",
                         args.host, args.port
                     );
                     return 0;
@@ -170,7 +170,7 @@ pub async fn wait_for_ready_or_rollback(mut args: WaitReadyArgs<'_>) -> i32 {
                                 .and_then(|x| x.as_str())
                                 .unwrap_or("model");
                             println!(
-                                "ARGUS ● READY (argusd pid={daemon_pid}, model={model}, http://{}:{})",
+                                "Zwaan ● READY (zwaand pid={daemon_pid}, model={model}, http://{}:{})",
                                 args.host, args.port
                             );
                             return 0;

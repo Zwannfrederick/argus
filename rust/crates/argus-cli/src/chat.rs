@@ -68,7 +68,7 @@ async fn print_status_line(client: &reqwest::Client, url: &str, token: &Option<S
             }
         }
         Ok(r) => println!("! /api/status HTTP {}", r.status()),
-        Err(e) => println!("! argusd erişilemiyor ({url}): {e}"),
+        Err(e) => println!("! zwaand erişilemiyor ({url}): {e}"),
     }
 }
 
@@ -219,7 +219,7 @@ pub async fn run_chat(opts: ChatOptions) -> i32 {
         return 0;
     }
 
-    println!("⚡ ARGUS Chat ({base}) — /help komutları gösterir.\n");
+    println!("⚡ Zwaan Chat ({base}) — /help komutları gösterir.\n");
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line_res in stdin.lock().lines() {

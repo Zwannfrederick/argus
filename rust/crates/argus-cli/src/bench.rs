@@ -883,7 +883,7 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {
         println!(
-            "ARGUS Bench ({}) | Class={} | Mode={} | GPU={} | Peak VRAM={:.0} MiB | SwapΔ={:.1} MiB | Temp={:?}->{:?}C",
+            "Zwaan Bench ({}) | Class={} | Mode={} | GPU={} | Peak VRAM={:.0} MiB | SwapΔ={:.1} MiB | Temp={:?}->{:?}C",
             opts.url, arch_class, effective_mode, tel_start.gpu.gpu_name, peak_vram_mib, swap_delta_mib, temp_start, temp_peak
         );
         if effective_mode == "embeddings" {
