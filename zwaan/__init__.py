@@ -32,4 +32,4 @@ __all__ = [
     "__version__",
     "native_library_path",
 ]
-__version__ = "0.1.0a1"
+__version__ = "0.1.0a2"

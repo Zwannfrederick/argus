@@ -55,8 +55,8 @@ Or from the bundled CLI (pass `--temp 0` for greedy sampling, the only mode supp
 zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "Explain KV cache paging in 3 sentences."
 ```
 
-> **Platform & CUDA scope (`v0.1.0-alpha.1`):**
-> - **Linux `x86_64` CPU:** ships in the default PyPI `manylinux_2_28_x86_64` wheel (`pip install zwaan-inference==0.1.0a1` once published; `Apache-2.0` + GGML `MIT`, zero `libllama`).
+> **Platform & CUDA scope (`v0.1.0-alpha.2`):**
+> - **Linux `x86_64` CPU:** ships in the default PyPI `manylinux_2_28_x86_64` wheel (`pip install zwaan-inference==0.1.0a2` once published; `Apache-2.0` + GGML `MIT`, zero `libllama`).
 > - **Linux `x86_64` NVIDIA CUDA:** packaged as a separate, disjoint CUDA backend plugin distribution (`zwaan-inference-cuda`, owning only `zwaan_cuda/_lib/libggml-cuda.so` with zero file overlap and zero duplicate libraries). **`zwaan-inference-cuda` is not yet published on PyPI** — until both distributions are published, `pip install "zwaan-inference[cuda]"` is not yet live from PyPI; build local wheels via `tools/packaging/build_native_wheel.py --variant cuda` and install with `--find-links <wheel-dir>`. Proprietary NVIDIA CUDA runtime libraries are never redistributed inside Apache-2.0 wheels.
 > - **macOS, Windows, Linux ARM64, ROCm, Metal:** unsupported for prebuilt native binaries — installing from sdist provides the pure-Python `ZwaanClient` HTTP/SSE client SDK only.
 
@@ -232,7 +232,7 @@ See [Building from Source](docs/installation/building-from-source.md) for:
 - [Public C99 ABI Reference](docs/api/c-abi.md)
 - [Hardware Compatibility Matrix](docs/hardware/compatibility.md)
 - [Benchmark Methodology](docs/benchmarks/methodology.md)
-- [Migration from ARGUS](docs/development/migration-from-argus.md) · [v0.1.0-alpha.1 RC Notes](docs/releases/v0.1.0-alpha.1.md) · [Release Strategy](docs/roadmap/release-strategy-v3.md)
+- [Migration from ARGUS](docs/development/migration-from-argus.md) · [v0.1.0-alpha.2 RC Notes](docs/releases/v0.1.0-alpha.2.md) · [Release Strategy](docs/roadmap/release-strategy-v3.md)
 - [AI Policy](AI_POLICY.md) · [Coding Agent Guide](AGENTS.md) · [RFC Template](docs/rfc/0000-template.md)
 
 ## Roadmap
