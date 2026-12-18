@@ -129,8 +129,19 @@ def resolve_pr_number(api: Any, head_owner: str, head_branch: str, head_sha: str
         return None
     head = urllib.parse.quote(f"{head_owner}:{head_branch}", safe="")
     for pr in api.paginate(f"/repos/{api.repo}/pulls?state=open&head={head}") or []:
-        if (pr.get("head") or {}).get("sha") == head_sha:
-            return int(pr["number"])
+        pr_head = pr.get("head") or {}
+        if pr_head.get("sha") != head_sha:
+            continue
+        base_full = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+        if base_full is not None and str(base_full).lower() != api.repo.lower():
+            continue
+        pr_ref = pr_head.get("ref")
+        if pr_ref is not None and pr_ref != head_branch:
+            continue
+        pr_owner = (pr_head.get("user") or {}).get("login") or ((pr_head.get("repo") or {}).get("owner") or {}).get("login")
+        if pr_owner is not None and str(pr_owner).lower() != head_owner.lower():
+            continue
+        return int(pr["number"])
     return None
 
 

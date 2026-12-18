@@ -99,14 +99,65 @@ def test_issue_area_labels_from_rendered_form() -> None:
     assert triage.issue_area_labels({"type: hardware"}, None) == set()
 
 
-def test_resolve_pr_requires_exact_head_sha_match() -> None:
+def test_resolve_pr_requires_exact_head_sha_and_repo_match() -> None:
     sha = "a" * 40
     path = "/repos/zwaan-labs/zwaan-inference/pulls?state=open&head=fork-user%3Afeature"
-    api = FakeApi(**{f"PAGINATE {path}": [{"number": 7, "head": {"sha": "b" * 40}}, {"number": 9, "head": {"sha": sha}}]})
+    api = FakeApi(**{
+        f"PAGINATE {path}": [
+            {"number": 7, "head": {"sha": "b" * 40, "ref": "feature", "user": {"login": "fork-user"}},
+             "base": {"repo": {"full_name": "zwaan-labs/zwaan-inference"}}},
+            {"number": 8, "head": {"sha": sha, "ref": "feature", "user": {"login": "fork-user"}},
+             "base": {"repo": {"full_name": "other-org/wrong-repo"}}},
+            {"number": 9, "head": {"sha": sha, "ref": "feature", "user": {"login": "fork-user"}},
+             "base": {"repo": {"full_name": "zwaan-labs/zwaan-inference"}}},
+        ]
+    })
     assert triage.resolve_pr_number(api, "fork-user", "feature", sha) == 9
     assert triage.resolve_pr_number(api, "fork-user", "feature", "c" * 40) is None
     assert triage.resolve_pr_number(api, "fork-user", "feature", "not-a-sha") is None
     assert triage.resolve_pr_number(api, "", "feature", sha) is None
+
+
+def test_dependabot_pr_resolution_and_triage_skips_welcome() -> None:
+    sha = "d" * 40
+    branch = "dependabot/cargo/rust/tokio-1.54.2"
+    path = "/repos/zwaan-labs/zwaan-inference/pulls?state=open&head=zwaan-labs%3Adependabot%2Fcargo%2Frust%2Ftokio-1.54.2"
+    r = "/repos/zwaan-labs/zwaan-inference"
+    api = FakeApi(**{
+        f"PAGINATE {path}": [{
+            "number": 4,
+            "head": {"sha": sha, "ref": branch, "user": {"login": "zwaan-labs"}},
+            "base": {"repo": {"full_name": "zwaan-labs/zwaan-inference"}},
+        }],
+        f"GET {r}/pulls/4": {
+            "labels": [{"name": "dependencies"}, {"name": "type: maintenance"}],
+            "author_association": "FIRST_TIME_CONTRIBUTOR",
+            "user": {"login": "dependabot[bot]", "type": "Bot"},
+        },
+        f"PAGINATE {r}/pulls/4/files": [
+            {"filename": "rust/Cargo.toml", "additions": 1, "deletions": 1, "patch": "@@"},
+            {"filename": "rust/Cargo.lock", "additions": 40, "deletions": 40, "patch": "@@"},
+        ],
+        f"PAGINATE {r}/issues/4/comments": [],
+    })
+    assert triage.resolve_pr_number(api, "zwaan-labs", branch, sha) == 4
+    triage.triage_pr(api, 4, dry_run=False)
+    assert api.writes() == [("POST", f"{r}/issues/4/labels", {"labels": ["size: XS"]})]
+
+
+def test_issue_welcome_not_repeated_when_marker_present() -> None:
+    r = "/repos/zwaan-labs/zwaan-inference"
+    api = FakeApi(**{
+        f"GET {r}/issues/10": {
+            "labels": [{"name": "type: hardware"}, {"name": "area: cuda"}],
+            "body": "### Compute Backend\n\nCUDA\n",
+            "author_association": "FIRST_TIMER",
+            "user": {"login": "first-reporter", "type": "User"},
+        },
+        f"PAGINATE {r}/issues/10/comments": [{"body": f"{triage.WELCOME_MARKER}\nWelcome"}],
+    })
+    triage.triage_issue(api, 10, dry_run=False)
+    assert api.writes() == []
 
 
 def _pr_api(labels: list[str], association: str, comments: list[dict], files: list[dict], user_type: str = "User") -> FakeApi:
@@ -177,6 +228,8 @@ def test_triage_workflow_security_invariants() -> None:
             # Event-controlled strings may only appear in env:, never inside run: scripts.
             assert "github.event" not in str(step.get("run", ""))
     assert "head_sha }}" not in str([s.get("with", {}) for j in data["jobs"].values() for s in j["steps"]])
+    assert "download-artifact" not in text
+    assert "actions/cache" not in text
 
 
 def test_release_drafter_cannot_publish() -> None:
