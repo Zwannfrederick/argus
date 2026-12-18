@@ -1,5 +1,12 @@
 /*
- * ARGUS Native Inference Engine Public C ABI (v1)
+ * DEPRECATED TRANSITIONAL COMPATIBILITY HEADER — legacy ARGUS C ABI v1.
+ *
+ * Active Zwaan consumers MUST include `zwaan_engine.h` and link against
+ * `libzwaan_native_engine.so` (`zwaan_*` symbols). This header is retained
+ * strictly for legacy `argus_*` binary/source compatibility when built with
+ * `-DZWAAN_BUILD_LEGACY_ARGUS_LIBS=ON`.
+ *
+ * Original Design Contracts:
  *
  * Design Contracts:
  * 1. Backend Independence:

@@ -1,7 +1,7 @@
 // Private reference engine adapter: coarse-grained execution (prefill/decode/batch),
 // zero-copy borrowed logits view, native sampling, telemetry, and temporary G1
 // libllama-backed tokenizer / chat-template helpers.
-#define ARGUS_ENGINE_BUILD 1
+#define ZWAAN_ENGINE_BUILD 1
 #include "llama_ref_internal.h"
 
 #include <cmath>
@@ -9,29 +9,29 @@
 
 namespace {
 
-using namespace argus_ref;
+using namespace zwaan_ref;
 
-argus_status_t translate_process_rc(argus_context * ctx, int32_t rc, uint64_t t0_us) {
+zwaan_status_t translate_process_rc(zwaan_context * ctx, int32_t rc, uint64_t t0_us) {
     if (rc == 0) {
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     }
     if (rc == 2) {
         if (ctx->enable_timing) {
             ctx->last_cancel_us = now_us() - t0_us;
         }
-        return fail(ARGUS_STATUS_CANCELLED, "execution cancelled and state rolled back");
+        return fail(ZWAAN_STATUS_CANCELLED, "execution cancelled and state rolled back");
     }
     if (rc == -3 || is_ctx_invalid(ctx)) {
         ctx->invalidated_local = true;
-        return fail(ARGUS_STATUS_CONTEXT_INVALID, "context invalidated after unrecoverable rollback; recreate context");
+        return fail(ZWAAN_STATUS_CONTEXT_INVALID, "context invalidated after unrecoverable rollback; recreate context");
     }
     if (rc == -2) {
-        return fail(ARGUS_STATUS_ADMISSION_REJECTED, "pre-execution VRAM/RAM admission rejected batch before state mutation");
+        return fail(ZWAAN_STATUS_ADMISSION_REJECTED, "pre-execution VRAM/RAM admission rejected batch before state mutation");
     }
     if (rc == 1) {
-        return fail(ARGUS_STATUS_OUT_OF_MEMORY, "KV cache full: could not allocate cells for batch");
+        return fail(ZWAAN_STATUS_OUT_OF_MEMORY, "KV cache full: could not allocate cells for batch");
     }
-    return fail(ARGUS_STATUS_INTERNAL_ERROR, "backend decode failed with code " + std::to_string(rc));
+    return fail(ZWAAN_STATUS_INTERNAL_ERROR, "backend decode failed with code " + std::to_string(rc));
 }
 
 } // namespace
@@ -40,29 +40,29 @@ extern "C" {
 
 /* ---------- Coarse-Grained Execution & Logits ---------- */
 
-ARGUS_API argus_status_t argus_eval_prefill(
-        argus_context_t *     ctx,
-        argus_seq_id_t        seq_id,
-        const argus_token_t * tokens,
+ZWAAN_API zwaan_status_t zwaan_eval_prefill(
+        zwaan_context_t *     ctx,
+        zwaan_seq_id_t        seq_id,
+        const zwaan_token_t * tokens,
         size_t                n_tokens,
-        argus_pos_t           pos_start,
+        zwaan_pos_t           pos_start,
         bool                  compute_last_logits) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx || !ctx->reusable_batch) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "context is invalid; recreate before calling argus_eval_prefill");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "context is invalid; recreate before calling zwaan_eval_prefill");
         }
         if (n_tokens == 0) {
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
         if (!tokens) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "tokens is NULL while n_tokens > 0");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "tokens is NULL while n_tokens > 0");
         }
         if (ctx->cancel_flag.load(std::memory_order_acquire)) {
-            return fail(ARGUS_STATUS_CANCELLED, "cancelled before prefill start");
+            return fail(ZWAAN_STATUS_CANCELLED, "cancelled before prefill start");
         }
 
         ContextThreadScope thread_scope(ctx);
@@ -72,7 +72,7 @@ ARGUS_API argus_status_t argus_eval_prefill(
         for (size_t i = 0; i < n_tokens; ++i) {
             const int32_t idx = llama_batch_ext_add_token(ctx->reusable_batch, seq_id, tokens[i]);
             if (idx < 0) {
-                return fail(ARGUS_STATUS_OUT_OF_MEMORY, "batch buffer exceeded n_batch during prefill");
+                return fail(ZWAAN_STATUS_OUT_OF_MEMORY, "batch buffer exceeded n_batch during prefill");
             }
             llama_pos pos = pos_start + static_cast<llama_pos>(i);
             llama_batch_ext_set_pos(ctx->reusable_batch, idx, &pos);
@@ -89,28 +89,28 @@ ARGUS_API argus_status_t argus_eval_prefill(
         }
         return translate_process_rc(ctx, rc, t0);
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_eval_prefill");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_eval_prefill");
     }
 }
 
-ARGUS_API argus_status_t argus_eval_decode(
-        argus_context_t * ctx,
-        argus_seq_id_t    seq_id,
-        argus_token_t     token,
-        argus_pos_t       pos,
+ZWAAN_API zwaan_status_t zwaan_eval_decode(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    seq_id,
+        zwaan_token_t     token,
+        zwaan_pos_t       pos,
         bool              compute_logits) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx || !ctx->reusable_batch) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "context is invalid; recreate before calling argus_eval_decode");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "context is invalid; recreate before calling zwaan_eval_decode");
         }
         if (ctx->cancel_flag.load(std::memory_order_acquire)) {
-            return fail(ARGUS_STATUS_CANCELLED, "cancelled before decode step");
+            return fail(ZWAAN_STATUS_CANCELLED, "cancelled before decode step");
         }
 
         ContextThreadScope thread_scope(ctx);
@@ -120,7 +120,7 @@ ARGUS_API argus_status_t argus_eval_decode(
         llama_batch_ext_clear(ctx->reusable_batch);
         const int32_t idx = llama_batch_ext_add_token(ctx->reusable_batch, seq_id, token);
         if (idx < 0) {
-            return fail(ARGUS_STATUS_INTERNAL_ERROR, "failed to add decode token to reusable batch");
+            return fail(ZWAAN_STATUS_INTERNAL_ERROR, "failed to add decode token to reusable batch");
         }
         llama_pos lpos = pos;
         llama_batch_ext_set_pos(ctx->reusable_batch, idx, &lpos);
@@ -136,34 +136,34 @@ ARGUS_API argus_status_t argus_eval_decode(
         }
         return translate_process_rc(ctx, rc, t0);
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_eval_decode");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_eval_decode");
     }
 }
 
-ARGUS_API argus_status_t argus_eval_batch(
-        argus_context_t *          ctx,
-        const argus_batch_view_t * batch) {
+ZWAAN_API zwaan_status_t zwaan_eval_batch(
+        zwaan_context_t *          ctx,
+        const zwaan_batch_view_t * batch) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx || !ctx->reusable_batch) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
-        if (!check_abi_struct(batch, sizeof(argus_batch_view_t), "argus_batch_view_t")) {
-            return ARGUS_STATUS_ABI_MISMATCH;
+        if (!check_abi_struct(batch, sizeof(zwaan_batch_view_t), "zwaan_batch_view_t")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "context is invalid");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "context is invalid");
         }
         if (batch->n_tokens == 0) {
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
         if (!batch->tokens || !batch->positions) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "batch tokens or positions is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "batch tokens or positions is NULL");
         }
         if (ctx->cancel_flag.load(std::memory_order_acquire)) {
-            return fail(ARGUS_STATUS_CANCELLED, "cancelled before batch eval");
+            return fail(ZWAAN_STATUS_CANCELLED, "cancelled before batch eval");
         }
 
         ContextThreadScope thread_scope(ctx);
@@ -174,7 +174,7 @@ ARGUS_API argus_status_t argus_eval_batch(
             const llama_seq_id sid = batch->seq_ids ? batch->seq_ids[i] : 0;
             const int32_t idx = llama_batch_ext_add_token(ctx->reusable_batch, sid, batch->tokens[i]);
             if (idx < 0) {
-                return fail(ARGUS_STATUS_OUT_OF_MEMORY, "batch exceeded context n_batch");
+                return fail(ZWAAN_STATUS_OUT_OF_MEMORY, "batch exceeded context n_batch");
             }
             llama_pos lpos = batch->positions[i];
             llama_batch_ext_set_pos(ctx->reusable_batch, idx, &lpos);
@@ -197,75 +197,75 @@ ARGUS_API argus_status_t argus_eval_batch(
         }
         return translate_process_rc(ctx, rc, t0);
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_eval_batch");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_eval_batch");
     }
 }
 
-ARGUS_API argus_status_t argus_context_get_logits_view(
-        const argus_context_t * ctx,
+ZWAAN_API zwaan_status_t zwaan_context_get_logits_view(
+        const zwaan_context_t * ctx,
         int32_t                 output_index,
-        argus_logits_view_t *   out_view) {
+        zwaan_logits_view_t *   out_view) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx || !ctx->model) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
-        if (!check_abi_struct(out_view, sizeof(argus_logits_view_t), "argus_logits_view_t")) {
-            return ARGUS_STATUS_ABI_MISMATCH;
+        if (!check_abi_struct(out_view, sizeof(zwaan_logits_view_t), "zwaan_logits_view_t")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "cannot borrow logits from an invalidated context");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "cannot borrow logits from an invalidated context");
         }
         const uint64_t t0 = ctx->enable_timing ? now_us() : 0;
         const float * ptr = llama_get_logits_ith(ctx->lctx, output_index);
         if (!ptr) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "no logits available for output_index");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "no logits available for output_index");
         }
         out_view->data       = ptr;
         out_view->vocab_size = ctx->model->vocab_size;
         out_view->generation = ctx->generation;
         if (ctx->enable_timing) {
-            const_cast<argus_context_t *>(ctx)->last_logits_view_us = now_us() - t0;
+            const_cast<zwaan_context_t *>(ctx)->last_logits_view_us = now_us() - t0;
         }
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_context_get_logits_view");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_context_get_logits_view");
     }
 }
 
-ARGUS_API argus_status_t argus_sample_next(
-        argus_context_t *               ctx,
+ZWAAN_API zwaan_status_t zwaan_sample_next(
+        zwaan_context_t *               ctx,
         int32_t                         output_index,
-        const argus_sampling_params_t * params,
-        const argus_token_t *           recent_tokens,
+        const zwaan_sampling_params_t * params,
+        const zwaan_token_t *           recent_tokens,
         size_t                          n_recent_tokens,
-        argus_token_t *                 out_token) {
+        zwaan_token_t *                 out_token) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx || !ctx->model) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         if (!out_token) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "out_token is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_token is NULL");
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "cannot sample from an invalidated context");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "cannot sample from an invalidated context");
         }
-        argus_sampling_params_t eff = argus_sampling_default_params();
+        zwaan_sampling_params_t eff = zwaan_sampling_default_params();
         if (params) {
-            if (!check_abi_struct(params, sizeof(argus_sampling_params_t), "argus_sampling_params_t")) {
-                return ARGUS_STATUS_ABI_MISMATCH;
+            if (!check_abi_struct(params, sizeof(zwaan_sampling_params_t), "zwaan_sampling_params_t")) {
+                return ZWAAN_STATUS_ABI_MISMATCH;
             }
             eff = *params;
         }
         const float * logits = llama_get_logits_ith(ctx->lctx, output_index);
         const int32_t n_vocab = ctx->model->vocab_size;
         if (!logits || n_vocab <= 0) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "no logits available to sample");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "no logits available to sample");
         }
 
         const bool has_rep = (eff.repeat_penalty > 1.0f) && recent_tokens && n_recent_tokens > 0 && eff.repeat_last_n > 0;
@@ -281,7 +281,7 @@ ARGUS_API argus_status_t argus_sample_next(
                 }
             }
             *out_token = best_id;
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
 
         ctx->sample_scratch.resize(static_cast<size_t>(n_vocab));
@@ -303,7 +303,7 @@ ARGUS_API argus_status_t argus_sample_next(
             auto it = std::max_element(ctx->sample_scratch.begin(), ctx->sample_scratch.end(),
                 [](const auto & a, const auto & b) { return a.first < b.first; });
             *out_token = it->second;
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
 
         size_t k = static_cast<size_t>(n_vocab);
@@ -326,7 +326,7 @@ ARGUS_API argus_status_t argus_sample_next(
         }
         if (sum <= 0.0) {
             *out_token = ctx->sample_scratch[0].second;
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
         const float p_max = static_cast<float>(ctx->sample_scratch[0].first / sum);
         size_t keep = k;
@@ -361,28 +361,28 @@ ARGUS_API argus_status_t argus_sample_next(
             r -= ctx->sample_scratch[i].first;
             if (r <= 0.0) {
                 *out_token = ctx->sample_scratch[i].second;
-                return ARGUS_STATUS_OK;
+                return ZWAAN_STATUS_OK;
             }
         }
         *out_token = ctx->sample_scratch[keep - 1].second;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_sample_next");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_sample_next");
     }
 }
 
-ARGUS_API argus_status_t argus_context_get_telemetry(
-        const argus_context_t * ctx,
-        argus_telemetry_t *     out_telemetry) {
+ZWAAN_API zwaan_status_t zwaan_context_get_telemetry(
+        const zwaan_context_t * ctx,
+        zwaan_telemetry_t *     out_telemetry) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
-        if (!check_abi_struct(out_telemetry, sizeof(argus_telemetry_t), "argus_telemetry_t")) {
-            return ARGUS_STATUS_ABI_MISMATCH;
+        if (!check_abi_struct(out_telemetry, sizeof(zwaan_telemetry_t), "zwaan_telemetry_t")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
         }
         ContextThreadScope thread_scope(ctx);
         uint64_t kv_mirror = 0, kv_total = 0, p3_calls = 0, p3_arena = 0;
@@ -409,52 +409,52 @@ ARGUS_API argus_status_t argus_context_get_telemetry(
         }
         out_telemetry->vram_free_bytes  = free_v;
         out_telemetry->vram_total_bytes = total_v;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_context_get_telemetry");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_context_get_telemetry");
     }
 }
 
 /* ---------- Tokenizer & Chat Template (Temporary libllama Backing in G1) ---------- */
 
-ARGUS_API argus_status_t argus_tokenize(
-        const argus_model_t * model,
+ZWAAN_API zwaan_status_t zwaan_tokenize(
+        const zwaan_model_t * model,
         const char *          text,
         size_t                text_len,
         bool                  add_special,
         bool                  parse_special,
-        argus_token_t *       out_tokens,
+        zwaan_token_t *       out_tokens,
         size_t                max_tokens,
         size_t *              out_n_tokens) {
     try {
         clear_err();
         if (!valid_model(model) || !model->vocab) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_model_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_model_t handle");
         }
         if (!out_n_tokens || (!text && text_len > 0)) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "invalid tokenize buffer arguments");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "invalid tokenize buffer arguments");
         }
         const int32_t rc = llama_tokenize(
             model->vocab, text ? text : "", static_cast<int32_t>(text_len),
             out_tokens, static_cast<int32_t>(max_tokens), add_special, parse_special);
         if (rc < 0) {
             *out_n_tokens = static_cast<size_t>(-rc);
-            return fail(ARGUS_STATUS_BUFFER_TOO_SMALL, "out_tokens buffer too small");
+            return fail(ZWAAN_STATUS_BUFFER_TOO_SMALL, "out_tokens buffer too small");
         }
         *out_n_tokens = static_cast<size_t>(rc);
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_tokenize");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_tokenize");
     }
 }
 
-ARGUS_API argus_status_t argus_token_to_piece(
-        const argus_model_t * model,
-        argus_token_t         token,
+ZWAAN_API zwaan_status_t zwaan_token_to_piece(
+        const zwaan_model_t * model,
+        zwaan_token_t         token,
         bool                  special,
         char *                out_buf,
         size_t                buf_size,
@@ -462,29 +462,29 @@ ARGUS_API argus_status_t argus_token_to_piece(
     try {
         clear_err();
         if (!valid_model(model) || !model->vocab) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_model_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_model_t handle");
         }
         if (!out_len) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "out_len is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_len is NULL");
         }
         const int32_t rc = llama_token_to_piece(
             model->vocab, token, out_buf, static_cast<int32_t>(buf_size), 0, special);
         if (rc < 0) {
             *out_len = static_cast<size_t>(-rc);
-            return fail(ARGUS_STATUS_BUFFER_TOO_SMALL, "out_buf too small for token piece");
+            return fail(ZWAAN_STATUS_BUFFER_TOO_SMALL, "out_buf too small for token piece");
         }
         *out_len = static_cast<size_t>(rc);
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_token_to_piece");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_token_to_piece");
     }
 }
 
-ARGUS_API argus_status_t argus_detokenize(
-        const argus_model_t * model,
-        const argus_token_t * tokens,
+ZWAAN_API zwaan_status_t zwaan_detokenize(
+        const zwaan_model_t * model,
+        const zwaan_token_t * tokens,
         size_t                n_tokens,
         bool                  remove_special,
         bool                  unparse_special,
@@ -494,30 +494,30 @@ ARGUS_API argus_status_t argus_detokenize(
     try {
         clear_err();
         if (!valid_model(model) || !model->vocab) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_model_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_model_t handle");
         }
         if (!out_len || (!tokens && n_tokens > 0)) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "invalid detokenize arguments");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "invalid detokenize arguments");
         }
         const int32_t rc = llama_detokenize(
             model->vocab, tokens, static_cast<int32_t>(n_tokens),
             out_buf, static_cast<int32_t>(buf_size), remove_special, unparse_special);
         if (rc < 0) {
             *out_len = static_cast<size_t>(-rc);
-            return fail(ARGUS_STATUS_BUFFER_TOO_SMALL, "out_buf too small for detokenize");
+            return fail(ZWAAN_STATUS_BUFFER_TOO_SMALL, "out_buf too small for detokenize");
         }
         *out_len = static_cast<size_t>(rc);
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_detokenize");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_detokenize");
     }
 }
 
-ARGUS_API bool argus_token_is_eog(
-        const argus_model_t * model,
-        argus_token_t         token) {
+ZWAAN_API bool zwaan_token_is_eog(
+        const zwaan_model_t * model,
+        zwaan_token_t         token) {
     try {
         if (!valid_model(model) || !model->vocab) { return true; }
         return llama_vocab_is_eog(model->vocab, token);
@@ -526,10 +526,10 @@ ARGUS_API bool argus_token_is_eog(
     }
 }
 
-ARGUS_API argus_status_t argus_apply_chat_template(
-        const argus_model_t *        model,
+ZWAAN_API zwaan_status_t zwaan_apply_chat_template(
+        const zwaan_model_t *        model,
         const char *                 tmpl_override,
-        const argus_chat_message_t * messages,
+        const zwaan_chat_message_t * messages,
         size_t                       n_messages,
         bool                         add_assistant,
         char *                       out_buf,
@@ -538,10 +538,10 @@ ARGUS_API argus_status_t argus_apply_chat_template(
     try {
         clear_err();
         if (!valid_model(model) || !model->lmodel) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_model_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_model_t handle");
         }
         if (!out_len || (!messages && n_messages > 0)) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "invalid chat template arguments");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "invalid chat template arguments");
         }
         const char * tmpl = (tmpl_override && *tmpl_override)
             ? tmpl_override
@@ -557,16 +557,16 @@ ARGUS_API argus_status_t argus_apply_chat_template(
         if (rc >= 0) {
             *out_len = static_cast<size_t>(rc);
             if (!out_buf || buf_size <= static_cast<size_t>(rc)) {
-                return fail(ARGUS_STATUS_BUFFER_TOO_SMALL, "out_buf too small for formatted chat prompt");
+                return fail(ZWAAN_STATUS_BUFFER_TOO_SMALL, "out_buf too small for formatted chat prompt");
             }
             out_buf[rc] = '\0';
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
 
         // Deterministic template-marker fallback when libllama's non-Jinja formatter rejects
         // extended Jinja templates (inspected strictly from template markers, never model names).
         if (!tmpl || !*tmpl) {
-            return fail(ARGUS_STATUS_UNSUPPORTED, "model has no embedded chat template");
+            return fail(ZWAAN_STATUS_UNSUPPORTED, "model has no embedded chat template");
         }
         const std::string tmpl_str(tmpl);
         std::string rendered;
@@ -617,19 +617,19 @@ ARGUS_API argus_status_t argus_apply_chat_template(
                 rendered += "<|start_header_id|>assistant<|end_header_id|>\n\n";
             }
         } else {
-            return fail(ARGUS_STATUS_UNSUPPORTED, "chat template unsupported by reference formatter");
+            return fail(ZWAAN_STATUS_UNSUPPORTED, "chat template unsupported by reference formatter");
         }
 
         *out_len = rendered.size();
         if (!out_buf || buf_size <= rendered.size()) {
-            return fail(ARGUS_STATUS_BUFFER_TOO_SMALL, "out_buf too small for formatted chat prompt");
+            return fail(ZWAAN_STATUS_BUFFER_TOO_SMALL, "out_buf too small for formatted chat prompt");
         }
         std::memcpy(out_buf, rendered.data(), rendered.size() + 1);
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_apply_chat_template");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_apply_chat_template");
     }
 }
 

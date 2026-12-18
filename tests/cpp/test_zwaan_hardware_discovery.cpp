@@ -1,0 +1,89 @@
+// G0.5 Dynamic hardware discovery, PCI bus ID normalization, multi-backend physical-GPU
+// deduplication (zero double-budgeting), and capability-based selection independent of enum order.
+#include "zwaan_backend.h"
+
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+static constexpr size_t GiB = size_t(1) << 30;
+
+int main() {
+    // 1. Canonical PCI bus ID normalization (NVML 8-hex domain vs sysfs/GGML 4-hex domain vs short form)
+    assert(zwaan_normalize_pci_bus_id("00000000:01:00.0") == "0000:01:00.0");
+    assert(zwaan_normalize_pci_bus_id("0000:01:00.0") == "0000:01:00.0");
+    assert(zwaan_normalize_pci_bus_id("01:00.0") == "0000:01:00.0");
+    assert(zwaan_normalize_pci_bus_id("  0000:C1:00.0 \n") == "0000:c1:00.0");
+
+    // 2. Multi-backend deduplication: Vulkan0 + CUDA0 exposing the SAME physical GPU ("0000:01:00.0")
+    //    must collapse to ONE physical GPU (retaining higher-capability CUDA view) so VRAM is never doubled!
+    ZwaanBackendCandidate igpu{};
+    igpu.orig_index = 0; // Deliberately at index 0 to verify enumeration order NEVER wins!
+    igpu.caps.kind = ZWAAN_BACKEND_VULKAN;
+    igpu.caps.name = "vulkan";
+    igpu.caps.pci_bus_id = "0000:00:02.0";
+    igpu.caps.is_gpu = true;
+    igpu.caps.is_uma = true;
+    igpu.caps.supports_async = true;
+    igpu.caps.free_mem = 12 * GiB;
+    igpu.caps.total_mem = 16 * GiB;
+
+    ZwaanBackendCandidate vk_dgpu{};
+    vk_dgpu.orig_index = 1;
+    vk_dgpu.caps.kind = ZWAAN_BACKEND_VULKAN;
+    vk_dgpu.caps.name = "vulkan";
+    vk_dgpu.caps.pci_bus_id = "0000:01:00.0";
+    vk_dgpu.caps.is_gpu = true;
+    vk_dgpu.caps.is_uma = false;
+    vk_dgpu.caps.supports_async = true;
+    vk_dgpu.caps.free_mem = 3 * GiB;
+    vk_dgpu.caps.total_mem = 4 * GiB;
+
+    ZwaanBackendCandidate cuda_dgpu{};
+    cuda_dgpu.orig_index = 2;
+    cuda_dgpu.caps.kind = ZWAAN_BACKEND_CUDA;
+    cuda_dgpu.caps.name = "cuda";
+    cuda_dgpu.caps.pci_bus_id = zwaan_normalize_pci_bus_id("00000000:01:00.0");
+    cuda_dgpu.caps.is_gpu = true;
+    cuda_dgpu.caps.is_uma = false;
+    cuda_dgpu.caps.supports_async = true;
+    cuda_dgpu.caps.supports_events = true;
+    cuda_dgpu.caps.supports_pinned_host = true;
+    cuda_dgpu.caps.has_custom_s1_kernels = true;
+    cuda_dgpu.caps.has_async_p3_dma = true;
+    cuda_dgpu.caps.free_mem = 3 * GiB;
+    cuda_dgpu.caps.total_mem = 4 * GiB;
+
+    const std::vector<ZwaanBackendCandidate> all = {igpu, vk_dgpu, cuda_dgpu};
+    const auto dedup = zwaan_dedup_physical_gpus(all);
+    assert(dedup.size() == 2); // 2 physical GPUs, NOT 3!
+    size_t unique_vram = 0;
+    for (const auto & c : dedup) { unique_vram += c.caps.total_mem; }
+    assert(unique_vram == 20 * GiB); // 16 GiB iGPU + 4 GiB dGPU (NOT 24 GiB!)
+
+    // 3. Capability-based default selection picks discrete async-DMA CUDA view (orig_index=2), NOT index 0!
+    assert(zwaan_select_primary_gpu_index(all, nullptr) == 2);
+
+    // 4. Explicit PCI bus ID selection overrides capability ranking (works with 8-hex NVML format too!)
+    assert(zwaan_select_primary_gpu_index(all, "0000:00:02.0") == 0);
+    assert(zwaan_select_primary_gpu_index(all, "00000000:01:00.0") == 2);
+
+    // 5. Two equal-capability discrete GPUs: larger free VRAM wins regardless of enumeration index!
+    ZwaanBackendCandidate dgpu_small = cuda_dgpu;
+    dgpu_small.orig_index = 0;
+    dgpu_small.caps.pci_bus_id = "0000:01:00.0";
+    dgpu_small.caps.free_mem = 4 * GiB;
+    dgpu_small.caps.total_mem = 4 * GiB;
+
+    ZwaanBackendCandidate dgpu_big = cuda_dgpu;
+    dgpu_big.orig_index = 1;
+    dgpu_big.caps.pci_bus_id = "0000:65:00.0";
+    dgpu_big.caps.free_mem = 20 * GiB;
+    dgpu_big.caps.total_mem = 24 * GiB;
+
+    assert(zwaan_select_primary_gpu_index({dgpu_small, dgpu_big}, nullptr) == 1);
+    assert(zwaan_select_primary_gpu_index({dgpu_small, dgpu_big}, "0000:01:00.0") == 0);
+
+    std::printf("test_zwaan_hardware_discovery: ALL 5 CASES PASS\n");
+    return 0;
+}

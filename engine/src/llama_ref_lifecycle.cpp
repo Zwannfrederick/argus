@@ -1,13 +1,13 @@
 // Private reference engine adapter: defaults, diagnostics, hardware discovery,
 // engine/model/context lifecycle, cancellation, abort callback barrier, and KV rollback.
-#define ARGUS_ENGINE_BUILD 1
+#define ZWAAN_ENGINE_BUILD 1
 #include "llama_ref_internal.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 
-namespace argus_ref {
+namespace zwaan_ref {
 
 std::string & tls_error_storage() {
     thread_local std::string buf;
@@ -19,11 +19,11 @@ const char * & tls_remote_pci_storage() {
     return pci;
 }
 
-} // namespace argus_ref
+} // namespace zwaan_ref
 
 namespace {
 
-using namespace argus_ref;
+using namespace zwaan_ref;
 
 // Ref-counted process-level llama_backend_init / llama_backend_free guard.
 std::mutex g_backend_mu;
@@ -36,33 +36,33 @@ void quiet_log_cb(enum ggml_log_level level, const char * text, void * /*user_da
 }
 
 ggml_type map_kv_dtype(uint32_t dt) {
-    switch (static_cast<argus_kv_dtype_t>(dt)) {
-        case ARGUS_KV_DTYPE_F32:  return GGML_TYPE_F32;
-        case ARGUS_KV_DTYPE_F16:  return GGML_TYPE_F16;
-        case ARGUS_KV_DTYPE_BF16: return GGML_TYPE_BF16;
-        case ARGUS_KV_DTYPE_Q8_0: return GGML_TYPE_Q8_0;
-        case ARGUS_KV_DTYPE_Q5_0: return GGML_TYPE_Q5_0;
-        case ARGUS_KV_DTYPE_Q5_1: return GGML_TYPE_Q5_1;
-        case ARGUS_KV_DTYPE_Q4_0: return GGML_TYPE_Q4_0;
-        case ARGUS_KV_DTYPE_Q4_1: return GGML_TYPE_Q4_1;
-        case ARGUS_KV_DTYPE_AUTO:
+    switch (static_cast<zwaan_kv_dtype_t>(dt)) {
+        case ZWAAN_KV_DTYPE_F32:  return GGML_TYPE_F32;
+        case ZWAAN_KV_DTYPE_F16:  return GGML_TYPE_F16;
+        case ZWAAN_KV_DTYPE_BF16: return GGML_TYPE_BF16;
+        case ZWAAN_KV_DTYPE_Q8_0: return GGML_TYPE_Q8_0;
+        case ZWAAN_KV_DTYPE_Q5_0: return GGML_TYPE_Q5_0;
+        case ZWAAN_KV_DTYPE_Q5_1: return GGML_TYPE_Q5_1;
+        case ZWAAN_KV_DTYPE_Q4_0: return GGML_TYPE_Q4_0;
+        case ZWAAN_KV_DTYPE_Q4_1: return GGML_TYPE_Q4_1;
+        case ZWAAN_KV_DTYPE_AUTO:
         default:                  return GGML_TYPE_F16;
     }
 }
 
-argus_backend_kind_t map_backend_kind(ArgusBackendKind k) {
+zwaan_backend_kind_t map_backend_kind(ArgusBackendKind k) {
     switch (k) {
-        case ARGUS_BACKEND_CPU:    return ARGUS_BACKEND_KIND_CPU;
-        case ARGUS_BACKEND_CUDA:   return ARGUS_BACKEND_KIND_CUDA;
-        case ARGUS_BACKEND_ROCM:   return ARGUS_BACKEND_KIND_ROCM;
-        case ARGUS_BACKEND_VULKAN: return ARGUS_BACKEND_KIND_VULKAN;
-        case ARGUS_BACKEND_METAL:  return ARGUS_BACKEND_KIND_METAL;
-        default:                   return ARGUS_BACKEND_KIND_UNKNOWN;
+        case ARGUS_BACKEND_CPU:    return ZWAAN_BACKEND_KIND_CPU;
+        case ARGUS_BACKEND_CUDA:   return ZWAAN_BACKEND_KIND_CUDA;
+        case ARGUS_BACKEND_ROCM:   return ZWAAN_BACKEND_KIND_ROCM;
+        case ARGUS_BACKEND_VULKAN: return ZWAAN_BACKEND_KIND_VULKAN;
+        case ARGUS_BACKEND_METAL:  return ZWAAN_BACKEND_KIND_METAL;
+        default:                   return ZWAAN_BACKEND_KIND_UNKNOWN;
     }
 }
 
 bool llama_abort_trampoline(void * raw) {
-    auto * ctx = static_cast<argus_context *>(raw);
+    auto * ctx = static_cast<zwaan_context *>(raw);
     if (!ctx) { return false; }
     if (ctx->cancel_flag.load(std::memory_order_acquire)) {
         return true;
@@ -77,10 +77,10 @@ bool llama_abort_trampoline(void * raw) {
     return false;
 }
 
-ArgusConfig build_argus_config_from_params(const argus_context_params_t & p) {
+ArgusConfig build_argus_config_from_params(const zwaan_context_params_t & p) {
     ArgusConfig cfg{};
-    cfg.auto_mode = p.argus_auto;
-    if (p.argus_auto) {
+    cfg.auto_mode = p.auto_policy;
+    if (p.auto_policy) {
         cfg.k1_enabled      = true;
         cfg.vram_auto       = true;
         cfg.prefill_on_gpu  = true;
@@ -91,16 +91,16 @@ ArgusConfig build_argus_config_from_params(const argus_context_params_t & p) {
         cfg.hetero_overlap  = true;
         cfg.hea_parallel    = true;
     }
-    switch (static_cast<argus_prefill_mode_t>(p.prefill_mode)) {
-        case ARGUS_PREFILL_MODE_BATCH_MAJOR:
+    switch (static_cast<zwaan_prefill_mode_t>(p.prefill_mode)) {
+        case ZWAAN_PREFILL_MODE_BATCH_MAJOR:
             cfg.layer_prefill = false;
             cfg.layer_prefill_explicit = false;
             break;
-        case ARGUS_PREFILL_MODE_LAYER_MAJOR_P3:
+        case ZWAAN_PREFILL_MODE_LAYER_MAJOR_P3:
             cfg.layer_prefill = true;
             cfg.layer_prefill_explicit = true;
             break;
-        case ARGUS_PREFILL_MODE_AUTO:
+        case ZWAAN_PREFILL_MODE_AUTO:
         default:
             break;
     }
@@ -144,23 +144,23 @@ extern "C" {
 
 /* ---------- Default Initializers ---------- */
 
-ARGUS_API argus_engine_params_t argus_engine_default_params(void) {
-    argus_engine_params_t p{};
-    p.struct_size   = sizeof(argus_engine_params_t);
-    p.abi_version   = ARGUS_ENGINE_ABI_VERSION;
+ZWAAN_API zwaan_engine_params_t zwaan_engine_default_params(void) {
+    zwaan_engine_params_t p{};
+    p.struct_size   = sizeof(zwaan_engine_params_t);
+    p.abi_version   = ZWAAN_ENGINE_ABI_VERSION;
     p.quiet_logs    = false;
     p.enable_timing = false;
     return p;
 }
 
-ARGUS_API argus_model_params_t argus_model_default_params(void) {
-    argus_model_params_t p{};
-    p.struct_size        = sizeof(argus_model_params_t);
-    p.abi_version        = ARGUS_ENGINE_ABI_VERSION;
+ZWAAN_API zwaan_model_params_t zwaan_model_default_params(void) {
+    zwaan_model_params_t p{};
+    p.struct_size        = sizeof(zwaan_model_params_t);
+    p.abi_version        = ZWAAN_ENGINE_ABI_VERSION;
     p.n_gpu_layers       = 99;
     p.n_cpu_moe          = -1;
-    p.load_mode          = ARGUS_LOAD_MODE_MMAP;
-    p.lazy_mode          = ARGUS_LAZY_MODE_AUTO;
+    p.load_mode          = ZWAAN_LOAD_MODE_MMAP;
+    p.lazy_mode          = ZWAAN_LAZY_MODE_AUTO;
     p.no_host            = false;
     p.use_mlock          = false;
     p.pci_bus_id         = nullptr;
@@ -169,10 +169,10 @@ ARGUS_API argus_model_params_t argus_model_default_params(void) {
     return p;
 }
 
-ARGUS_API argus_context_params_t argus_context_default_params(void) {
-    argus_context_params_t p{};
-    p.struct_size        = sizeof(argus_context_params_t);
-    p.abi_version        = ARGUS_ENGINE_ABI_VERSION;
+ZWAAN_API zwaan_context_params_t zwaan_context_default_params(void) {
+    zwaan_context_params_t p{};
+    p.struct_size        = sizeof(zwaan_context_params_t);
+    p.abi_version        = ZWAAN_ENGINE_ABI_VERSION;
     p.n_ctx              = 4096;
     p.n_batch            = 0;
     p.n_ubatch           = 512;
@@ -183,15 +183,15 @@ ARGUS_API argus_context_params_t argus_context_default_params(void) {
     p.flash_attn         = true;
     p.force_ubatch       = false;
     p.p3_log             = false;
-    p.kv_type_k          = ARGUS_KV_DTYPE_F16;
-    p.kv_type_v          = ARGUS_KV_DTYPE_F16;
-    p.prefill_mode       = ARGUS_PREFILL_MODE_AUTO;
+    p.kv_type_k          = ZWAAN_KV_DTYPE_F16;
+    p.kv_type_v          = ZWAAN_KV_DTYPE_F16;
+    p.prefill_mode       = ZWAAN_PREFILL_MODE_AUTO;
     p.p3_buffers         = 0;
     p.p3_min_tokens      = 0;
     p.p3_chunk_mib       = 0;
     p.vram_margin_bytes  = 0;
     p.ram_reserve_bytes  = 0;
-    p.argus_auto         = true;
+    p.auto_policy         = true;
     p.dynamic_ram        = true;
     p.rs_gpu_opt         = true;
     p.idx_gpu_opt        = true;
@@ -202,10 +202,10 @@ ARGUS_API argus_context_params_t argus_context_default_params(void) {
     return p;
 }
 
-ARGUS_API argus_sampling_params_t argus_sampling_default_params(void) {
-    argus_sampling_params_t p{};
-    p.struct_size    = sizeof(argus_sampling_params_t);
-    p.abi_version    = ARGUS_ENGINE_ABI_VERSION;
+ZWAAN_API zwaan_sampling_params_t zwaan_sampling_default_params(void) {
+    zwaan_sampling_params_t p{};
+    p.struct_size    = sizeof(zwaan_sampling_params_t);
+    p.abi_version    = ZWAAN_ENGINE_ABI_VERSION;
     p.temperature    = 0.0f;
     p.top_k          = 40;
     p.top_p          = 0.95f;
@@ -218,50 +218,50 @@ ARGUS_API argus_sampling_params_t argus_sampling_default_params(void) {
 
 /* ---------- Diagnostics & Error Handling ---------- */
 
-ARGUS_API uint32_t argus_engine_abi_version(void) {
-    return ARGUS_ENGINE_ABI_VERSION;
+ZWAAN_API uint32_t zwaan_engine_abi_version(void) {
+    return ZWAAN_ENGINE_ABI_VERSION;
 }
 
-ARGUS_API const char * argus_status_name(argus_status_t status) {
+ZWAAN_API const char * zwaan_status_name(zwaan_status_t status) {
     switch (status) {
-        case ARGUS_STATUS_OK:                 return "OK";
-        case ARGUS_STATUS_INVALID_ARGUMENT:   return "INVALID_ARGUMENT";
-        case ARGUS_STATUS_INVALID_HANDLE:     return "INVALID_HANDLE";
-        case ARGUS_STATUS_ABI_MISMATCH:       return "ABI_MISMATCH";
-        case ARGUS_STATUS_OUT_OF_MEMORY:      return "OUT_OF_MEMORY";
-        case ARGUS_STATUS_ADMISSION_REJECTED: return "ADMISSION_REJECTED";
-        case ARGUS_STATUS_CANCELLED:          return "CANCELLED";
-        case ARGUS_STATUS_CONTEXT_INVALID:    return "CONTEXT_INVALID";
-        case ARGUS_STATUS_UNSUPPORTED:        return "UNSUPPORTED";
-        case ARGUS_STATUS_BUFFER_TOO_SMALL:   return "BUFFER_TOO_SMALL";
-        case ARGUS_STATUS_INTERNAL_ERROR:     return "INTERNAL_ERROR";
-        default:                              return "UNKNOWN";
+        case ZWAAN_STATUS_OK:                 return "ZWAAN_STATUS_OK";
+        case ZWAAN_STATUS_INVALID_ARGUMENT:   return "ZWAAN_STATUS_INVALID_ARGUMENT";
+        case ZWAAN_STATUS_INVALID_HANDLE:     return "ZWAAN_STATUS_INVALID_HANDLE";
+        case ZWAAN_STATUS_ABI_MISMATCH:       return "ZWAAN_STATUS_ABI_MISMATCH";
+        case ZWAAN_STATUS_OUT_OF_MEMORY:      return "ZWAAN_STATUS_OUT_OF_MEMORY";
+        case ZWAAN_STATUS_ADMISSION_REJECTED: return "ZWAAN_STATUS_ADMISSION_REJECTED";
+        case ZWAAN_STATUS_CANCELLED:          return "ZWAAN_STATUS_CANCELLED";
+        case ZWAAN_STATUS_CONTEXT_INVALID:    return "ZWAAN_STATUS_CONTEXT_INVALID";
+        case ZWAAN_STATUS_UNSUPPORTED:        return "ZWAAN_STATUS_UNSUPPORTED";
+        case ZWAAN_STATUS_BUFFER_TOO_SMALL:   return "ZWAAN_STATUS_BUFFER_TOO_SMALL";
+        case ZWAAN_STATUS_INTERNAL_ERROR:     return "ZWAAN_STATUS_INTERNAL_ERROR";
+        default:                              return "ZWAAN_STATUS_UNKNOWN";
     }
 }
 
-ARGUS_API const char * argus_last_error_message(void) {
+ZWAAN_API const char * zwaan_last_error_message(void) {
     return tls_error_storage().c_str();
 }
 
-ARGUS_API void argus_clear_last_error(void) {
+ZWAAN_API void zwaan_clear_last_error(void) {
     tls_error_storage().clear();
 }
 
 /* ---------- Engine Lifecycle & Discovery ---------- */
 
-ARGUS_API argus_status_t argus_engine_create(
-        const argus_engine_params_t * params,
-        argus_engine_t **             out_engine) {
+ZWAAN_API zwaan_status_t zwaan_engine_create(
+        const zwaan_engine_params_t * params,
+        zwaan_engine_t **             out_engine) {
     try {
         clear_err();
         if (!out_engine) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "out_engine is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_engine is NULL");
         }
         *out_engine = nullptr;
-        argus_engine_params_t eff = argus_engine_default_params();
+        zwaan_engine_params_t eff = zwaan_engine_default_params();
         if (params) {
-            if (!check_abi_struct(params, sizeof(argus_engine_params_t), "argus_engine_params_t")) {
-                return ARGUS_STATUS_ABI_MISMATCH;
+            if (!check_abi_struct(params, sizeof(zwaan_engine_params_t), "zwaan_engine_params_t")) {
+                return ZWAAN_STATUS_ABI_MISMATCH;
             }
             eff = *params;
         }
@@ -275,27 +275,27 @@ ARGUS_API argus_status_t argus_engine_create(
             }
             ++g_engine_count;
         }
-        auto * eng = new argus_engine();
+        auto * eng = new zwaan_engine();
         eng->quiet_logs    = eff.quiet_logs;
         eng->enable_timing = eff.enable_timing;
         *out_engine = eng;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_engine_create");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_engine_create");
     }
 }
 
-ARGUS_API void argus_engine_free(argus_engine_t * engine) {
+ZWAAN_API void zwaan_engine_free(zwaan_engine_t * engine) {
     try {
         if (!engine) { return; }
         if (engine->magic != kMagicEngine) {
-            fail(ARGUS_STATUS_INVALID_HANDLE, "argus_engine_free called with invalid handle");
+            fail(ZWAAN_STATUS_INVALID_HANDLE, "zwaan_engine_free called with invalid handle");
             return;
         }
         if (engine->active_models.load(std::memory_order_acquire) != 0) {
-            std::fprintf(stderr, "ARGUS ENGINE WARNING: argus_engine_free called while %d model(s) still active\n",
+            std::fprintf(stderr, "ZWAAN ENGINE WARNING: zwaan_engine_free called while %d model(s) still active\n",
                          engine->active_models.load(std::memory_order_relaxed));
         }
         engine->magic = 0;
@@ -308,51 +308,51 @@ ARGUS_API void argus_engine_free(argus_engine_t * engine) {
     }
 }
 
-ARGUS_API argus_status_t argus_engine_get_capabilities(
-        const argus_engine_t *        engine,
-        argus_engine_capabilities_t * out_caps) {
+ZWAAN_API zwaan_status_t zwaan_engine_get_capabilities(
+        const zwaan_engine_t *        engine,
+        zwaan_engine_capabilities_t * out_caps) {
     try {
         clear_err();
         if (!valid_engine(engine)) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_engine_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_engine_t handle");
         }
-        if (!check_abi_struct(out_caps, sizeof(argus_engine_capabilities_t), "argus_engine_capabilities_t")) {
-            return ARGUS_STATUS_ABI_MISMATCH;
+        if (!check_abi_struct(out_caps, sizeof(zwaan_engine_capabilities_t), "zwaan_engine_capabilities_t")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
         }
-        uint32_t flags = ARGUS_CAP_FLASH_ATTN | ARGUS_CAP_TOKENIZER | ARGUS_CAP_CHAT_TEMPLATE |
-                         ARGUS_CAP_MID_PREFILL_ABORT | ARGUS_CAP_ADAPTIVE_MTP | ARGUS_CAP_VOC_GATE;
+        uint32_t flags = ZWAAN_CAP_FLASH_ATTN | ZWAAN_CAP_TOKENIZER | ZWAAN_CAP_CHAT_TEMPLATE |
+                         ZWAAN_CAP_MID_PREFILL_ABORT | ZWAAN_CAP_ADAPTIVE_MTP | ZWAAN_CAP_VOC_GATE;
         if (ggml_backend_dev_t gpu = argus_backend_find_primary_gpu()) {
             const ArgusBackendCaps bc = argus_backend_classify_dev(gpu);
             if (!bc.is_uma) {
-                flags |= ARGUS_CAP_P3_LAYER_MAJOR | ARGUS_CAP_KV_HOST_MIRROR;
+                flags |= ZWAAN_CAP_P3_LAYER_MAJOR | ZWAAN_CAP_KV_HOST_MIRROR;
             }
             if (bc.has_async_p3_dma) {
-                flags |= ARGUS_CAP_P3_ASYNC_DMA;
+                flags |= ZWAAN_CAP_P3_ASYNC_DMA;
             }
         }
         out_caps->capability_flags = flags;
         copy_cstr(out_caps->implementation_name, sizeof(out_caps->implementation_name), "llama_ref_engine");
         copy_cstr(out_caps->backend_name, sizeof(out_caps->backend_name), argus_backend_compiled_name());
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_engine_get_capabilities");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_engine_get_capabilities");
     }
 }
 
-ARGUS_API argus_status_t argus_engine_discover_devices(
-        const argus_engine_t * engine,
-        argus_device_info_t *  out_devices,
+ZWAAN_API zwaan_status_t zwaan_engine_discover_devices(
+        const zwaan_engine_t * engine,
+        zwaan_device_info_t *  out_devices,
         size_t                 max_devices,
         size_t *               out_count) {
     try {
         clear_err();
         if (!valid_engine(engine)) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_engine_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_engine_t handle");
         }
         if (!out_count) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "out_count is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_count is NULL");
         }
         const size_t n = ggml_backend_dev_count();
         std::vector<ArgusBackendCandidate> gpu_cands;
@@ -371,16 +371,16 @@ ARGUS_API argus_status_t argus_engine_discover_devices(
         *out_count = total;
 
         if (!out_devices || max_devices == 0) {
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
         size_t written = 0;
         for (const auto & cand : dedup_gpus) {
             if (written >= max_devices) { break; }
-            argus_device_info_t & dst = out_devices[written++];
+            zwaan_device_info_t & dst = out_devices[written++];
             dst = {};
-            dst.struct_size          = sizeof(argus_device_info_t);
-            dst.abi_version          = ARGUS_ENGINE_ABI_VERSION;
-            dst.device_kind          = cand.caps.is_uma ? ARGUS_DEVICE_INTEGRATED_UMA : ARGUS_DEVICE_DISCRETE_GPU;
+            dst.struct_size          = sizeof(zwaan_device_info_t);
+            dst.abi_version          = ZWAAN_ENGINE_ABI_VERSION;
+            dst.device_kind          = cand.caps.is_uma ? ZWAAN_DEVICE_INTEGRATED_UMA : ZWAAN_DEVICE_DISCRETE_GPU;
             dst.backend_kind         = map_backend_kind(cand.caps.kind);
             dst.supports_async       = cand.caps.supports_async;
             dst.supports_events      = cand.caps.supports_events;
@@ -394,51 +394,51 @@ ARGUS_API argus_status_t argus_engine_discover_devices(
             copy_cstr(dst.name, sizeof(dst.name), desc ? desc : cand.caps.name);
         }
         if (!cpu_devs.empty() && written < max_devices) {
-            argus_device_info_t & dst = out_devices[written++];
+            zwaan_device_info_t & dst = out_devices[written++];
             dst = {};
-            dst.struct_size  = sizeof(argus_device_info_t);
-            dst.abi_version  = ARGUS_ENGINE_ABI_VERSION;
-            dst.device_kind  = ARGUS_DEVICE_CPU;
-            dst.backend_kind = ARGUS_BACKEND_KIND_CPU;
+            dst.struct_size  = sizeof(zwaan_device_info_t);
+            dst.abi_version  = ZWAAN_ENGINE_ABI_VERSION;
+            dst.device_kind  = ZWAAN_DEVICE_CPU;
+            dst.backend_kind = ZWAAN_BACKEND_KIND_CPU;
             const char * desc = ggml_backend_dev_description(cpu_devs[0]);
             copy_cstr(dst.name, sizeof(dst.name), desc ? desc : "CPU");
         }
         if (max_devices < total) {
-            return fail(ARGUS_STATUS_BUFFER_TOO_SMALL, "out_devices capacity smaller than discovered device count");
+            return fail(ZWAAN_STATUS_BUFFER_TOO_SMALL, "out_devices capacity smaller than discovered device count");
         }
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_engine_discover_devices");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_engine_discover_devices");
     }
 }
 
 /* ---------- Model Lifecycle & Metadata ---------- */
 
-ARGUS_API argus_status_t argus_model_load(
-        argus_engine_t *             engine,
+ZWAAN_API zwaan_status_t zwaan_model_load(
+        zwaan_engine_t *             engine,
         const char *                 model_path,
-        const argus_model_params_t * params,
-        argus_model_t **             out_model) {
+        const zwaan_model_params_t * params,
+        zwaan_model_t **             out_model) {
     try {
         clear_err();
         if (!valid_engine(engine)) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_engine_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_engine_t handle");
         }
         if (!model_path || !*model_path || !out_model) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "model_path or out_model is NULL/empty");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "model_path or out_model is NULL/empty");
         }
         *out_model = nullptr;
-        argus_model_params_t eff = argus_model_default_params();
+        zwaan_model_params_t eff = zwaan_model_default_params();
         if (params) {
-            if (!check_abi_struct(params, sizeof(argus_model_params_t), "argus_model_params_t")) {
-                return ARGUS_STATUS_ABI_MISMATCH;
+            if (!check_abi_struct(params, sizeof(zwaan_model_params_t), "zwaan_model_params_t")) {
+                return ZWAAN_STATUS_ABI_MISMATCH;
             }
             eff = *params;
         }
         if (eff.n_tensor_overrides > 0 && !eff.tensor_overrides) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "n_tensor_overrides > 0 but tensor_overrides is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "n_tensor_overrides > 0 but tensor_overrides is NULL");
         }
 
         ArgusDeviceScope local_dev_scope(eff.pci_bus_id);
@@ -447,22 +447,22 @@ ARGUS_API argus_status_t argus_model_load(
         mp.n_gpu_layers = eff.n_gpu_layers;
         mp.no_host      = eff.no_host;
 
-        switch (static_cast<argus_load_mode_t>(eff.load_mode)) {
-            case ARGUS_LOAD_MODE_NONE:
+        switch (static_cast<zwaan_load_mode_t>(eff.load_mode)) {
+            case ZWAAN_LOAD_MODE_NONE:
                 mp.load_mode = eff.use_mlock ? LLAMA_LOAD_MODE_MLOCK : LLAMA_LOAD_MODE_NONE;
                 break;
-            case ARGUS_LOAD_MODE_MMAP:
+            case ZWAAN_LOAD_MODE_MMAP:
                 mp.load_mode = eff.use_mlock ? LLAMA_LOAD_MODE_MMAP_MLOCK : LLAMA_LOAD_MODE_MMAP;
                 break;
-            case ARGUS_LOAD_MODE_AUTO:
+            case ZWAAN_LOAD_MODE_AUTO:
             default:
                 mp.load_mode = LLAMA_LOAD_MODE_AUTO;
                 break;
         }
-        switch (static_cast<argus_lazy_mode_t>(eff.lazy_mode)) {
-            case ARGUS_LAZY_MODE_ON:   mp.lazy_mode = LLAMA_LAZY_MODE_ON; break;
-            case ARGUS_LAZY_MODE_OFF:  mp.lazy_mode = LLAMA_LAZY_MODE_OFF; break;
-            case ARGUS_LAZY_MODE_AUTO:
+        switch (static_cast<zwaan_lazy_mode_t>(eff.lazy_mode)) {
+            case ZWAAN_LAZY_MODE_ON:   mp.lazy_mode = LLAMA_LAZY_MODE_ON; break;
+            case ZWAAN_LAZY_MODE_OFF:  mp.lazy_mode = LLAMA_LAZY_MODE_OFF; break;
+            case ZWAAN_LAZY_MODE_AUTO:
             default:                   mp.lazy_mode = LLAMA_LAZY_MODE_AUTO; break;
         }
 
@@ -493,7 +493,7 @@ ARGUS_API argus_status_t argus_model_load(
             if (eq != std::string::npos) {
                 const std::string target = entry.substr(eq + 1);
                 if (target != "CPU") {
-                    return fail(ARGUS_STATUS_UNSUPPORTED, "unsupported tensor override target: " + target);
+                    return fail(ZWAAN_STATUS_UNSUPPORTED, "unsupported tensor override target: " + target);
                 }
                 entry.resize(eq);
             }
@@ -510,10 +510,10 @@ ARGUS_API argus_status_t argus_model_load(
 
         llama_model * lmodel = llama_model_load_from_file(model_path, mp);
         if (!lmodel) {
-            return fail(ARGUS_STATUS_INTERNAL_ERROR, std::string("failed to load GGUF model: ") + model_path);
+            return fail(ZWAAN_STATUS_INTERNAL_ERROR, std::string("failed to load GGUF model: ") + model_path);
         }
 
-        auto * m = new argus_model();
+        auto * m = new zwaan_model();
         m->engine     = engine;
         m->lmodel     = lmodel;
         m->vocab      = llama_model_get_vocab(lmodel);
@@ -527,23 +527,23 @@ ARGUS_API argus_status_t argus_model_load(
         }
         engine->active_models.fetch_add(1, std::memory_order_acq_rel);
         *out_model = m;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_model_load");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_model_load");
     }
 }
 
-ARGUS_API void argus_model_free(argus_model_t * model) {
+ZWAAN_API void zwaan_model_free(zwaan_model_t * model) {
     try {
         if (!model) { return; }
         if (model->magic != kMagicModel) {
-            fail(ARGUS_STATUS_INVALID_HANDLE, "argus_model_free called with invalid handle");
+            fail(ZWAAN_STATUS_INVALID_HANDLE, "zwaan_model_free called with invalid handle");
             return;
         }
         if (model->active_contexts.load(std::memory_order_acquire) != 0) {
-            std::fprintf(stderr, "ARGUS ENGINE WARNING: argus_model_free called while %d context(s) still active\n",
+            std::fprintf(stderr, "ZWAAN ENGINE WARNING: zwaan_model_free called while %d context(s) still active\n",
                          model->active_contexts.load(std::memory_order_relaxed));
         }
         if (model->lmodel) {
@@ -559,16 +559,16 @@ ARGUS_API void argus_model_free(argus_model_t * model) {
     }
 }
 
-ARGUS_API argus_status_t argus_model_get_info(
-        const argus_model_t * model,
-        argus_model_info_t *  out_info) {
+ZWAAN_API zwaan_status_t zwaan_model_get_info(
+        const zwaan_model_t * model,
+        zwaan_model_info_t *  out_info) {
     try {
         clear_err();
         if (!valid_model(model) || !model->lmodel) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_model_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_model_t handle");
         }
-        if (!check_abi_struct(out_info, sizeof(argus_model_info_t), "argus_model_info_t")) {
-            return ARGUS_STATUS_ABI_MISMATCH;
+        if (!check_abi_struct(out_info, sizeof(zwaan_model_info_t), "zwaan_model_info_t")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
         }
         out_info->vocab_size          = model->vocab_size;
         out_info->n_layers            = llama_model_n_layer(model->lmodel);
@@ -595,38 +595,38 @@ ARGUS_API argus_status_t argus_model_get_info(
         out_info->has_sparse_indexer = meta_u32("attention.indexer.head_count") > 0;
         out_info->has_per_layer_embd = meta_u32("embedding_length_per_layer") > 0 ||
                                        meta_u32("embedding_length_per_layer_input") > 0;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_model_get_info");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_model_get_info");
     }
 }
 
 /* ---------- Context Lifecycle, Cancellation & KV Control ---------- */
 
-ARGUS_API argus_status_t argus_context_create(
-        argus_model_t *                model,
-        const argus_context_params_t * params,
-        argus_context_t **             out_ctx) {
+ZWAAN_API zwaan_status_t zwaan_context_create(
+        zwaan_model_t *                model,
+        const zwaan_context_params_t * params,
+        zwaan_context_t **             out_ctx) {
     try {
         clear_err();
         if (!valid_model(model) || !model->lmodel) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_model_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_model_t handle");
         }
         if (!out_ctx) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "out_ctx is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_ctx is NULL");
         }
         *out_ctx = nullptr;
-        argus_context_params_t eff = argus_context_default_params();
+        zwaan_context_params_t eff = zwaan_context_default_params();
         if (params) {
-            if (!check_abi_struct(params, sizeof(argus_context_params_t), "argus_context_params_t")) {
-                return ARGUS_STATUS_ABI_MISMATCH;
+            if (!check_abi_struct(params, sizeof(zwaan_context_params_t), "zwaan_context_params_t")) {
+                return ZWAAN_STATUS_ABI_MISMATCH;
             }
             eff = *params;
         }
         if (eff.p3_buffers > 2) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "p3_buffers must be 0 (auto), 1, or 2");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "p3_buffers must be 0 (auto), 1, or 2");
         }
 
         const char * target_pci = (eff.pci_bus_id && *eff.pci_bus_id)
@@ -654,15 +654,15 @@ ARGUS_API argus_status_t argus_context_create(
 
         llama_context * lctx = llama_init_from_model(model->lmodel, cp);
         if (!lctx) {
-            return fail(ARGUS_STATUS_OUT_OF_MEMORY, "failed to create execution context (VRAM/RAM allocation failed)");
+            return fail(ZWAAN_STATUS_OUT_OF_MEMORY, "failed to create execution context (VRAM/RAM allocation failed)");
         }
         llama_batch_ext * rbatch = llama_batch_ext_init(lctx);
         if (!rbatch) {
             llama_free(lctx);
-            return fail(ARGUS_STATUS_OUT_OF_MEMORY, "failed to allocate reusable batch buffer");
+            return fail(ZWAAN_STATUS_OUT_OF_MEMORY, "failed to allocate reusable batch buffer");
         }
 
-        auto * ctx = new argus_context();
+        auto * ctx = new zwaan_context();
         ctx->model          = model;
         ctx->lctx           = lctx;
         ctx->reusable_batch = rbatch;
@@ -676,19 +676,19 @@ ARGUS_API argus_status_t argus_context_create(
         llama_set_abort_callback(lctx, llama_abort_trampoline, ctx);
         model->active_contexts.fetch_add(1, std::memory_order_acq_rel);
         *out_ctx = ctx;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_context_create");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_context_create");
     }
 }
 
-ARGUS_API void argus_context_free(argus_context_t * ctx) {
+ZWAAN_API void zwaan_context_free(zwaan_context_t * ctx) {
     try {
         if (!ctx) { return; }
         if (ctx->magic != kMagicContext) {
-            fail(ARGUS_STATUS_INVALID_HANDLE, "argus_context_free called with invalid handle");
+            fail(ZWAAN_STATUS_INVALID_HANDLE, "zwaan_context_free called with invalid handle");
             return;
         }
         {
@@ -720,18 +720,18 @@ ARGUS_API void argus_context_free(argus_context_t * ctx) {
     }
 }
 
-ARGUS_API bool argus_context_is_invalid(const argus_context_t * ctx) {
+ZWAAN_API bool zwaan_context_is_invalid(const zwaan_context_t * ctx) {
     return is_ctx_invalid(ctx);
 }
 
-ARGUS_API argus_status_t argus_context_reset(argus_context_t * ctx) {
+ZWAAN_API zwaan_status_t zwaan_context_reset(zwaan_context_t * ctx) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "cannot reset an invalidated context; recreate it");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "cannot reset an invalidated context; recreate it");
         }
         ContextThreadScope thread_scope(ctx);
         ctx->cancel_flag.store(false, std::memory_order_release);
@@ -740,98 +740,98 @@ ARGUS_API argus_status_t argus_context_reset(argus_context_t * ctx) {
             llama_memory_clear(mem, true);
         }
         ++ctx->generation;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_context_reset");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_context_reset");
     }
 }
 
-ARGUS_API void argus_context_cancel(argus_context_t * ctx) {
+ZWAAN_API void zwaan_context_cancel(zwaan_context_t * ctx) {
     if (valid_context(ctx)) {
         ctx->cancel_flag.store(true, std::memory_order_release);
     }
 }
 
-ARGUS_API void argus_context_reset_cancel(argus_context_t * ctx) {
+ZWAAN_API void zwaan_context_reset_cancel(zwaan_context_t * ctx) {
     if (valid_context(ctx)) {
         ctx->cancel_flag.store(false, std::memory_order_release);
     }
 }
 
-ARGUS_API argus_status_t argus_context_set_abort_callback(
-        argus_context_t *       ctx,
-        argus_abort_callback_fn callback,
+ZWAAN_API zwaan_status_t zwaan_context_set_abort_callback(
+        zwaan_context_t *       ctx,
+        zwaan_abort_callback_fn callback,
         void *                  user_data) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         std::lock_guard<std::mutex> lk(ctx->abort_cb_mu);
         ctx->abort_cb = callback;
         ctx->abort_ud = callback ? user_data : nullptr;
         ctx->has_user_cb.store(callback != nullptr, std::memory_order_release);
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_context_set_abort_callback");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_context_set_abort_callback");
     }
 }
 
-ARGUS_API argus_status_t argus_kv_rollback(
-        argus_context_t * ctx,
-        argus_seq_id_t    seq_id,
-        argus_pos_t       pos_min,
-        argus_pos_t       pos_max) {
+ZWAAN_API zwaan_status_t zwaan_kv_rollback(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    seq_id,
+        zwaan_pos_t       pos_min,
+        zwaan_pos_t       pos_max) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         if (is_ctx_invalid(ctx)) {
-            return fail(ARGUS_STATUS_CONTEXT_INVALID, "context is invalid");
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID, "context is invalid");
         }
         ContextThreadScope thread_scope(ctx);
         llama_memory_t mem = llama_get_memory(ctx->lctx);
         if (!mem) {
-            return ARGUS_STATUS_OK;
+            return ZWAAN_STATUS_OK;
         }
         if (!llama_memory_seq_rm(mem, seq_id, pos_min, pos_max)) {
             ctx->invalidated_local = true;
-            return fail(ARGUS_STATUS_CONTEXT_INVALID,
+            return fail(ZWAAN_STATUS_CONTEXT_INVALID,
                         "KV/recurrent rollback unsupported for requested range; context marked invalid");
         }
         ++ctx->generation;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_kv_rollback");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_kv_rollback");
     }
 }
 
-ARGUS_API argus_status_t argus_kv_seq_pos_max(
-        const argus_context_t * ctx,
-        argus_seq_id_t          seq_id,
-        argus_pos_t *           out_pos) {
+ZWAAN_API zwaan_status_t zwaan_kv_seq_pos_max(
+        const zwaan_context_t * ctx,
+        zwaan_seq_id_t          seq_id,
+        zwaan_pos_t *           out_pos) {
     try {
         clear_err();
         if (!valid_context(ctx) || !ctx->lctx) {
-            return fail(ARGUS_STATUS_INVALID_HANDLE, "invalid argus_context_t handle");
+            return fail(ZWAAN_STATUS_INVALID_HANDLE, "invalid zwaan_context_t handle");
         }
         if (!out_pos) {
-            return fail(ARGUS_STATUS_INVALID_ARGUMENT, "out_pos is NULL");
+            return fail(ZWAAN_STATUS_INVALID_ARGUMENT, "out_pos is NULL");
         }
         llama_memory_t mem = llama_get_memory(ctx->lctx);
         *out_pos = mem ? llama_memory_seq_pos_max(mem, seq_id) : -1;
-        return ARGUS_STATUS_OK;
+        return ZWAAN_STATUS_OK;
     } catch (const std::exception & ex) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, ex.what());
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, ex.what());
     } catch (...) {
-        return fail(ARGUS_STATUS_INTERNAL_ERROR, "unknown exception in argus_kv_seq_pos_max");
+        return fail(ZWAAN_STATUS_INTERNAL_ERROR, "unknown exception in zwaan_kv_seq_pos_max");
     }
 }
 
