@@ -519,7 +519,7 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         } else {
             println!(
-                "ARGUS Tune [safe] | {} ({}) | DDR={ddr_bw_gbs:.1} GB/s | PCIe max={:.1} GB/s",
+                "Zwaan Tune [safe] | {} ({}) | DDR={ddr_bw_gbs:.1} GB/s | PCIe max={:.1} GB/s",
                 model_p
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -539,7 +539,7 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
 
     if !opts.as_json {
         println!(
-            "ARGUS Tune [{}] | {} ({}) | DDR={ddr_bw_gbs:.1} GB/s | {} aday (repeats={repeats})",
+            "Zwaan Tune [{}] | {} ({}) | DDR={ddr_bw_gbs:.1} GB/s | {} aday (repeats={repeats})",
             opts.mode,
             model_p
                 .file_name()

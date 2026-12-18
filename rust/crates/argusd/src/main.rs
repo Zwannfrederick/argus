@@ -220,7 +220,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    info!(%addr, version = argus_core::VERSION, managed = cli.manage_backend, "argusd listening");
+    info!(%addr, version = argus_core::VERSION, managed = cli.manage_backend, "zwaand listening");
 
     let app = build_router(state.clone());
     let shutdown_state = state.clone();

@@ -401,7 +401,7 @@ pub fn render_discussion_markdown(report: &Value) -> String {
 
     let mut md = String::new();
     md.push_str(&format!(
-        "### ARGUS v{ver} Community Hardware Benchmark (`{date}`)\n\n"
+        "### Zwaan Inference v{ver} Community Hardware Benchmark (`{date}`)\n\n"
     ));
     md.push_str("| Component | Details |\n|---|---|\n");
     md.push_str(&format!(
@@ -753,7 +753,7 @@ mod tests {
         );
 
         let md = render_discussion_markdown(&report);
-        assert!(md.contains("ARGUS v2.6.0 Community Hardware Benchmark"));
+        assert!(md.contains("Zwaan Inference v2.6.0 Community Hardware Benchmark"));
         assert!(md.contains("qwen4-35b.gguf"));
         assert!(md.contains("parallel_hea"));
         assert!(md.contains("<details>"));

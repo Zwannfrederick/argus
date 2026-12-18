@@ -277,7 +277,7 @@ async fn api_auth_middleware(
 async fn engine_index() -> Json<Value> {
     Json(json!({
         "engine": "argus",
-        "service": "argusd",
+        "service": "zwaand",
         "version": argus_core::VERSION,
         "openai_base": "/v1",
         "health": "/health"
@@ -346,7 +346,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     };
     Json(json!({
         "status": "ok",
-        "service": "argusd",
+        "service": "zwaand",
         "version": argus_core::VERSION,
         "engine_mode": engine_mode,
         "upstream": if state.inprocess.is_some() { "inprocess://libargus_engine".to_string() } else { state.upstream_v1.clone() },

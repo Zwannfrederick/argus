@@ -227,7 +227,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("ARGUS bellek/yerleşim planı reddedildi: {e}");
+                    eprintln!("Zwaan bellek/yerleşim planı reddedildi: {e}");
                     return 1;
                 }
             };
@@ -644,7 +644,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
         }
         if run_mode == "hardware_only" && !opts.hardware_only {
             println!(
-                "Tip: pass `--model /path/to/model.gguf` (or start `argusd`) to include live tok/s & HEA/KV metrics."
+                "Tip: pass `--model /path/to/model.gguf` (or start `zwaand`) to include live tok/s & HEA/KV metrics."
             );
         }
         println!("Share your report at: {DISCUSSIONS_URL}");

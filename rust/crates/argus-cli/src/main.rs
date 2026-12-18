@@ -445,7 +445,7 @@ async fn main() {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
             } else {
                 println!(
-                    "argusd pid={:?} | llama-server pid={:?} | url=http://{}:{}",
+                    "zwaand pid={:?} | llama-server pid={:?} | url=http://{}:{}",
                     gw_pid, be_pid, cfg.host, cfg.port
                 );
                 if let Some(st) = out.get("status").and_then(|v| v.as_object()) {
@@ -493,7 +493,7 @@ async fn main() {
                             .and_then(|x| x.as_bool())
                             .unwrap_or(false);
                         println!(
-                            "ARGUS {} | argusd={} | backend={} | model={} | profile={}",
+                            "Zwaan {} | zwaand={} | backend={} | model={} | profile={}",
                             if ok { "● READY" } else { "◐ STARTING" },
                             gw_pid
                                 .map(|p| p.to_string())
@@ -521,7 +521,7 @@ async fn main() {
                         println!("{}", serde_json::to_string_pretty(&fallback).unwrap());
                     } else {
                         println!(
-                            "ARGUS ● OFF (gateway={:?}, backend={:?}, gpu={})",
+                            "Zwaan ● OFF (gateway={:?}, backend={:?}, gpu={})",
                             gw_pid, be_pid, tel.gpu.gpu_name
                         );
                     }
@@ -539,7 +539,7 @@ async fn main() {
                     println!("{}", tail_file(&rt_dir.join("llama-server.log"), lines));
                 }
                 _ => {
-                    println!("=== argusd (gateway.log) ===");
+                    println!("=== zwaand (gateway.log) ===");
                     println!("{}", tail_file(&rt_dir.join("gateway.log"), lines));
                     println!("\n=== llama-server (llama-server.log) ===");
                     println!("{}", tail_file(&rt_dir.join("llama-server.log"), lines));
@@ -623,7 +623,7 @@ async fn main() {
             let gw = stop_pid_file(&rt_dir.join("gateway.pid"));
             let be = stop_pid_file(&rt_dir.join("backend.pid"));
             println!(
-                "ARGUS durduruldu (argusd={}, llama-server={}).",
+                "Zwaan durduruldu (zwaand={}, llama-server={}).",
                 if gw { "stopped" } else { "not-running" },
                 if be { "stopped" } else { "not-running" }
             );
@@ -636,7 +636,7 @@ async fn main() {
             let daemon_bin = resolve_argusd_binary();
             match lifecycle::spawn_daemon_background(&daemon_bin, &cfg_path, &rt_dir) {
                 Ok(child) => {
-                    println!("ARGUS yeniden başlatıldı (argusd pid={}).", child.id());
+                    println!("Zwaan yeniden başlatıldı (zwaand pid={}).", child.id());
                     0
                 }
                 Err(e) => {
@@ -684,7 +684,7 @@ async fn main() {
         } => {
             if let Some(existing_pid) = read_live_pid(&rt_dir.join("gateway.pid")) {
                 eprintln!(
-                    "ARGUS zaten çalışıyor (argusd pid={existing_pid}). Önce `argus stop` veya `argus restart` kullanın."
+                    "Zwaan zaten çalışıyor (zwaand pid={existing_pid}). Önce `zwaan stop` veya `zwaan restart` kullanın."
                 );
                 std::process::exit(1);
             }
@@ -830,7 +830,7 @@ async fn main() {
                     Ok(s) => s.code().unwrap_or(0),
                     Err(e) => {
                         backup.restore(&cfg_path);
-                        eprintln!("argusd başlatılamadı ({}): {e}", daemon_bin.display());
+                        eprintln!("zwaand başlatılamadı ({}): {e}", daemon_bin.display());
                         1
                     }
                 }
@@ -852,7 +852,7 @@ async fn main() {
                             .await
                         } else {
                             println!(
-                                "ARGUS başlatıldı (argusd pid={}, WebUI http://{}:{}).",
+                                "Zwaan başlatıldı (zwaand pid={}, WebUI http://{}:{}).",
                                 child.id(),
                                 cfg.host,
                                 cfg.port
