@@ -17,7 +17,14 @@
 
 ---
 
-> **Transition Notice (ARGUS -> Zwaan Inference):** Formerly developed as **ARGUS**, the project has moved under [Zwaan Labs](https://github.com/zwaan-labs) as **Zwaan Inference**. `zwaan` and `zwaand` are the canonical compiled binaries (optional `argus`/`argusd` symlinks via `./scripts/install_zwaan.sh --with-legacy-aliases`); legacy `ARGUS_*` environment variables and `~/.argus_runtime` remain supported during the transition. The Python package is `zwaan-inference` (`import zwaan`). See [Migration from ARGUS](docs/development/migration-from-argus.md).
+- **Zero `libllama` native engine:** Independent GGUF loader, contiguous KV cache, BPE tokenizer, and execution directly over isolated `libggml` (`35` `zwaan_*` C99 ABI symbols).
+- **Up to `331.8 tok/s` (`+11.5%` decode vs. vanilla `llama.cpp` `1579b02`):** Measured on RTX 3050 Ti 4 GB (`Qwen2.5-0.5B-Instruct`, `Q4_0`, `n=5`, `7/7` exact greedy hash parity).
+- **`~268 MiB` lower peak VRAM & `1.30–1.55×` faster warm load:** Dynamic `n_outputs=1` logits workspace on tested `Q4` configs (allocation breakdown and prefill trade-offs disclosed below).
+- **Single-command Linux `x86_64` wheels:** `pip install --pre zwaan-inference` (`6.36 MiB`, zero Python deps) or `pip install --pre "zwaan-inference[cuda]"` (disjoint CUDA 12.8 plugin, zero bundled NVIDIA binaries).
+
+<p align="center">
+  <img src="assets/branding/benchmark-overview.svg" alt="Zwaan Native vs Vanilla llama.cpp 1579b02 Decode Throughput and Peak VRAM chart">
+</p>
 
 ## Why Zwaan?
 
@@ -49,7 +56,7 @@ with NativeEngine() as engine:
         print(model.generate("Explain KV cache paging in 3 sentences:", max_tokens=64))
 ```
 
-Or from the bundled CLI (pass `--temp 0` for greedy sampling, the only mode supported natively in `alpha.1`):
+Or from the bundled CLI (pass `--temp 0` for greedy sampling, the only mode supported natively in `alpha.2`):
 
 ```bash
 zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "Explain KV cache paging in 3 sentences."

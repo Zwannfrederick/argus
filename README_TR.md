@@ -17,7 +17,14 @@
 
 ---
 
-> **Geçiş Notu (ARGUS -> Zwaan Inference):** Önceki adıyla **ARGUS**, artık [Zwaan Labs](https://github.com/zwaan-labs) organizasyonu altında **Zwaan Inference** olarak geliştirilmektedir. Derlenen ana ikili dosyalar `zwaan` ve `zwaand`'dir (isteğe bağlı `argus`/`argusd` sembolik bağları `./scripts/install_zwaan.sh --with-legacy-aliases` ile oluşturulabilir); eski `ARGUS_*` ortam değişkenleri ve `~/.argus_runtime` dizini geçiş sürecinde korunur. Python paketi `zwaan-inference` (`import zwaan`) olarak dağıtılır. Ayrıntılar: [ARGUS'tan Geçiş Rehberi](docs/development/migration-from-argus.md).
+- **`libllama`'sız yerel motor:** Bağımsız GGUF yükleyici, bitişik KV önbellek, BPE tokenizer ve izole `libggml` üzerinde doğrudan yürütme (`35` `zwaan_*` C99 ABI sembolü).
+- **`331.8 tok/s`'ye kadar (`+11.5%` daha hızlı decode — vanilla `llama.cpp` `1579b02`'ye karşı):** RTX 3050 Ti 4 GB üzerinde (`Qwen2.5-0.5B-Instruct`, `Q4_0`, `n=5`, `7/7` birebir greedy hash eşitliği).
+- **`~268 MiB` daha az tepe VRAM ve `1.30–1.55×` daha hızlı sıcak yükleme:** Test edilen `Q4` konfigürasyonlarında dinamik `n_outputs=1` logits alanı (bellek dökümü ve prefill kısıtları aşağıda açıkça paylaşılmıştır).
+- **Tek komutla Linux `x86_64` kurulumu:** `pip install --pre zwaan-inference` (`6.36 MiB`, sıfır Python bağımlılığı) veya `pip install --pre "zwaan-inference[cuda]"` (ayrık CUDA 12.8 eklentisi, gömülü NVIDIA ikilisi yok).
+
+<p align="center">
+  <img src="assets/branding/benchmark-overview.svg" alt="Zwaan Native vs Vanilla llama.cpp 1579b02 Decode Hızı ve Tepe VRAM grafiği">
+</p>
 
 ## Neden Zwaan?
 
@@ -49,7 +56,7 @@ with NativeEngine() as engine:
         print(model.generate("KV önbellek sayfalama mantığını 3 cümlede açıkla:", max_tokens=64))
 ```
 
-Veya paketle gelen CLI üzerinden (`alpha.1` yerel motorunda yalnızca greedy örnekleme desteklendiği için `--temp 0` verin):
+Veya paketle gelen CLI üzerinden (`alpha.2` yerel motorunda yalnızca greedy örnekleme desteklendiği için `--temp 0` verin):
 
 ```bash
 zwaan chat --engine inprocess --engine-backend native --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "KV önbellek sayfalama mantığını 3 cümlede açıkla."
