@@ -10,66 +10,62 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 get_filename_component(ZWAAN_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-set(ARGUS_LLAMA_SRC "${ZWAAN_REPO_ROOT}/scratch/llama.cpp-v240" CACHE PATH "Path to reference llama.cpp source tree")
-set(ARGUS_LLAMA_BIN "${ARGUS_LLAMA_SRC}/build-cuda/bin" CACHE PATH "Path to built libllama/libggml shared libraries")
-set(ZWAAN_GGML_INCLUDE_DIR "${ARGUS_LLAMA_SRC}/ggml/include" CACHE PATH "Path to GGML headers")
-set(ZWAAN_GGML_LIB_DIR "${ARGUS_LLAMA_BIN}" CACHE PATH "Path to built libggml shared libraries")
+set(ZWAAN_LLAMA_SRC "${ZWAAN_REPO_ROOT}/scratch/llama.cpp-v240" CACHE PATH "Path to reference llama.cpp source tree")
+set(ZWAAN_LLAMA_BIN "${ZWAAN_LLAMA_SRC}/build-cuda/bin" CACHE PATH "Path to built libllama/libggml shared libraries")
+set(ZWAAN_GGML_INCLUDE_DIR "${ZWAAN_LLAMA_SRC}/ggml/include" CACHE PATH "Path to GGML headers")
+set(ZWAAN_GGML_LIB_DIR "${ZWAAN_LLAMA_BIN}" CACHE PATH "Path to built libggml shared libraries")
 set(ZWAAN_OUTPUT_DIR "${ZWAAN_GGML_LIB_DIR}" CACHE PATH "Output directory for built shared libraries")
 
 option(ZWAAN_BUILD_REFERENCE "Build temporary llama.cpp reference adapter libraries" ON)
-option(ZWAAN_BUILD_LEGACY_ARGUS_LIBS "Build legacy libargus_* compatibility shared libraries" ON)
+option(ZWAAN_BUILD_LEGACY_ARGUS_LIBS "Build legacy libargus_* compatibility shared libraries" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# ---------- Shared Object Libraries (compile once) ----------
+# ---------- Shared Object Libraries (compile once, ZERO argus_cache/csrc dependency) ----------
 
 add_library(zwaan_native_core_objs OBJECT
-    src/argus_gguf_loader.cpp
-    src/argus_gguf_kv.cpp
-    src/argus_buffer_pool.cpp
-    src/argus_residency.cpp
+    src/zwaan_gguf_loader.cpp
+    src/zwaan_gguf_kv.cpp
+    src/zwaan_buffer_pool.cpp
+    src/zwaan_residency.cpp
 )
 target_compile_options(zwaan_native_core_objs PRIVATE -Wall -Wextra)
 target_include_directories(zwaan_native_core_objs
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include_internal"
     PRIVATE
-        "${ZWAAN_REPO_ROOT}/argus_cache/csrc"
         "${ZWAAN_GGML_INCLUDE_DIR}"
 )
 
 add_library(zwaan_native_runtime_objs OBJECT
-    src/argus_arch_desc.cpp
-    src/argus_weight_loader.cpp
-    src/argus_kv_cache.cpp
-    src/argus_qwen2_graph.cpp
-    src/argus_qwen2_runner.cpp
-    src/argus_tokenizer.cpp
+    src/zwaan_arch_desc.cpp
+    src/zwaan_weight_loader.cpp
+    src/zwaan_kv_cache.cpp
+    src/zwaan_qwen2_graph.cpp
+    src/zwaan_qwen2_runner.cpp
+    src/zwaan_tokenizer.cpp
 )
 target_compile_options(zwaan_native_runtime_objs PRIVATE -Wall -Wextra)
 target_include_directories(zwaan_native_runtime_objs
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include_internal"
     PRIVATE
-        "${ZWAAN_REPO_ROOT}/argus_cache/csrc"
         "${ZWAAN_GGML_INCLUDE_DIR}"
 )
 
 add_library(zwaan_native_abi_objs OBJECT
-    src/argus_native_abi_lifecycle.cpp
-    src/argus_native_abi_exec.cpp
-    src/zwaan_abi_shim.cpp
+    src/zwaan_native_abi_lifecycle.cpp
+    src/zwaan_native_abi_exec.cpp
 )
-target_compile_definitions(zwaan_native_abi_objs PRIVATE ARGUS_ENGINE_BUILD=1 ZWAAN_ENGINE_BUILD=1)
+target_compile_definitions(zwaan_native_abi_objs PRIVATE ZWAAN_ENGINE_BUILD=1)
 target_compile_options(zwaan_native_abi_objs PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_include_directories(zwaan_native_abi_objs
     PUBLIC
         "${ZWAAN_REPO_ROOT}/include"
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include_internal"
-        "${ZWAAN_REPO_ROOT}/argus_cache/csrc"
         "${ZWAAN_GGML_INCLUDE_DIR}"
 )
 
@@ -115,6 +111,16 @@ set_target_properties(zwaan_native_engine PROPERTIES
 # ---------- Legacy ARGUS Compatibility Shared Libraries (transition) ----------
 
 if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
+    add_library(argus_abi_compat_objs OBJECT
+        src/argus_abi_compat.cpp
+    )
+    target_compile_definitions(argus_abi_compat_objs PRIVATE ARGUS_ENGINE_BUILD=1 ZWAAN_ENGINE_BUILD=1)
+    target_compile_options(argus_abi_compat_objs PRIVATE -Wall -Wextra -fvisibility=hidden)
+    target_include_directories(argus_abi_compat_objs
+        PUBLIC
+            "${ZWAAN_REPO_ROOT}/include"
+    )
+
     add_library(argus_native_core SHARED $<TARGET_OBJECTS:zwaan_native_core_objs>)
     target_link_directories(argus_native_core PRIVATE "${ZWAAN_GGML_LIB_DIR}")
     target_link_libraries(argus_native_core PRIVATE ggml-base)
@@ -137,7 +143,10 @@ if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
         INSTALL_RPATH "$ORIGIN"
     )
 
-    add_library(argus_native_engine SHARED $<TARGET_OBJECTS:zwaan_native_abi_objs>)
+    add_library(argus_native_engine SHARED
+        $<TARGET_OBJECTS:zwaan_native_abi_objs>
+        $<TARGET_OBJECTS:argus_abi_compat_objs>
+    )
     target_link_options(argus_native_engine PRIVATE -Wl,--allow-shlib-undefined)
     target_link_directories(argus_native_engine PRIVATE "${ZWAAN_GGML_LIB_DIR}")
     target_link_libraries(argus_native_engine PRIVATE argus_native_runtime argus_native_core ggml ggml-base ${CMAKE_DL_LIBS})
@@ -156,14 +165,13 @@ if(ZWAAN_BUILD_REFERENCE)
     add_library(zwaan_ref_objs OBJECT
         src/llama_ref_lifecycle.cpp
         src/llama_ref_exec.cpp
-        src/zwaan_abi_shim.cpp
     )
-    target_compile_definitions(zwaan_ref_objs PRIVATE ARGUS_ENGINE_BUILD=1 ZWAAN_ENGINE_BUILD=1)
-    if(EXISTS "${ARGUS_LLAMA_BIN}/libggml-cuda.so")
+    target_compile_definitions(zwaan_ref_objs PRIVATE ZWAAN_ENGINE_BUILD=1)
+    if(EXISTS "${ZWAAN_LLAMA_BIN}/libggml-cuda.so")
         target_compile_definitions(zwaan_ref_objs PRIVATE ARGUS_CUDA=1)
-    elseif(EXISTS "${ARGUS_LLAMA_BIN}/libggml-hip.so")
+    elseif(EXISTS "${ZWAAN_LLAMA_BIN}/libggml-hip.so")
         target_compile_definitions(zwaan_ref_objs PRIVATE ARGUS_HIP=1)
-    elseif(EXISTS "${ARGUS_LLAMA_BIN}/libggml-vulkan.so")
+    elseif(EXISTS "${ZWAAN_LLAMA_BIN}/libggml-vulkan.so")
         target_compile_definitions(zwaan_ref_objs PRIVATE ARGUS_VULKAN=1)
     endif()
     target_compile_options(zwaan_ref_objs PRIVATE -Wall -Wextra -fvisibility=hidden)
@@ -172,13 +180,13 @@ if(ZWAAN_BUILD_REFERENCE)
             "${ZWAAN_REPO_ROOT}/include"
         PRIVATE
             "${ZWAAN_REPO_ROOT}/argus_cache/csrc"
-            "${ARGUS_LLAMA_SRC}/include"
+            "${ZWAAN_LLAMA_SRC}/include"
             "${ZWAAN_GGML_INCLUDE_DIR}"
     )
 
     add_library(zwaan_engine SHARED $<TARGET_OBJECTS:zwaan_ref_objs>)
     target_link_options(zwaan_engine PRIVATE -Wl,--allow-shlib-undefined)
-    target_link_directories(zwaan_engine PRIVATE "${ARGUS_LLAMA_BIN}")
+    target_link_directories(zwaan_engine PRIVATE "${ZWAAN_LLAMA_BIN}")
     target_link_libraries(zwaan_engine PRIVATE llama ggml ggml-base)
     set_target_properties(zwaan_engine PROPERTIES
         VERSION ${ZWAAN_ABI_SO_VERSION}
@@ -189,9 +197,12 @@ if(ZWAAN_BUILD_REFERENCE)
     )
 
     if(ZWAAN_BUILD_LEGACY_ARGUS_LIBS)
-        add_library(argus_engine SHARED $<TARGET_OBJECTS:zwaan_ref_objs>)
+        add_library(argus_engine SHARED
+            $<TARGET_OBJECTS:zwaan_ref_objs>
+            $<TARGET_OBJECTS:argus_abi_compat_objs>
+        )
         target_link_options(argus_engine PRIVATE -Wl,--allow-shlib-undefined)
-        target_link_directories(argus_engine PRIVATE "${ARGUS_LLAMA_BIN}")
+        target_link_directories(argus_engine PRIVATE "${ZWAAN_LLAMA_BIN}")
         target_link_libraries(argus_engine PRIVATE llama ggml ggml-base)
         set_target_properties(argus_engine PROPERTIES
             VERSION ${ZWAAN_ABI_SO_VERSION}

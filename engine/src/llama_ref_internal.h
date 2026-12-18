@@ -1,8 +1,8 @@
 #pragma once
 // Private internal header shared exclusively by llama_ref_lifecycle.cpp and llama_ref_exec.cpp.
-// Never installed or exposed to public consumers (include/argus_engine.h stays backend-free).
+// Never installed or exposed to public consumers (include/zwaan_engine.h stays backend-free).
 
-#include "argus_engine.h"
+#include "zwaan_engine.h"
 
 #include "argus_backend.h"
 #include "argus_config.h"
@@ -20,16 +20,16 @@
 #include <utility>
 #include <vector>
 
-struct argus_engine {
-    uint64_t             magic = 0x4152475553454E47ULL; // "ARGUSENG"
+struct zwaan_engine {
+    uint64_t             magic = 0x5A5741414E454E47ULL; // "ZWAANENG"
     bool                 quiet_logs = false;
     bool                 enable_timing = false;
     std::atomic<int32_t> active_models{0};
 };
 
-struct argus_model {
-    uint64_t             magic = 0x41524755534D4F44ULL; // "ARGUSMOD"
-    argus_engine *       engine = nullptr;
+struct zwaan_model {
+    uint64_t             magic = 0x5A5741414E4D4F44ULL; // "ZWAANMOD"
+    zwaan_engine *       engine = nullptr;
     llama_model *        lmodel = nullptr;
     const llama_vocab *  vocab = nullptr;
     int32_t              vocab_size = 0;
@@ -38,9 +38,9 @@ struct argus_model {
     std::atomic<int32_t> active_contexts{0};
 };
 
-struct argus_context {
-    uint64_t                magic = 0x4152475553435458ULL; // "ARGUSCTX"
-    argus_model *           model = nullptr;
+struct zwaan_context {
+    uint64_t                magic = 0x5A5741414E435458ULL; // "ZWAANCTX"
+    zwaan_model *           model = nullptr;
     llama_context *         lctx = nullptr;
     llama_batch_ext *       reusable_batch = nullptr;
     ggml_backend_dev_t      primary_gpu = nullptr;
@@ -53,7 +53,7 @@ struct argus_context {
     std::atomic<bool>       cancel_flag{false};
     std::atomic<bool>       has_user_cb{false};
     std::mutex              abort_cb_mu;
-    argus_abort_callback_fn abort_cb = nullptr;
+    zwaan_abort_callback_fn abort_cb = nullptr;
     void *                  abort_ud = nullptr;
 
     // Borrowed logits generation counter + per-context counters
@@ -73,11 +73,11 @@ struct argus_context {
     bool                    rng_seeded = false;
 };
 
-namespace argus_ref {
+namespace zwaan_ref {
 
-constexpr uint64_t kMagicEngine  = 0x4152475553454E47ULL;
-constexpr uint64_t kMagicModel   = 0x41524755534D4F44ULL;
-constexpr uint64_t kMagicContext = 0x4152475553435458ULL;
+constexpr uint64_t kMagicEngine  = 0x5A5741414E454E47ULL;
+constexpr uint64_t kMagicModel   = 0x5A5741414E4D4F44ULL;
+constexpr uint64_t kMagicContext = 0x5A5741414E435458ULL;
 
 // Single thread-local error buffer shared across all private adapter translation units.
 std::string & tls_error_storage();
@@ -115,7 +115,7 @@ struct ContextThreadScope {
     RemoteConfigScope remote_cfg;
     ArgusDeviceScope  local_dev;
     RemoteDeviceScope remote_dev;
-    explicit ContextThreadScope(const argus_context * ctx)
+    explicit ContextThreadScope(const zwaan_context * ctx)
         : local_cfg(ctx ? &ctx->acfg : nullptr),
           remote_cfg(ctx ? &ctx->acfg : nullptr),
           local_dev((ctx && !ctx->pci_bus_id.empty()) ? ctx->pci_bus_id.c_str() : nullptr),
@@ -128,7 +128,7 @@ inline void clear_err() {
     tls_error_storage().clear();
 }
 
-inline argus_status_t fail(argus_status_t st, const std::string & msg) {
+inline zwaan_status_t fail(zwaan_status_t st, const std::string & msg) {
     tls_error_storage() = msg;
     return st;
 }
@@ -139,9 +139,9 @@ inline bool check_abi_struct(const T * p, size_t min_size, const char * name) {
         tls_error_storage() = std::string(name) + " is NULL";
         return false;
     }
-    if (p->abi_version != ARGUS_ENGINE_ABI_VERSION) {
+    if (p->abi_version != ZWAAN_ENGINE_ABI_VERSION) {
         tls_error_storage() = std::string(name) + " abi_version mismatch (got " +
-            std::to_string(p->abi_version) + ", expected " + std::to_string(ARGUS_ENGINE_ABI_VERSION) + ")";
+            std::to_string(p->abi_version) + ", expected " + std::to_string(ZWAAN_ENGINE_ABI_VERSION) + ")";
         return false;
     }
     if (p->struct_size < min_size) {
@@ -166,21 +166,21 @@ inline uint64_t now_us() {
         std::chrono::duration_cast<std::chrono::microseconds>(clock::now().time_since_epoch()).count());
 }
 
-inline bool valid_engine(const argus_engine_t * e) {
+inline bool valid_engine(const zwaan_engine_t * e) {
     return e && e->magic == kMagicEngine;
 }
 
-inline bool valid_model(const argus_model_t * m) {
+inline bool valid_model(const zwaan_model_t * m) {
     return m && m->magic == kMagicModel;
 }
 
-inline bool valid_context(const argus_context_t * c) {
+inline bool valid_context(const zwaan_context_t * c) {
     return c && c->magic == kMagicContext;
 }
 
-inline bool is_ctx_invalid(const argus_context * ctx) {
+inline bool is_ctx_invalid(const zwaan_context * ctx) {
     if (!valid_context(ctx) || !ctx->lctx) { return true; }
-    return ctx->invalidated_local || llama_argus_context_is_invalid(ctx->lctx);
+    return ctx->invalidated_local || llama_zwaan_context_is_invalid(ctx->lctx);
 }
 
-} // namespace argus_ref
+} // namespace zwaan_ref
