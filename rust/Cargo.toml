@@ -19,8 +19,8 @@ axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 libc = "0.2"
-libloading = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "charset"] }
+libloading = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "charset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
