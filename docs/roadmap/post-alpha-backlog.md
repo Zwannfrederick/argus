@@ -19,3 +19,27 @@
 - **Native in-process benchmark mode in `zwaan bench --share`:** run anonymized hardware + `Qwen2.5` native benchmarks directly via `libzwaan_native_engine.so` without requiring `llama-server`.
 - **Qwen4 P3 tight-RAM swap-pressure stress validation:** close the `1/3` warm swap-outlier risk on the legacy reference path before changing Qwen4 P3 default.
 - **Full `llama.cpp` removal (G5):** retire temporary `libzwaan_engine.so` / `integrations/llama.cpp/argus.patch` once G4 native parity covers all supported families.
+
+## Permanent Legacy Retirement Policy
+
+See [`docs/architecture/zwaan-legacy-retirement-policy.md`](../architecture/zwaan-legacy-retirement-policy.md) for the accepted maintainer architectural directive:
+
+- **Zero new ARGUS compatibility:** Never add new `ARGUS_*` env fallbacks, shims, aliases, or identifiers; all new code uses canonical `zwaan_*` / `ZWAAN_*` exclusively.
+- **Transitional retirement:** Existing ARGUS ABI shims, env/path/protocol fallbacks, `argus_cache/csrc`, `integrations/llama.cpp/argus.patch`, and `llama_ref_*` reference adapters are temporary and must be removed once dependencies are checked, independent reproducible correctness oracles replace reference validation, and regression/hardware gates pass.
+- **Final target:** One canonical Zwaan C ABI, one independent native execution engine sharing infrastructure across model architectures, GGUF + GGML preserved, zero ARGUS compatibility layers, and zero `llama.cpp` runtime dependencies.
+
+## Sprint 01 execution order
+
+The [Sprint 00 audit](../development/sprint-00-audit.md) supersedes the pre-release assumptions about the current branch, package availability and verified hardware. The G4/G5 backlog above remains the migration plan. This sprint prioritizes correctness and evidence.
+
+| Order | Work and dependency | Acceptance |
+| --- | --- | --- |
+| 1 | **P0 Z0** shared validation entry point over the existing C ABI and SDK, after Sprint 00 | Run clean CPU PyPI and candidate wheels plus a native-only build. JSON has source/artifact identity, hardware and outcomes. Hosted CI and Colab CLI use the same checks. Missing CUDA and failed remote jobs do not pass the GPU gate. |
+| 2 | **P0 Z0.1** native Qwen2 retained KV, then reference hybrid regression | Compare identical logical prompt IDs, observed prefix boundaries, greedy IDs and numerical distributions. Demonstrate rejection of stale prefix state. Run F16 and Q8_0 independently, keep Q4_0 experimental. Add hybrid restart, bidirectional migration and quality only behind their corresponding capability gates. |
+| 3 | **P0 Z0 benchmark** after parity is green | Extend the existing matched benchmark tooling with 200/2,000/8,000 prompt tokens, repeated trials, model/filesystem/KV state, prefill share, output-limit rate, and peak memory. Add concurrent cases as Z1 unlocks them. |
+| 4 | **P0 Z1** native request execution | Per-request sampling reproducible at fixed seed and configuration. Independent state, lifecycle and logits remain correct across interleaved sequences, cancellation, rollback and context reuse. |
+| 5 | **P1 Z2/Z3** after Z1 establishes ownership | Block accounting, COW and cancellation-safe reclamation pass in isolation. Migration and admission pass pressure and isolation tests. Scheduling reports fairness and goodput versus serial baseline at 1/4/8/16/32 clients within memory budget. |
+| 6 | **P1 Z4/Z5/Z6** research in parallel with validation and bounded implementation after the relevant gates | Model metadata and differential vectors before new graphs. Explainable planner dry-run rejects impossible requests. Dispatch matrix records kernel, precision and hardware and uses measured quality and performance gates. |
+| 7 | **Z7 operational readiness**, then deeper **Z8/Z9** and ported MoE research as evidence allows | Soak tests cover backpressure, timeout, cancellation, isolation and metrics. Format and hardware expansion each have independent model/kernel evidence. Investigate distributed execution after the single-node gates. |
+
+[Z0.1 CUDA investigation](../development/z01-cuda-numerics.md) records the measured scope and next gate. Keep model expansion behind the correctness investigation.

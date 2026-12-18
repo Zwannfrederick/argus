@@ -1,9 +1,9 @@
-//! End-to-end HTTP/SSE integration tests for `argusd --engine inprocess`.
+//! End-to-end HTTP/SSE integration tests for `zwaand --engine inprocess`.
 //!
 //! Run live GPU tests with:
 //!   ZWAAN_LIVE_MODEL="scratch/models/gemma-4-E4B-it-Q4_K_M.gguf" \
 //!     LD_LIBRARY_PATH="/opt/cuda/lib64" \
-//!     cargo test --manifest-path rust/Cargo.toml -p argusd --test inprocess_integration -- --nocapture
+//!     cargo test --manifest-path rust/Cargo.toml -p zwaand --test inprocess_integration -- live_inprocess_http_sse_stop_and_disconnect_cancel_recovery --exact --ignored --nocapture
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -35,11 +35,20 @@ async fn inprocess_mode_never_enables_subprocess_supervisor() {
 }
 
 #[tokio::test]
+#[ignore = "requires ZWAAN_LIVE_MODEL and a built reference engine"]
 async fn live_inprocess_http_sse_stop_and_disconnect_cancel_recovery() {
-    let Some(model_path) = std::env::var_os("ZWAAN_LIVE_MODEL").map(PathBuf::from) else {
-        eprintln!("skipping live inprocess_integration test (set ZWAAN_LIVE_MODEL to run)");
-        return;
-    };
+    let model_path = PathBuf::from(
+        std::env::var_os("ZWAAN_LIVE_MODEL")
+            .or_else(|| std::env::var_os("ARGUS_LIVE_MODEL"))
+            .expect(
+                "ZWAAN_LIVE_MODEL must point to a local GGUF when the live HTTP test is selected",
+            ),
+    );
+    assert!(
+        model_path.is_file(),
+        "Model fixture missing: {}",
+        model_path.display()
+    );
     let ngl: i32 = std::env::var("ZWAAN_LIVE_NGL")
         .ok()
         .and_then(|v| v.parse().ok())

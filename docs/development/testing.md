@@ -8,7 +8,17 @@ cargo clippy --manifest-path rust/Cargo.toml --lib --bins -- -D warnings
 cargo test --manifest-path rust/Cargo.toml --workspace
 ```
 
-Live model integration tests (`tests/native_engine_live.rs`) require built shared libraries (`ZWAAN_NATIVE_ENGINE_LIB` / `ZWAAN_ENGINE_LIB`) and local GGUF fixtures; they skip cleanly when models are absent.
+Live model integration tests (`tests/native_engine_live.rs` and `tests/inprocess_integration.rs`) require built shared libraries (`ZWAAN_NATIVE_ENGINE_LIB` / `ZWAAN_ENGINE_LIB`) and local GGUF fixtures, and are explicitly `#[ignore]`d in default workspace runs. Select them with `--ignored` when fixtures are present:
+
+```bash
+ZWAAN_BACKEND_DIR="$GGML_LIB_DIR" LD_LIBRARY_PATH="$NATIVE_OUT:$GGML_LIB_DIR" \
+  ZWAAN_NATIVE_ENGINE_LIB="$NATIVE_OUT/libzwaan_native_engine.so" \
+  ZWAAN_G3_NATIVE_MODEL=/path/to/qwen2.5-0.5b-instruct-q4_0.gguf ZWAAN_G3_NATIVE_NGL=0 \
+  cargo test --locked --manifest-path rust/Cargo.toml -p zwaan-core --test native_engine_live \
+    -- g3_native_engine_end_to_end_zero_libllama --exact --ignored
+```
+
+The CI workflow's manual `native_model_validation` input runs the pinned GGUF CPU matrix and the live Rust test. It verifies the model SHA256 before either run. Reference model tests use `ZWAAN_LIVE_MODEL` and the built reference engine. Select those tests explicitly when their fixtures are available.
 
 ## 2. Python SDK & Packaging Hygiene Tests
 
@@ -48,3 +58,36 @@ nm -D /path/to/native-out/libzwaan_native_*.so | grep -i llama || echo "OK: zero
 ## 4. C++ Unit & Differential Suites
 
 Standalone C++ tests live under `tests/cpp/` (loader corruption/overflow tests, buffer pool tests, admission tests, hardware dedup tests, and G3 differential verifiers). See [`docs/measurements/g3-native-inference/g3-final-report.md`](../measurements/g3-native-inference/g3-final-report.md) for differential test invocation details.
+
+## 5. Shared validation CLI
+
+Run the same checks against a source build, a candidate wheel, or an exact public PyPI version. Omit `--model` for installation and backend discovery only. Use a trusted local Qwen2 GGUF for model checks and pass the revision, expected SHA256 and weight format. The runner does not download model files.
+
+```bash
+# CPU source build from the repository's native-only build instructions.
+ZWAAN_BACKEND_DIR="$GGML_LIB_DIR" LD_LIBRARY_PATH="$NATIVE_OUT:$GGML_LIB_DIR" \
+  python tools/validation/run.py --library "$NATIVE_OUT/libzwaan_native_engine.so" \
+  --artifact-revision "$(git rev-parse HEAD)" --no-flash-attn --out source.json
+
+# Candidate CPU wheel and pinned public CUDA installation.
+python tools/validation/run.py --wheel dist-wheel/zwaan_inference-*.whl --out wheel.json
+python tools/validation/run.py --pypi 0.1.0a2 --backend cuda --plugin-cycle \
+  --artifact-revision f1e949bcee8d662867618c3a8b98707dd58d69a6 --out cuda.json
+```
+
+CUDA requires a visible NVIDIA device and the corresponding loaded GGML CUDA device. Supply `--pci` when multiple GPUs are visible. Candidate CUDA validation accepts `--wheel`, `--cuda-wheel`, and `--plugin-cycle`, with a compatible system CUDA runtime. PyPI CUDA validation installs the plugin dependencies and checks CPU recovery in a fresh process after uninstall. Hosted CI stores the source and candidate wheel smoke reports as job artifacts. Model scenarios there remain `NOT_TESTED` until a pinned fixture is supplied.
+
+Cold and warm paths share one logical prompt. The runner reads the actual KV watermark before evaluating the suffix. It checks greedy IDs and reports bit-exact logits separately from the absolute-logit and cold-token log-probability gates. Subsequent decode steps are teacher-forced with the cold token IDs, so a divergent early sample cannot hide the numerical source of later divergence. To hold prefill shapes constant, align the prefix and cold/incremental microbatch limits, for example `--prefix-tokens 64 --cold-chunk-tokens 64 --chunk-tokens 64`. The fault lane uses a same-length stale prefix and must trip the same comparison. It also tests reset, deliberate partial-append failure and rollback, and cancellation before launch. Use `--kv f16`, `--kv q8_0`, or `--kv q4_0` separately. `Q4_0` remains experimental.
+
+Outcomes and exit codes are `PASS` (0), `FAIL` (1), `INFRASTRUCTURE_ERROR` (2), `SKIP` (3) and `NOT_TESTED` (4).
+
+### Google Colab CLI
+
+```bash
+session_dir="/run/user/$(id -u)"
+test -S "$session_dir/bus" &&
+  XDG_RUNTIME_DIR="$session_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$session_dir/bus" \
+    colab --auth=oauth2 sessions
+```
+
+See the [Z0.1 CUDA investigation](z01-cuda-numerics.md) for the fixed-token matrix, kernel traces, operator oracle and validation policy.
