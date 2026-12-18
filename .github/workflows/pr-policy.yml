@@ -1,27 +1,47 @@
-# Safe, idempotent Pull Request policy guidance (never auto-closes PRs).
-# Security: runs on pull_request_target, checks out ONLY the default base branch,
-# never executes PR head code, and never interpolates untrusted PR strings in bash.
+# Safe, idempotent Pull Request policy enforcement without `pull_request_target`.
+#
+# Security:
+# - Chains off `ci` via `workflow_run` (`requested`), so it works under GitHub's
+#   default public-repository policy without weakening repo/org Actions settings.
+# - Always checks out ONLY the default branch (`persist-credentials: false`),
+#   never executes PR head code, and never downloads untrusted artifacts/caches.
+# - Serializes all evaluations (`concurrency.group: pr-policy-eval`,
+#   `cancel-in-progress: false`) to prevent concurrent PR open/update races.
+# - Publishes a single `pr-policy-gate` Check Run per `head_sha` (fail-closed on
+#   API errors) and never auto-closes or auto-merges PRs.
 name: pr-policy
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, closed, labeled, unlabeled, converted_to_draft, ready_for_review]
+  workflow_run:
+    workflows: [ci]
+    types: [requested]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to re-evaluate (e.g. after override, label change, or closing an earlier PR)"
+        required: true
+        type: string
 
-permissions:
-  contents: read
-  issues: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
-  group: pr-policy-${{ github.event.pull_request.user.id }}
+  group: pr-policy-eval
   cancel-in-progress: false
 
 jobs:
   pr-policy-check:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      checks: write
     steps:
-      - name: Checkout trusted base branch only
+      - name: Checkout trusted default branch only
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -32,9 +52,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Evaluate PR limit and size guidance
+      - name: Evaluate PR policy and publish pr-policy-gate check run
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          MERGED_COMMIT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
         run: python3 tools/github/pr_policy_check.py

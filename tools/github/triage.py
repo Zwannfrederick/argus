@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pr_policy_check import GitHubApi, count_meaningful_lines, is_bot_account  # noqa: E402
+from pr_policy_check import GitHubApi, count_meaningful_lines, is_bot_account, resolve_pr_number  # noqa: E402
 
 WELCOME_MARKER = "<!-- zwaan-welcome:v1 -->"
 FIRST_TIME_ASSOCIATIONS = frozenset({"FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"})
@@ -122,27 +122,6 @@ def issue_area_labels(existing_labels: Iterable[str], body: str | None) -> set[s
 
 def is_first_time(author_association: str, login: str, user_type: str) -> bool:
     return author_association in FIRST_TIME_ASSOCIATIONS and not is_bot_account(login, user_type)
-
-
-def resolve_pr_number(api: Any, head_owner: str, head_branch: str, head_sha: str) -> int | None:
-    if not (head_owner and head_branch and re.fullmatch(r"[0-9a-f]{40}", head_sha)):
-        return None
-    head = urllib.parse.quote(f"{head_owner}:{head_branch}", safe="")
-    for pr in api.paginate(f"/repos/{api.repo}/pulls?state=open&head={head}") or []:
-        pr_head = pr.get("head") or {}
-        if pr_head.get("sha") != head_sha:
-            continue
-        base_full = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
-        if base_full is not None and str(base_full).lower() != api.repo.lower():
-            continue
-        pr_ref = pr_head.get("ref")
-        if pr_ref is not None and pr_ref != head_branch:
-            continue
-        pr_owner = (pr_head.get("user") or {}).get("login") or ((pr_head.get("repo") or {}).get("owner") or {}).get("login")
-        if pr_owner is not None and str(pr_owner).lower() != head_owner.lower():
-            continue
-        return int(pr["number"])
-    return None
 
 
 def _post_welcome_once(api: Any, number: int, body: str, *, dry_run: bool) -> None:

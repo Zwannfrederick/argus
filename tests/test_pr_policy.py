@@ -158,3 +158,83 @@ def test_meaningful_line_count_excludes_lockfiles_patches_and_generated():
     assert MOD.classify_size(lines) == "large"
     assert MOD.classify_size(1001) == "xl"
     assert MOD.classify_size(499) == "ok"
+
+
+def test_sync_check_run_upserts_in_place_and_falls_back_on_cross_suite_403():
+    sha = "a" * 40
+    pr = MOD.PrSummary(3, "alice", "User", "NONE", "2026-12-03T00:00:00Z", False, frozenset(), head_sha=sha)
+    dec_over = MOD.PolicyDecision(3, False, "", 2, (1, 2, 3), True, 50, "ok")
+    dec_ok = MOD.PolicyDecision(3, False, "", 2, (2, 3), False, 50, "ok")
+
+    class _CheckApi:
+        repo = "zwaan-labs/zwaan-inference"
+
+        def __init__(self, existing=None, patch_403=False):
+            self.existing = existing or []
+            self.patch_403 = patch_403
+            self.calls = []
+
+        def request(self, method, path, body=None):
+            self.calls.append((method, path, body))
+            if method == "GET" and "/check-runs?" in path:
+                return {"check_runs": self.existing}
+            if method == "PATCH" and self.patch_403:
+                raise urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {}, None)
+            return {"id": 99}
+
+    # 1. No existing check-run -> POST action_required
+    api1 = _CheckApi()
+    MOD.sync_check_run(api1, pr, dec_over, dry_run=False)
+    posts = [c for c in api1.calls if c[0] == "POST"]
+    assert len(posts) == 1 and posts[0][2]["name"] == "pr-policy-gate"
+    assert posts[0][2]["conclusion"] == "action_required" and posts[0][2]["head_sha"] == sha
+
+    # 2. Existing check-run from app_id=15368 -> PATCH in place (no duplicate check-run)
+    api2 = _CheckApi(existing=[{"id": 77, "name": "pr-policy-gate", "app": {"id": 15368}}])
+    MOD.sync_check_run(api2, pr, dec_ok, dry_run=False)
+    assert any(c[0] == "PATCH" and c[1].endswith("/check-runs/77") and c[2]["conclusion"] == "success" for c in api2.calls)
+    assert not any(c[0] == "POST" for c in api2.calls)
+
+    # 3. Cross-suite PATCH 403 -> falls back cleanly to POST so latest check-run flips to success
+    api3 = _CheckApi(existing=[{"id": 77, "name": "pr-policy-gate", "app": {"id": 15368}}], patch_403=True)
+    MOD.sync_check_run(api3, pr, dec_ok, dry_run=False)
+    assert any(c[0] == "POST" and c[2]["conclusion"] == "success" for c in api3.calls)
+
+
+def test_sync_error_check_run_fails_closed():
+    sha = "b" * 40
+    calls = []
+
+    class _ErrApi:
+        repo = "zwaan-labs/zwaan-inference"
+
+        def request(self, method, path, body=None):
+            calls.append((method, path, body))
+            return {"check_runs": []} if method == "GET" else {"id": 1}
+
+    MOD.sync_error_check_run(_ErrApi(), sha, "HTTP 502", dry_run=False)
+    posts = [c for c in calls if c[0] == "POST"]
+    assert len(posts) == 1 and posts[0][2]["conclusion"] == "failure" and "HTTP 502" in posts[0][2]["output"]["summary"]
+
+
+def test_pr_policy_workflow_security_and_concurrency_invariants():
+    import yaml
+
+    text = (REPO / ".github" / "workflows" / "pr-policy.yml").read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    on = data.get("on", data.get(True))
+    assert "pull_request_target" not in on
+    assert on["workflow_run"]["workflows"] == ["ci"]
+    assert on["workflow_run"]["types"] == ["requested"]
+    assert "push" in on and "workflow_dispatch" in on
+    assert data["permissions"] == {}
+    assert data["concurrency"]["group"] == "pr-policy-eval"
+    assert data["concurrency"]["cancel-in-progress"] is False
+    job = data["jobs"]["pr-policy-check"]
+    assert job["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "write", "checks": "write"}
+    assert "download-artifact" not in text and "actions/cache" not in text
+    for step in job["steps"]:
+        if "actions/checkout@" in str(step.get("uses", "")):
+            assert step["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+            assert step["with"]["persist-credentials"] is False
+        assert "github.event" not in str(step.get("run", ""))

@@ -40,8 +40,11 @@ from typing import Any, Iterable
 
 COMMENT_MARKER = "<!-- zwaan-pr-policy:v1 -->"
 OVER_LIMIT_LABEL = "status: pr-limit"
+CHECK_RUN_NAME = "pr-policy-gate"
+GITHUB_ACTIONS_APP_ID = 15368
 EXEMPT_STATUS_LABELS = frozenset({"status: blocked", "status: on hold", "status: pr-limit-override"})
 MAINTAINER_ROLE_NAMES = frozenset({"admin", "maintain"})
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 NEW_CONTRIBUTOR_LIMIT = 2
 RETURNING_CONTRIBUTOR_LIMIT = 3
@@ -68,6 +71,7 @@ class PrSummary:
     created_at: str
     draft: bool
     labels: frozenset[str]
+    head_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -268,6 +272,7 @@ class GitHubApi:
 
 def _to_summary(raw: dict[str, Any]) -> PrSummary:
     user = raw.get("user") or {}
+    head = raw.get("head") or {}
     return PrSummary(
         number=int(raw["number"]),
         author=str(user.get("login", "")),
@@ -276,7 +281,30 @@ def _to_summary(raw: dict[str, Any]) -> PrSummary:
         created_at=str(raw.get("created_at", "")),
         draft=bool(raw.get("draft", False)),
         labels=frozenset(str(l.get("name", "")) for l in (raw.get("labels") or [])),
+        head_sha=str(head.get("sha", "")),
     )
+
+
+def resolve_pr_number(api: Any, head_owner: str, head_branch: str, head_sha: str) -> int | None:
+    """Resolve an open PR from workflow_run head metadata using authoritative REST fields."""
+    if not (head_owner and head_branch and _SHA40_RE.fullmatch(head_sha)):
+        return None
+    head = urllib.parse.quote(f"{head_owner}:{head_branch}", safe="")
+    for pr in api.paginate(f"/repos/{api.repo}/pulls?state=open&head={head}") or []:
+        pr_head = pr.get("head") or {}
+        if pr_head.get("sha") != head_sha:
+            continue
+        base_full = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+        if base_full is not None and str(base_full).lower() != api.repo.lower():
+            continue
+        pr_ref = pr_head.get("ref")
+        if pr_ref is not None and pr_ref != head_branch:
+            continue
+        pr_owner = (pr_head.get("user") or {}).get("login") or ((pr_head.get("repo") or {}).get("owner") or {}).get("login")
+        if pr_owner is not None and str(pr_owner).lower() != head_owner.lower():
+            continue
+        return int(pr["number"])
+    return None
 
 
 def fetch_effective_role_name(api: Any, username: str) -> str | None:
@@ -298,6 +326,96 @@ def fetch_effective_role_name(api: Any, username: str) -> str | None:
     if not isinstance(role, str) or not role.strip():
         return None
     return role.strip().lower()
+
+
+def _upsert_check_run(
+    api: Any,
+    *,
+    head_sha: str,
+    conclusion: str,
+    title: str,
+    summary: str,
+    external_id: str,
+    dry_run: bool,
+) -> None:
+    """Create or update a single `pr-policy-gate` check run for `head_sha`."""
+    if not _SHA40_RE.fullmatch(head_sha):
+        return
+    payload: dict[str, Any] = {
+        "name": CHECK_RUN_NAME,
+        "head_sha": head_sha,
+        "status": "completed",
+        "conclusion": conclusion,
+        "external_id": external_id,
+        "output": {"title": title, "summary": summary},
+    }
+    existing_id: int | None = None
+    try:
+        res = api.request(
+            "GET",
+            f"/repos/{api.repo}/commits/{head_sha}/check-runs?check_name={urllib.parse.quote(CHECK_RUN_NAME, safe='')}&filter=latest",
+        )
+        runs = (res or {}).get("check_runs") if isinstance(res, dict) else []
+        for run in runs or []:
+            app_id = (run.get("app") or {}).get("id")
+            if run.get("name") == CHECK_RUN_NAME and app_id == GITHUB_ACTIONS_APP_ID and run.get("id"):
+                existing_id = int(run["id"])
+                break
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError):
+        existing_id = None
+
+    if existing_id is not None:
+        print(f"check-run {CHECK_RUN_NAME} on {head_sha[:12]}: update #{existing_id} -> {conclusion}")
+        if not dry_run:
+            try:
+                api.request("PATCH", f"/repos/{api.repo}/check-runs/{existing_id}", payload)
+                return
+            except urllib.error.HTTPError as exc:
+                # Cross-suite PATCH may be rejected with 403/404/422; fall back to POST so latest check reflects current state.
+                if exc.code not in {403, 404, 422}:
+                    raise
+    print(f"check-run {CHECK_RUN_NAME} on {head_sha[:12]}: create -> {conclusion}")
+    if not dry_run:
+        api.request("POST", f"/repos/{api.repo}/check-runs", payload)
+
+
+def sync_check_run(api: Any, pr: PrSummary, decision: PolicyDecision, *, dry_run: bool) -> None:
+    if decision.over_limit:
+        active_list = ", ".join(f"#{n}" for n in decision.active_pr_numbers)
+        conclusion = "action_required"
+        title = f"Concurrent PR limit exceeded ({len(decision.active_pr_numbers)}/{decision.limit})"
+        summary = (
+            f"PR #{pr.number} exceeds the concurrent open PR limit ({decision.limit}) for this contributor "
+            f"(active open PRs: {active_list}). Close/merge an earlier PR or request `status: on hold` / "
+            f"`status: pr-limit-override`, then re-run `pr-policy`."
+        )
+    else:
+        conclusion = "success"
+        reason = f"exempt: {decision.exempt_reason}" if decision.exempt else f"within limit ({len(decision.active_pr_numbers)}/{decision.limit})"
+        title = f"PR policy clear ({reason})"
+        summary = f"PR #{pr.number} satisfies Zwaan Inference concurrent PR policy ({reason})."
+    _upsert_check_run(
+        api,
+        head_sha=pr.head_sha,
+        conclusion=conclusion,
+        title=title,
+        summary=summary,
+        external_id=f"pr-policy-{pr.number}-{pr.head_sha[:12]}",
+        dry_run=dry_run,
+    )
+
+
+def sync_error_check_run(api: Any, head_sha: str, error_msg: str, *, dry_run: bool) -> None:
+    """Fail-closed check run published when policy evaluation fails due to an API error."""
+    _upsert_check_run(
+        api,
+        head_sha=head_sha,
+        conclusion="failure",
+        title="PR policy evaluation failed (fail-closed)",
+        summary=f"PR policy check failed closed due to an error: {error_msg}",
+        external_id=f"pr-policy-err-{head_sha[:12]}",
+        dry_run=dry_run,
+    )
 
 
 def _sync_pr_feedback(api: GitHubApi, pr: PrSummary, decision: PolicyDecision, *, dry_run: bool) -> None:
@@ -336,41 +454,36 @@ def _sync_pr_feedback(api: GitHubApi, pr: PrSummary, decision: PolicyDecision, *
             if not dry_run:
                 api.request("PATCH", f"/repos/{api.repo}/issues/comments/{existing['id']}", {"body": resolved})
 
+    if pr.head_sha:
+        sync_check_run(api, pr, decision, dry_run=dry_run)
 
-def main() -> int:
-    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
-    pr_num_raw = os.environ.get("PR_NUMBER", "").strip()
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    dry_run = os.environ.get("DRY_RUN", "0").strip() == "1"
 
-    if not repo or not pr_num_raw.isdigit() or not token:
-        print("Required env vars: GITHUB_REPOSITORY, PR_NUMBER (int), GITHUB_TOKEN", file=sys.stderr)
-        return 2
-
-    pr_number = int(pr_num_raw)
-    api = GitHubApi(repo, token)
-    target_raw = api.request("GET", f"/repos/{repo}/pulls/{pr_number}")
-    target = _to_summary(target_raw)
-
-    open_prs_raw = api.paginate(f"/repos/{repo}/pulls?state=open&sort=created&direction=asc")
-    author_open = [_to_summary(p) for p in open_prs_raw if (p.get("user") or {}).get("login") == target.author]
-
+def evaluate_and_sync_author(
+    api: Any,
+    author: str,
+    author_type: str,
+    *,
+    focus_pr_number: int | None = None,
+    dry_run: bool = False,
+) -> int:
+    open_prs_raw = api.paginate(f"/repos/{api.repo}/pulls?state=open&sort=created&direction=asc")
+    author_open = [_to_summary(p) for p in open_prs_raw if (p.get("user") or {}).get("login") == author]
     if not author_open:
-        print(f"No open PRs remaining for author @{target.author}.")
+        print(f"No open PRs remaining for author @{author}.")
         return 0
 
-    q = urllib.parse.quote(f"repo:{repo} is:pr is:merged author:{target.author}", safe="")
+    q = urllib.parse.quote(f"repo:{api.repo} is:pr is:merged author:{author}", safe="")
     search_res = api.request("GET", f"/search/issues?q={q}&per_page=1")
     has_merged = int((search_res or {}).get("total_count", 0)) > 0
 
     lines_by_pr: dict[int, int] = {}
-    if any(p.number == pr_number for p in author_open):
-        pr_files = api.paginate(f"/repos/{repo}/pulls/{pr_number}/files")
-        lines_by_pr[pr_number] = count_meaningful_lines(pr_files)
+    if focus_pr_number is not None and any(p.number == focus_pr_number for p in author_open):
+        pr_files = api.paginate(f"/repos/{api.repo}/pulls/{focus_pr_number}/files")
+        lines_by_pr[focus_pr_number] = count_meaningful_lines(pr_files)
 
     author_role_name: str | None = None
-    if not is_bot_account(target.author, target.author_type):
-        author_role_name = fetch_effective_role_name(api, target.author)
+    if not is_bot_account(author, author_type):
+        author_role_name = fetch_effective_role_name(api, author)
 
     decisions = evaluate_author_prs(
         author_open,
@@ -380,7 +493,66 @@ def main() -> int:
     )
     for pr in author_open:
         _sync_pr_feedback(api, pr, decisions[pr.number], dry_run=dry_run)
-    return 0
+    return len(author_open)
+
+
+def main() -> int:
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    dry_run = os.environ.get("DRY_RUN", "0").strip() == "1"
+    pr_num_raw = os.environ.get("PR_NUMBER", "").strip()
+    head_owner = os.environ.get("HEAD_OWNER", "").strip()
+    head_branch = os.environ.get("HEAD_BRANCH", "").strip()
+    head_sha = os.environ.get("HEAD_SHA", "").strip()
+    merged_sha = os.environ.get("MERGED_COMMIT_SHA", "").strip()
+
+    if not repo or not token:
+        print("Required env vars: GITHUB_REPOSITORY, GITHUB_TOKEN", file=sys.stderr)
+        return 2
+
+    api = GitHubApi(repo, token)
+    try:
+        if merged_sha and _SHA40_RE.fullmatch(merged_sha) and not pr_num_raw and not head_sha:
+            pulls = api.request("GET", f"/repos/{repo}/commits/{merged_sha}/pulls") or []
+            seen: set[str] = set()
+            for raw_pr in pulls:
+                user = raw_pr.get("user") or {}
+                login = str(user.get("login", "")).strip()
+                if login and login not in seen:
+                    seen.add(login)
+                    evaluate_and_sync_author(api, login, str(user.get("type", "User")), dry_run=dry_run)
+            return 0
+
+        if pr_num_raw.isdigit():
+            pr_number = int(pr_num_raw)
+        elif head_owner and head_branch and head_sha:
+            resolved = resolve_pr_number(api, head_owner, head_branch, head_sha)
+            if resolved is None:
+                print("No open PR matches this workflow_run head; nothing to evaluate.")
+                return 0
+            pr_number = resolved
+        else:
+            print("Provide PR_NUMBER, (HEAD_OWNER, HEAD_BRANCH, HEAD_SHA), or MERGED_COMMIT_SHA", file=sys.stderr)
+            return 2
+
+        target_raw = api.request("GET", f"/repos/{repo}/pulls/{pr_number}")
+        target = _to_summary(target_raw)
+        evaluate_and_sync_author(
+            api,
+            target.author,
+            target.author_type,
+            focus_pr_number=pr_number,
+            dry_run=dry_run,
+        )
+        return 0
+    except Exception as exc:
+        print(f"[error] pr-policy failed closed: {exc}", file=sys.stderr)
+        if _SHA40_RE.fullmatch(head_sha):
+            try:
+                sync_error_check_run(api, head_sha, str(exc), dry_run=dry_run)
+            except Exception as check_exc:
+                print(f"[warn] could not publish fail-closed check run: {check_exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

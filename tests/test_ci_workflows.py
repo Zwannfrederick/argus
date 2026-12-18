@@ -180,3 +180,19 @@ def test_pr_template_contains_ai_disclosure_and_responsibility_checklist():
         assert item in tpl, f"Missing contributor responsibility item in PR template: {item}"
     assert (REPO / "AI_POLICY.md").is_file()
     assert (REPO / "AGENTS.md").is_file()
+
+
+def test_only_pr_policy_workflow_can_write_checks_or_name_pr_policy_gate():
+    for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        if wf.name == "pr-policy.yml":
+            continue
+        text = wf.read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+        assert "pr-policy-gate" not in text, f"Unexpected pr-policy-gate reference in {wf.name}"
+        top_perms = data.get("permissions") or {}
+        if isinstance(top_perms, dict):
+            assert top_perms.get("checks") != "write", f"Unexpected top-level checks:write in {wf.name}"
+        for jname, job in (data.get("jobs") or {}).items():
+            jperms = job.get("permissions") or {}
+            if isinstance(jperms, dict):
+                assert jperms.get("checks") != "write", f"Unexpected checks:write in {wf.name}:{jname}"
