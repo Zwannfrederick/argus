@@ -55,8 +55,8 @@ Veya paketle gelen CLI üzerinden (`alpha.1` yerel motorunda yalnızca greedy ö
 zwaan chat --engine inprocess --engine-backend native --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "KV önbellek sayfalama mantığını 3 cümlede açıkla."
 ```
 
-> **Platform ve CUDA kapsamı (`v0.1.0-alpha.1`):**
-> - **Linux `x86_64` CPU:** Varsayılan PyPI `manylinux_2_28_x86_64` wheel içinde gelir (yayımlandığında `pip install zwaan-inference==0.1.0a1`; `Apache-2.0` + GGML `MIT`, sıfır `libllama`).
+> **Platform ve CUDA kapsamı (`v0.1.0-alpha.2`):**
+> - **Linux `x86_64` CPU:** Varsayılan PyPI `manylinux_2_28_x86_64` wheel içinde gelir (yayımlandığında `pip install zwaan-inference==0.1.0a2`; `Apache-2.0` + GGML `MIT`, sıfır `libllama`).
 > - **Linux `x86_64` NVIDIA CUDA:** Dosya çakışması ve tekrar eden kütüphane olmadan ayrı CUDA backend eklenti paketi (`zwaan-inference-cuda`, yalnızca `zwaan_cuda/_lib/libggml-cuda.so`) olarak paketlenir. **`zwaan-inference-cuda` henüz PyPI üzerinde yayımlanmamıştır** — her iki paket yayımlanana kadar `pip install "zwaan-inference[cuda]"` PyPI üzerinden çalışmaz; yerel wheel derleyip (`tools/packaging/build_native_wheel.py --variant cuda`) `--find-links <wheel-dizini>` ile kurun. Özel mülk NVIDIA CUDA kütüphaneleri Apache-2.0 wheel içinde yeniden dağıtılmaz.
 > - **macOS, Windows, Linux ARM64, ROCm, Metal:** Ön derlenmiş yerel ikililer desteklenmez — sdist kurulumu yalnızca saf Python `ZwaanClient` HTTP/SSE istemci SDK'sını kurar.
 
@@ -232,7 +232,7 @@ Yürütme **taşıma biçimi** (`--engine subprocess|inprocess`) ile motor **imp
 - [C99 ABI Referansı](docs/api/c-abi.md)
 - [Donanım Uyumluluğu](docs/hardware/compatibility.md)
 - [Benchmark Metodolojisi](docs/benchmarks/methodology.md)
-- [ARGUS'tan Geçiş](docs/development/migration-from-argus.md) · [v0.1.0-alpha.1 Sürüm Adayı Notları](docs/releases/v0.1.0-alpha.1.md) · [Sürüm Stratejisi](docs/roadmap/release-strategy-v3.md)
+- [ARGUS'tan Geçiş](docs/development/migration-from-argus.md) · [v0.1.0-alpha.2 Sürüm Adayı Notları](docs/releases/v0.1.0-alpha.2.md) · [Sürüm Stratejisi](docs/roadmap/release-strategy-v3.md)
 - [AI Politikası](AI_POLICY.md) · [Ajan Rehberi](AGENTS.md) · [RFC Şablonu](docs/rfc/0000-template.md)
 
 ## Yol Haritası

@@ -1,6 +1,14 @@
 # Changelog
 
-## [0.1.0-alpha.1] — First Zwaan Inference Alpha (Unreleased — Not Yet Tagged)
+## [0.1.0-alpha.2] — First Public PyPI Alpha (`2026-12-18`)
+
+- Fixed `.github/workflows/publish-pypi.yml` missing `setuptools` on Python 3.12 host runners (`tests/test_import_hygiene.py`) so `zwaan-inference==0.1.0a2` and `zwaan-inference-cuda==0.1.0a2` publish cleanly via OIDC Trusted Publishing (`pypi` and `pypi-cuda` environments).
+- Product version bumped to `0.1.0-alpha.2` (PyPI `0.1.0a2`); C ABI (`ZWAAN_ENGINE_ABI_VERSION = 1u`) and SONAME (`1.0.0`) remain unchanged.
+- See [`docs/releases/v0.1.0-alpha.2.md`](docs/releases/v0.1.0-alpha.2.md) for release notes and physical GPU verification scope (SM 8.6 only; `75-virtual`, `80-virtual`, `89-real` compiled but `NOT TESTED`).
+
+## [0.1.0-alpha.1] — Initial Zwaan Inference Alpha Tag (`2026-12-18`, Not Published to PyPI)
+
+> **PyPI Notice:** PyPI publication did not occur for `v0.1.0-alpha.1` due to a missing `setuptools` test dependency in `.github/workflows/publish-pypi.yml` on Python 3.12 (Actions run `50256451503`). Tag `v0.1.0-alpha.1` is preserved unchanged; superseded by `v0.1.0-alpha.2`.
 
 > **Product Version Reset (`ARGUS 2.6.0` -> `Zwaan Inference 0.1.0-alpha.1`):** Zwaan Inference starts its independent product version line at **`0.1.0-alpha.1`** (Git tag `v0.1.0-alpha.1`, Rust `0.1.0-alpha.1`, PyPI `0.1.0a1`). All historical ARGUS releases (`v0.5.0`–`v2.6.0`), tags, and benchmark evidence remain preserved unchanged. Binary C ABI version (`ZWAAN_ENGINE_ABI_VERSION = 1u`) and shared-library SONAME (`1.0.0`) remain strictly decoupled from product release versions.
 

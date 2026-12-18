@@ -5,7 +5,7 @@
 On Linux `x86_64`, the `zwaan-inference` native wheel bundles the Python API (`NativeEngine`, `ZwaanClient`), `zwaan` CLI, `zwaand` daemon, and `libzwaan_native_{core,runtime,engine}.so.1` + `libggml` CPU libraries with zero `libllama` dependency:
 
 ```bash
-pip install zwaan-inference==0.1.0a1
+pip install zwaan-inference==0.1.0a2
 zwaan --version
 zwaan plan --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
 ```
@@ -20,7 +20,7 @@ with NativeEngine() as engine:
         print(model.generate("Explain KV cache paging in one sentence:", max_tokens=64))
 ```
 
-*(Note: `pip install zwaan-inference==0.1.0a1` from PyPI becomes live once `v0.1.0-alpha.1` is published. The disjoint CUDA plugin package `zwaan-inference-cuda==0.1.0a1` is not yet published on PyPI — until both distributions are published, `pip install "zwaan-inference[cuda]"` requires locally built wheels via `tools/packaging/build_native_wheel.py --variant cuda` and `--find-links <wheel-dir>`. Unsupported platforms — macOS, Windows, Linux ARM64, ROCm, Metal — receive the pure-Python `ZwaanClient` sdist only.)*
+*(Note: `pip install zwaan-inference==0.1.0a2` from PyPI becomes live once `v0.1.0-alpha.2` is published. The disjoint CUDA plugin package `zwaan-inference-cuda==0.1.0a2` is not yet published on PyPI — until both distributions are published, `pip install "zwaan-inference[cuda]"` requires locally built wheels via `tools/packaging/build_native_wheel.py --variant cuda` and `--find-links <wheel-dir>`. Unsupported platforms — macOS, Windows, Linux ARM64, ROCm, Metal — receive the pure-Python `ZwaanClient` sdist only.)*
 
 ## Option B: Build from Source
 
