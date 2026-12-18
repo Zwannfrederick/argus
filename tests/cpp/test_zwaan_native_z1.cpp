@@ -487,7 +487,27 @@ int main(int argc, char ** argv) {
     if (!eng) { return 1; }
 
     run_backend_suite(eng, model_path, false);
-    run_backend_suite(eng, model_path, true);
+
+    zwaan_device_info_t devs[8]{};
+    for (auto & d : devs) {
+        d.struct_size = sizeof(d);
+        d.abi_version = ZWAAN_ENGINE_ABI_VERSION;
+    }
+    size_t n_devs = 0;
+    bool has_gpu = false;
+    if (zwaan_engine_discover_devices(eng, devs, 8, &n_devs) == ZWAAN_STATUS_OK) {
+        for (size_t i = 0; i < std::min<size_t>(n_devs, 8); ++i) {
+            if (devs[i].device_kind != ZWAAN_DEVICE_CPU) {
+                has_gpu = true;
+                break;
+            }
+        }
+    }
+    if (has_gpu) {
+        run_backend_suite(eng, model_path, true);
+    } else {
+        std::printf("test_zwaan_native_z1: no non-CPU device discovered; GPU suite skipped\n");
+    }
 
     zwaan_engine_free(eng);
     std::printf("test_zwaan_native_z1: %d passed, %d failed\n", g_pass, g_fail);

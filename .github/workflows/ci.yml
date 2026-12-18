@@ -67,7 +67,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest pillow setuptools build twine pyyaml
       - name: Packaging hygiene, SDK, CI workflow, and PR policy tests
-        run: python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py tests/test_pr_policy.py tests/test_ci_workflows.py tests/test_validation_runner.py
+        run: python -m pytest -q tests/test_import_hygiene.py tests/test_python_client.py tests/test_pr_policy.py tests/test_ci_workflows.py tests/test_validation_runner.py tests/test_native_z1.py
       - name: Build wheel + sdist, verify metadata, and clean-venv smoke install
         run: |
           set -euo pipefail
@@ -236,6 +236,12 @@ jobs:
             -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
             -lzwaan_native_core -lggml-base -o /tmp/test_native_loader
           LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" /tmp/test_native_loader
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iengine/include_internal \
+            tests/cpp/test_zwaan_sampling.cpp \
+            -L"$PWD/build-native/out" -L"$PWD/$GGML_LIB_DIR" \
+            -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
+            -lzwaan_native_runtime -lzwaan_native_core -lggml -lggml-base -o /tmp/test_zwaan_sampling
+          LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" /tmp/test_zwaan_sampling
       - name: Run shared validation against the source build
         run: |
           set -euo pipefail
@@ -275,6 +281,12 @@ jobs:
             --matrix-ubatches 17 64 128 200 --out validation-native-model.json
           cargo test --locked --manifest-path rust/Cargo.toml -p zwaan-core --test native_engine_live \
             -- g3_native_engine_end_to_end_zero_libllama --exact --ignored
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude tests/cpp/test_zwaan_native_z1.cpp \
+            -L"$PWD/build-native/out" -L"$PWD/$GGML_LIB_DIR" \
+            -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
+            -lzwaan_native_engine -lzwaan_native_runtime -lzwaan_native_core -lggml -lggml-base -o /tmp/test_zwaan_native_z1
+          /tmp/test_zwaan_native_z1 "$ZWAAN_G3_NATIVE_MODEL"
+          ZWAAN_TEST_MODEL="$ZWAAN_G3_NATIVE_MODEL" python3 -m pytest -q tests/test_native_z1.py
       - name: Upload native model validation report
         if: always() && inputs.native_model_validation
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
