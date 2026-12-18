@@ -9,9 +9,9 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 
 LLAMA_CPP_REV="1579b02545274244eb159d204218d8dfab37baf0"
 BACKEND="auto"
-PROFILE="${ARGUS_BUILD_PROFILE:-native}"
-LLAMA_DIR="${ARGUS_LLAMA_CPP_DIR:-$REPO_ROOT/scratch/llama.cpp-v240}"
-JOBS="${ARGUS_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+PROFILE="${ZWAAN_BUILD_PROFILE:-${ZWAAN_BUILD_PROFILE:-native}}"
+LLAMA_DIR="${ZWAAN_LLAMA_CPP_DIR:-${ZWAAN_LLAMA_CPP_DIR:-$REPO_ROOT/scratch/llama.cpp-v240}}"
+JOBS="${ZWAAN_BUILD_JOBS:-${ZWAAN_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}}"
 EXTRA_CMAKE_ARGS=()
 
 usage() {
@@ -27,13 +27,13 @@ Build profiles:
                         Output dir: <llama_dir>/build-<backend>
 
 Environment overrides:
-  ARGUS_BUILD_PROFILE   portable | native (default: native)
-  ARGUS_LLAMA_CPP_DIR   Target llama.cpp checkout directory (default: scratch/llama.cpp-v240)
-  ARGUS_BUILD_DIR       Explicit CMake build directory override
-  ARGUS_BUILD_JOBS      Parallel build jobs (default: nproc)
-  ARGUS_GGML_NATIVE     Explicit -DGGML_NATIVE=ON|OFF override
-  ARGUS_CUDA_ARCH       CMAKE_CUDA_ARCHITECTURES override (portable default: 75;80;86;89)
-  ARGUS_ROCM_TARGETS    GPU_TARGETS override (default: gfx942;gfx90a;gfx1100;gfx1101)
+  ZWAAN_BUILD_PROFILE   portable | native (default: native)
+  ZWAAN_LLAMA_CPP_DIR   Target llama.cpp checkout directory (default: scratch/llama.cpp-v240)
+  ZWAAN_BUILD_DIR       Explicit CMake build directory override
+  ZWAAN_BUILD_JOBS      Parallel build jobs (default: nproc)
+  ZWAAN_GGML_NATIVE     Explicit -DGGML_NATIVE=ON|OFF override
+  ZWAAN_CUDA_ARCH       CMAKE_CUDA_ARCHITECTURES override (portable default: 75;80;86;89)
+  ZWAAN_ROCM_TARGETS    GPU_TARGETS override (default: gfx942;gfx90a;gfx1100;gfx1101)
 EOF
 }
 
@@ -160,7 +160,7 @@ fi
 
 HOST_ARCH="$(uname -m 2>/dev/null || echo unknown)"
 if [ "$PROFILE" = "portable" ]; then
-    NATIVE="${ARGUS_GGML_NATIVE:-OFF}"
+    NATIVE="${ZWAAN_GGML_NATIVE:-OFF}"
     DEFAULT_BUILD_DIR="$LLAMA_DIR/build-$BACKEND-portable"
     if [ "$HOST_ARCH" = "x86_64" ] || [ "$HOST_ARCH" = "amd64" ]; then
         TARGET_CPU_ISA="avx2-portable"
@@ -168,11 +168,11 @@ if [ "$PROFILE" = "portable" ]; then
         TARGET_CPU_ISA="${HOST_ARCH}-portable"
     fi
 else
-    NATIVE="${ARGUS_GGML_NATIVE:-ON}"
+    NATIVE="${ZWAAN_GGML_NATIVE:-ON}"
     DEFAULT_BUILD_DIR="$LLAMA_DIR/build-$BACKEND"
     TARGET_CPU_ISA="$(detect_host_cpu_isa)"
 fi
-BUILD_DIR="${ARGUS_BUILD_DIR:-$DEFAULT_BUILD_DIR}"
+BUILD_DIR="${ZWAAN_BUILD_DIR:-$DEFAULT_BUILD_DIR}"
 
 CMAKE_ARGS=(
     -S "$LLAMA_DIR"
@@ -222,7 +222,7 @@ case "$BACKEND" in
             -DGGML_CUDA_FA=ON
             -DGGML_CUDA_FA_QUANTS="q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16"
         )
-        CUDA_ARCH="${ARGUS_CUDA_ARCH:-}"
+        CUDA_ARCH="${ZWAAN_CUDA_ARCH:-}"
         if [ -z "$CUDA_ARCH" ] && [ "$PROFILE" = "portable" ]; then
             CUDA_ARCH="75;80;86;89"
         fi
@@ -240,7 +240,7 @@ case "$BACKEND" in
             echo "Error: hipcc not found (checked $ROCM_PATH/bin/hipcc and PATH)." >&2
             exit 1
         fi
-        ROCM_TARGETS="${ARGUS_ROCM_TARGETS:-gfx942;gfx90a;gfx1100;gfx1101}"
+        ROCM_TARGETS="${ZWAAN_ROCM_TARGETS:-gfx942;gfx90a;gfx1100;gfx1101}"
         CMAKE_ARGS+=(
             -DGGML_HIP=ON
             -DGPU_TARGETS="$ROCM_TARGETS"

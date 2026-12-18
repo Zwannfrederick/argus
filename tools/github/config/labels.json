@@ -16,7 +16,7 @@
     { "name": "area: memory-planner", "color": "3B6AA6", "description": "Dynamic VRAM/RAM/PSI/cgroup admission, residency, and placement" },
     { "name": "area: kv-cache", "color": "4C82C4", "description": "Contiguous/tiered KV cache, quantization, and rollback" },
     { "name": "area: tokenizer", "color": "5E9BE2", "description": "Native byte-level BPE tokenizer, Unicode pre-tok, and chat templates" },
-    { "name": "area: rust-control-plane", "color": "CE422B", "description": "Rust crates: argus-core, zwaan CLI, and zwaand daemon" },
+    { "name": "area: rust-control-plane", "color": "CE422B", "description": "Rust crates: zwaan-core, zwaan CLI, and zwaand daemon" },
     { "name": "area: python-sdk", "color": "3776AB", "description": "Zero-dependency zwaan Python client SDK and packaging" },
     { "name": "area: reference-adapter", "color": "6E7781", "description": "Temporary llama.cpp reference backend and argus.patch" },
     { "name": "area: cuda", "color": "76B900", "description": "NVIDIA CUDA execution, DMA staging, and kernels" },

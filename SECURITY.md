@@ -20,7 +20,7 @@ Include:
 ## Security Boundaries & Scope
 
 Areas considered security-relevant:
-- Memory safety, integer overflows, or out-of-bounds reads when parsing untrusted GGUF files (`engine/src/argus_gguf_loader.cpp`, `rust/crates/argus-core/src/gguf_reader.rs`)
+- Memory safety, integer overflows, or out-of-bounds reads when parsing untrusted GGUF files (`engine/src/zwaan_gguf_loader.cpp`, `rust/crates/zwaan-core/src/gguf_reader.rs`)
 - Remote bind authentication bypass, SSRF, or path traversal in `zwaand`
 - Command injection or privilege escalation in scripts and GitHub Actions workflows
 

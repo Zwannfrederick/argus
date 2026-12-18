@@ -1,8 +1,8 @@
-// ARGUS G3 M4 Layer-Level Differential Verifier & 128-Token / Multi-Turn Native Tracer.
-// Built and linked WITHOUT libllama.so (links ONLY argus_native_runtime + argus_native_core + ggml).
+// Zwaan G3 M4 Layer-Level Differential Verifier & 128-Token / Multi-Turn Native Tracer.
+// Built and linked WITHOUT libllama.so (links ONLY zwaan_native_runtime + zwaan_native_core + ggml).
 
-#include "argus_qwen2_runner.h"
-#include "argus_weight_loader.h"
+#include "zwaan_qwen2_runner.h"
+#include "zwaan_weight_loader.h"
 #include "ggml-backend.h"
 
 #include <algorithm>
@@ -22,7 +22,7 @@
 #include <vector>
 
 namespace fs = std::filesystem;
-using namespace argus::native;
+using namespace zwaan::native;
 
 struct DiffMetrics {
     std::string stage;
@@ -46,7 +46,7 @@ static bool load_f32_bin(const std::string & path, std::vector<float> & out) {
     return static_cast<bool>(f.read(reinterpret_cast<char *>(out.data()), sz));
 }
 
-// Reads G2 golden tensor dump written by argus_diff_diag: 40-byte header {type, ne[0..3]} + raw bytes.
+// Reads G2 golden tensor dump written by zwaan_diff_diag: 40-byte header {type, ne[0..3]} + raw bytes.
 static bool load_golden_tensor_f32(const std::string & path, std::vector<float> & out) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) { return false; }
@@ -430,7 +430,7 @@ static int run_decode_trace(int argc, char ** argv) {
 
 int main(int argc, char ** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: argus_g3_native_diff (--layer-diff | --decode-trace) ...\n";
+        std::cerr << "Usage: zwaan_g3_native_diff (--layer-diff | --decode-trace) ...\n";
         return 2;
     }
     const std::string mode = argv[1];

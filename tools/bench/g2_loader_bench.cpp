@@ -1,13 +1,13 @@
-// G2.9 Benchmark Harness: Native GGUF Inspection/Mapping vs Reference Loader + ArgusBufferPool.
+// G2.9 Benchmark Harness: Native GGUF Inspection/Mapping vs Reference Loader + ZwaanBufferPool.
 // Measures strictly like-for-like paths (metadata-only vs metadata-only; mmap+registry vs reference
 // llama_model_load_from_file) and records parse/map/first-touch/cleanup latencies, RSS, PSS,
 // file-backed residency, VRAM, pinned memory, page faults, allocation/copy/reuse counts, and leak checks.
 
-#include "argus_admission.h"
-#include "argus_backend.h"
-#include "argus_buffer_pool.h"
-#include "argus_gguf_loader.h"
-#include "argus_residency.h"
+#include "zwaan_admission.h"
+#include "zwaan_backend.h"
+#include "zwaan_buffer_pool.h"
+#include "zwaan_gguf_loader.h"
+#include "zwaan_residency.h"
 #include "ggml-backend.h"
 #include "llama.h"
 
@@ -21,7 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
-using namespace argus::native;
+using namespace zwaan::native;
 using SteadyClock = std::chrono::steady_clock;
 
 namespace {
@@ -114,7 +114,7 @@ void run_native_mmap(const std::string & model_path) {
 
     ResidencyController rc(*m);
     rc.configure_placement({}, {}, 0, false);
-    const ArgusHostMemorySnapshot host = argus_probe_host_memory();
+    const ZwaanHostMemorySnapshot host = zwaan_probe_host_memory();
     const ResidencySnapshot rsnap = rc.snapshot(host);
     const ProcessMemoryProbe p1 = probe_process_memory();
 
@@ -143,7 +143,7 @@ void run_native_mmap(const std::string & model_path) {
 void run_llama_ref(const std::string & model_path, bool vocab_only, int ngl) {
     llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
     llama_backend_init();
-    ggml_backend_dev_t gpu = argus_backend_find_primary_gpu();
+    ggml_backend_dev_t gpu = zwaan_backend_find_primary_gpu();
     uint64_t vram_free0 = 0, vram_tot = 0;
     query_gpu_vram(gpu, vram_free0, vram_tot);
     const ProcessMemoryProbe p0 = probe_process_memory();
@@ -187,11 +187,11 @@ void run_llama_ref(const std::string & model_path, bool vocab_only, int ngl) {
 void run_pool_lifecycle(int cycles) {
     ggml_backend_load_all();
     ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    ggml_backend_dev_t gpu_dev = argus_backend_find_primary_gpu();
+    ggml_backend_dev_t gpu_dev = zwaan_backend_find_primary_gpu();
     ggml_backend_buffer_type_t cpu_buft = ggml_backend_dev_buffer_type(cpu_dev);
     ggml_backend_t gpu_stream = gpu_dev ? ggml_backend_dev_init(gpu_dev, nullptr) : nullptr;
     ggml_backend_buffer_type_t gpu_buft  = gpu_dev ? ggml_backend_dev_buffer_type(gpu_dev) : nullptr;
-    ggml_backend_buffer_type_t host_buft = gpu_dev ? argus_backend_host_buffer_type(gpu_dev) : nullptr;
+    ggml_backend_buffer_type_t host_buft = gpu_dev ? zwaan_backend_host_buffer_type(gpu_dev) : nullptr;
 
     uint64_t vram_free0 = 0, vram_tot = 0;
     query_gpu_vram(gpu_dev, vram_free0, vram_tot);
@@ -202,7 +202,7 @@ void run_pool_lifecycle(int cycles) {
     uint64_t peak_vram_pool = 0, peak_pinned = 0;
 
     for (int c = 0; c < cycles; ++c) {
-        ArgusBufferPool pool;
+        ZwaanBufferPool pool;
         for (int step = 0; step < 20; ++step) {
             BufferHandle h_cpu = pool.acquire(BufferClass::TempExecHost, cpu_buft, 1ULL << 20, nullptr, true);
             pool.release(h_cpu, nullptr);

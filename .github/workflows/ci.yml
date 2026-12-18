@@ -225,7 +225,7 @@ jobs:
           ZWAAN_BACKEND_DIR="$PWD/$GGML_LIB_DIR" LD_LIBRARY_PATH="$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
             /tmp/test_zwaan_c99_abi "$PWD/build-native/out/libzwaan_native_engine.so"
           c++ -std=c++17 -O2 -Wall -Wextra -Iengine/include_internal -Iggml-substrate/ggml/include \
-            tests/cpp/test_argus_native_loader.cpp \
+            tests/cpp/test_zwaan_native_loader.cpp \
             -L"$PWD/build-native/out" -L"$PWD/$GGML_LIB_DIR" \
             -Wl,-rpath,"$PWD/build-native/out:$PWD/$GGML_LIB_DIR" \
             -lzwaan_native_core -lggml-base -o /tmp/test_native_loader

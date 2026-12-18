@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""ARGUS G3-P Three-Arm Benchmark Suite (P0 / A-B / Final Matrix).
+"""Zwaan G3-P Three-Arm Benchmark Suite (P0 / A-B / Final Matrix).
 
 Arms:
   A: vanilla    — Unpatched upstream llama.cpp (commit 1579b02 / v1.1.1) via g3p_vanilla_bench
-  B: llama_ref  — ARGUS patched libargus_engine.so via g3_abi_bench
-  C: native     — ARGUS zero-libllama libargus_native_engine.so via g3_abi_bench
+  B: llama_ref  — Zwaan patched libzwaan_engine.so via g3_abi_bench
+  C: native     — Zwaan zero-libllama libzwaan_native_engine.so via g3_abi_bench
 
 Classes:
   - matched:        Identical algorithmic configuration across all arms (same model SHA256,
@@ -29,8 +29,8 @@ MODELS = ROOT / "scratch" / "models" / "qwen2.5-0.5b"
 
 VANILLA_BENCH = str(VANILLA_BIN_DIR / "g3p_vanilla_bench")
 ABI_BENCH = str(BIN / "g3_abi_bench")
-REF_SO = str(BIN / "libargus_engine.so")
-NAT_SO = str(BIN / "libargus_native_engine.so")
+REF_SO = str(BIN / "libzwaan_engine.so")
+NAT_SO = str(BIN / "libzwaan_native_engine.so")
 
 # Quick representative matrix (used for P0 baseline & A/B experiments)
 QUICK_WORKLOADS = [

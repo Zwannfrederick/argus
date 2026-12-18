@@ -28,7 +28,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 MODELS = REPO / "scratch" / "models"
-ARGUS_BIN = REPO / "rust" / "target" / "release" / "argus"
+ZWAAN_BIN = REPO / "rust" / "target" / "release" / "zwaan"
 LLAMA_SERVER = REPO / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin" / "llama-server"
 OUT_PATH = REPO / "docs" / "measurements" / "v240-phase3-2026-12-04" / "p3_local_rtx3050ti.json"
 
@@ -125,7 +125,7 @@ def stop_server_timed(proc: subprocess.Popen) -> dict:
 def build_planned_launch(model: Path, num_ctx: int, port: int) -> dict:
     out = subprocess.check_output(
         [
-            str(ARGUS_BIN),
+            str(ZWAAN_BIN),
             "plan",
             "--model",
             str(model),
@@ -317,7 +317,7 @@ def main() -> int:
 
     gpu = query_nvidia_smi()
     if args.dry_run:
-        print(json.dumps({"dry_run": True, "gpu": gpu, "argus_bin": str(ARGUS_BIN), "llama_server": str(LLAMA_SERVER)}, indent=2))
+        print(json.dumps({"dry_run": True, "gpu": gpu, "zwaan_bin": str(ZWAAN_BIN), "llama_server": str(LLAMA_SERVER)}, indent=2))
         return 0
     if not gpu.get("ok"):
         print(f"ERROR: NVIDIA driver/NVML unavailable (reboot required after g4diag3b finishes): {gpu.get('error')}", file=sys.stderr)

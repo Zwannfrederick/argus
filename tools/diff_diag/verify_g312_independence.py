@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ARGUS G3.12 Clean-Environment Zero-libllama Independence Verification.
+"""Zwaan G3.12 Clean-Environment Zero-libllama Independence Verification.
 
-Stages ONLY ARGUS native libraries + GGML compute substrate + standalone native binaries
-into a clean directory containing NO libllama.so, NO libargus_engine.so, and NO llama-server.
+Stages ONLY Zwaan native libraries + GGML compute substrate + standalone native binaries
+into a clean directory containing NO libllama.so, NO libzwaan_engine.so, and NO llama-server.
 Verifies readelf DT_NEEDED, ldd transitive closure, nm undefined symbols (0 llama_*),
 and executes full end-to-end native text generation & safety verification inside that clean dir!
 """
@@ -17,26 +17,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
 MODEL = ROOT / "scratch" / "models" / "qwen2.5-0.5b" / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
-OUT_JSON = Path(os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "g312_independence_proof.json")))
+OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "g312_independence_proof.json")))
 
 STAGE_PATTERNS = [
-    "libargus_native_core.so*",
-    "libargus_native_runtime.so*",
-    "libargus_native_engine.so*",
+    "libzwaan_native_core.so*",
+    "libzwaan_native_runtime.so*",
+    "libzwaan_native_engine.so*",
     "libggml.so*",
     "libggml-base.so*",
     "libggml-cpu.so*",
     "libggml-cuda.so*",
-    "test_argus_g3_m6_generate",
-    "test_argus_g3_m9_safety",
+    "test_zwaan_g3_m6_generate",
+    "test_zwaan_g3_m9_safety",
 ]
 
 AUDIT_TARGETS = [
-    "libargus_native_core.so",
-    "libargus_native_runtime.so",
-    "libargus_native_engine.so",
-    "test_argus_g3_m6_generate",
-    "test_argus_g3_m9_safety",
+    "libzwaan_native_core.so",
+    "libzwaan_native_runtime.so",
+    "libzwaan_native_engine.so",
+    "test_zwaan_g3_m6_generate",
+    "test_zwaan_g3_m9_safety",
 ]
 
 
@@ -47,7 +47,7 @@ def cmd_out(args, env=None):
 
 def main():
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="argus_g3_clean_env_") as td:
+    with tempfile.TemporaryDirectory(prefix="zwaan_g3_clean_env_") as td:
         stage = Path(td)
         staged_files = []
         for pat in STAGE_PATTERNS:
@@ -90,12 +90,12 @@ def main():
 
         # Execute end-to-end native generation inside the libllama-free clean directory!
         gen_p = subprocess.run(
-            [str(stage / "test_argus_g3_m6_generate"), str(MODEL)],
+            [str(stage / "test_zwaan_g3_m6_generate"), str(MODEL)],
             capture_output=True, text=True, check=True, env=env,
         )
         # Execute full G3.10 C ABI safety suite inside the libllama-free clean directory!
         safe_p = subprocess.run(
-            [str(stage / "test_argus_g3_m9_safety"), str(MODEL), "/nonexistent_unsupported.gguf"],
+            [str(stage / "test_zwaan_g3_m9_safety"), str(MODEL), "/nonexistent_unsupported.gguf"],
             capture_output=True, text=True, check=True, env=env,
         )
 
@@ -104,7 +104,7 @@ def main():
             ["bash", "-lc", "grep -rohE '\\bllama_[a-zA-Z0-9_]+\\b' engine/src/llama_ref_*.cpp | sort -u | wc -l"]
         ).strip()
         native_llama_syms = cmd_out(
-            ["bash", "-lc", "grep -rohE '\\bllama_[a-zA-Z0-9_]+\\b' engine/src/argus_*.cpp engine/include_internal/*.h include/argus_engine.h 2>/dev/null | sort -u | wc -l"]
+            ["bash", "-lc", "grep -rohE '\\bllama_[a-zA-Z0-9_]+\\b' engine/src/zwaan_*.cpp engine/include_internal/*.h include/zwaan_engine.h 2>/dev/null | sort -u | wc -l"]
         ).strip()
 
         proof = {

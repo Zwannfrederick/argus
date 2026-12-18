@@ -1,9 +1,10 @@
-# ARGUS Architecture (v2.6.0)
+# Zwaan Inference Architecture
 
-ARGUS is a pure, general-purpose, hardware-adaptive **inference runtime** for Dense, Sparse MoE, Hybrid Attention+SSM/Recurrent, Pure SSM, Multimodal, and Embedding models, built from three cleanly separated layers:
-- **Rust Control Plane & OpenAI Gateway (`rust/` → `argusd` + `argus`):** zero-Python runtime daemon with OS `flock` singleton guard, systemd/Waybar integration (`argus status --waybar`), composable `ModelCapabilities` GGUF inspector, universal hardware discovery (`hw_discovery`: CPU P/E/NUMA/caches/ISA, multi-vendor PCIe root-port-clamped GPU topology, NVML with cached handle leak-protection, RAM/swap/PSI), 5-regime universal `PlacementPlan` (`R0..R4`: `FullGpu` / `PartialGpu` / `CpuOnly` / `HeteroMoe` / `UnknownUpstreamFit`), opt-in `--num-ctx auto` / `--kv-cache-type auto` + pre-launch `memory_fit_preflight` refusal, Dense Partial-GPU VRAM opportunity-cost policy (`dense.rs`), `CalibrationStore` + `argus tune` auto-tuner, architecture-gated OpenAI `/v1/*` gateway, embedded bare WebUI (local bounded PDF/XLSX/DOCX preview + native OpenAI `web_search`/`web_fetch` tool loop + live SSE stream preservation across chat switches), and multi-arch `argus bench` / `argus doctor` / `argus profile` / `argus replay`.
-- **C++/CUDA Inference Core (`argus_cache/csrc/` → `libargus` + `integrations/llama.cpp/argus.patch`):** explicit lifecycle shutdown (`argus_kv_shutdown` / `argus_expert_cache_shutdown`), P3 double-buffered layer-major MoE prefill with phase-shared VRAM arena, **Parallel Heterogeneous Exact Attention (HEA)** (`ggml_decode_attention.cpp` `K1` || `ggml_split_attention.cu` `S1` + GPU `merge_two_partials` LSE merge via `hetero_overlap`), adaptive bandwidth-balanced HEA cost model (`argus_hea_planner.h` with online EMA bandwidth tracking), budget-gated Qwen4 QSA Indexer (`mem_idx`) GPU placement (`llama-memory-hybrid-idx.cpp`), generalized Dense+MoE `Dynamic RAM Watchdog`, native C++ single-pass VoC routing (`argus_voc.h`), runtime dynamic `moe_top_k`, and opt-in Level-1/Level-2 decode profiler (including per-attention `hea_gpu_pre_hw_ms`, `hea_cpu_paired_ms`, `hea_overlap_upper_bound_ms`, `hea_merge_hw_ms`).
-- **Thin Python SDK (`argus_cache.ArgusClient`):** pure-stdlib, zero-dependency HTTP/SSE client for `argusd`.
+Zwaan Inference is a pure, general-purpose, hardware-adaptive **inference runtime** for Dense, Sparse MoE, Hybrid Attention+SSM/Recurrent, Pure SSM, Multimodal, and Embedding models, built from cleanly separated layers:
+- **Rust Control Plane & OpenAI Gateway (`rust/` → `zwaand` + `zwaan`):** zero-Python runtime daemon with OS `flock` singleton guard (`zwaand.lock`), systemd integration (`zwaand.service`), composable `ModelCapabilities` GGUF inspector, universal hardware discovery (`hw_discovery`: CPU P/E/NUMA/caches/ISA, multi-vendor PCIe root-port-clamped GPU topology, NVML with cached handle leak-protection, RAM/swap/PSI), 5-regime universal `PlacementPlan` (`R0..R4`: `FullGpu` / `PartialGpu` / `CpuOnly` / `HeteroMoe` / `UnknownUpstreamFit`), opt-in `--num-ctx auto` / `--kv-cache-type auto` + pre-launch `memory_fit_preflight` refusal, Dense Partial-GPU VRAM opportunity-cost policy (`dense.rs`), `CalibrationStore` + `zwaan tune` auto-tuner, architecture-gated OpenAI `/v1/*` gateway, embedded WebUI, and multi-arch `zwaan bench` / `zwaan doctor` / `zwaan profile` / `zwaan replay`.
+- **Native Zero-`libllama` Engine (`engine/` → `libzwaan_native_{core,runtime,engine}.so`):** C++17 native runtime built directly over isolated `libggml` (`engine/cmake/ggml_substrate`) with GGUF parser/validator, `ZwaanBufferPool`, `ResidencyController`, contiguous KV cache, byte-level BPE tokenizer, and native Qwen2 graph execution behind the backend-free C99 ABI (`include/zwaan_engine.h`).
+- **Temporary Reference Adapter (`argus_cache/csrc/` + `integrations/llama.cpp/argus.patch` → `libzwaan_engine.so`):** optional transition backend against pinned `llama.cpp` revision `1579b02`, providing P3 double-buffered layer-major MoE prefill, Parallel Heterogeneous Exact Attention (HEA), adaptive HEA cost modeling, Dynamic RAM Watchdog, native C++ single-pass VoC routing, and differential correctness validation until native G4/G5 parity is complete.
+- **Thin Python SDK (`zwaan/`):** pure-stdlib, zero-dependency HTTP/SSE client (`ZwaanClient`) and C99 ABI `ctypes` wrapper (`NativeEngine`).
 
 Its optimization scope spans four axes on consumer GPU/RAM hardware (verified on RTX 3050 Ti 4 GB + i5-11300H + 32 GB DDR4, with hardware-agnostic abstractions for larger GPUs):
 1. **Compute:** runtime per-request `moe_top_k`, per-layer `moe_top_k_layers`, `CPU_REPACK` AVX-512/AVX2 `Q4_0_8x8` & eligible `Q4_K` MoE decode, and native C++ VoC reasoning-budget routing.
@@ -16,31 +17,32 @@ Its optimization scope spans four axes on consumer GPU/RAM hardware (verified on
 ## System Map
 
 ```text
-rust/ (argus CLI + argusd daemon — ZERO Python runtime dependency)
+rust/ (zwaan CLI + zwaand daemon — ZERO Python runtime dependency)
   |
-  +-- argus-core (shared library):
-  |   - config.rs: typed ArgusConfig, schema validation, CLI > Env > config.json > Default precedence, atomic save.
+  +-- zwaan-core (shared library):
+  |   - config.rs: typed ZwaanConfig, schema validation, CLI > ZWAAN_* > ARGUS_* > config.json > Default precedence, atomic save.
+  |   - engine/: safe RAII Rust bindings over include/zwaan_engine.h (Send + !Sync).
   |   - gguf.rs + npz.rs: hardened GGUF v2/v3 layout/tensor/quant parser and NPZ VoC archive reader.
   |   - telemetry.rs: D3cold-safe sysfs GPU discovery, dynamic libnvidia-ml loading, /proc/meminfo & SIMD probe.
   |   - vram_planner.rs + p3_profiles.rs: P1 adaptive VRAM/RAM planner + fingerprint-keyed P3 K-crossover store.
   |   - lora.rs + model_registry.rs: GGUF-verified multi-LoRA planner + model-agnostic mmproj family matcher.
-  |   - command.rs: deterministic llama-server argv & ARGUS_* environment planner.
+  |   - command.rs: deterministic llama-server reference argv & transition env planner.
   |
-  +-- argusd (Axum HTTP/SSE gateway + process supervisor):
+  +-- zwaand (Axum HTTP/SSE gateway + process supervisor + in-process host):
   |   - openai.rs + openai_validate.rs: /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings
   |     (SSE streaming, include_usage, tools, tool_choice, response_format, stop, seed, strict 400 on unknown params).
   |   - api.rs + chat_proxy.rs + cache.rs: /api/* management & chat endpoints, (path, len, mtime) GGUF cache,
   |     TTL + invalidation-backed LoRA registry cache, /api/profile & POST /api/profile/reset.
   |   - supervisor.rs: managed llama-server lifecycle, ephemeral 0600 backend.key (--api-key-file) preventing
   |     direct bypass of Rust admission control, rollback on failed model switch, crash backoff.
-  |   - webui.rs + assets/: embedded bare Ollama-style chat UI (HTML/CSS/JS compiled into argusd binary).
+  |   - inprocess.rs + inprocess_http.rs: direct C ABI execution inside zwaand without subprocess spawning.
   |
-  +-- argus-cli (native CLI):
+  +-- zwaan-cli (`zwaan` native CLI):
       - start [--wait --wait-timeout] (with config rollback on startup failure), stop, restart, status, ps, logs.
-      - plan, inspect, list, doctor, chat, web, version.
-      - profile.rs (`argus profile`): Level-1/2 roofline & expert telemetry reader/resetter.
-      - bench.rs (`argus bench`): reproducible TTFT/prefill/decode benchmark + P3 crossover sweep + profile saver.
-      - replay.rs + replay_trace.rs (`argus replay`): ARGETRC v1 binary trace parser, distribution/Markov/cache replay.
+      - plan, inspect, list, doctor, chat, version.
+      - profile.rs (`zwaan profile`): Level-1/2 roofline & expert telemetry reader/resetter.
+      - bench.rs (`zwaan bench`): reproducible TTFT/prefill/decode benchmark + P3 crossover sweep + profile saver.
+      - replay.rs + replay_trace.rs (`zwaan replay`): ARGETRC v1 binary trace parser, distribution/Markov/cache replay.
 
 llama.cpp (1579b02) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (libargus)
   |
@@ -73,9 +75,12 @@ llama.cpp (1579b02) + integrations/llama.cpp/argus.patch + argus_cache/csrc/ (li
         checkpoint, strict `(prompt_moe_top_k, prompt_moe_top_k_layers)` KV reuse guard.
       - `ARGUS_CUDA_GRAPH_EXT`: remains default OFF (verified regression on 4 GB single-stream hetero decode).
 
-argus_cache/ (Thin Python SDK only)
-  - argus_cache/client.py + __init__.py: stdlib-only `ArgusClient` (zero third-party runtime dependencies).
-  - argus_cache/csrc/: canonical C++/CUDA `libargus` source tree.
+zwaan/ (Native Python SDK & C99 ABI ctypes wrapper, zero third-party deps)
+  - zwaan/client.py: stdlib-only `ZwaanClient` HTTP/SSE client for `zwaand`.
+  - zwaan/native.py: stdlib-only `NativeEngine` (`ctypes`) bindings to `libzwaan_native_engine.so`.
+
+argus_cache/csrc/ (Temporary llama.cpp Reference Adapter C++/CUDA Sources)
+  - Retained strictly for pinned `integrations/llama.cpp/argus.patch` builds (`-DARGUS_CORE_DIR=argus_cache/csrc`); native `engine/` builds have zero compile or include dependency on `argus_cache/csrc/`.
 ```
 
 ---
@@ -83,6 +88,6 @@ argus_cache/ (Thin Python SDK only)
 ## Design Invariants
 
 1. **Exactness first:** `K1`/`S1`/`C1`, `P3`, `ARGUS_P3_COALESCE`, and `ARGUS_HETERO_OVERLAP` never approximate attention or logits; every path is tested against `float64` references and greedy/logprob parity.
-2. **Zero-Python runtime:** `argusd`, `argus`, embedded WebUI, `argus bench`, `argus profile`, and `argus replay` have zero Python runtime dependencies (verified in a sanitized zero-Python `PATH` smoke test; not yet validated on a fresh OS image with no system Python installed).
+2. **Zero-Python runtime:** `zwaand`, `zwaan`, `zwaan bench`, `zwaan profile`, and `zwaan replay` have zero Python runtime dependencies (verified in a sanitized zero-Python `PATH` smoke test; not yet validated on a fresh OS image with no system Python installed).
 3. **Zero silent drops & strict boundaries:** Scoped OpenAI `/v1/*` compatibility (`docs/openai-compatibility.md`) rejects unsupported parameters with HTTP 400 (`unsupported_parameter`), direct `llama-server` access is blocked via ephemeral `0600` `backend.key`, and uncalibrated installs fall back cleanly (`CPU_REPACK` `512`, `mmap` `256`) without hardcoded laptop thresholds.
 4. **Opt-in diagnostics:** `ARGUS_DECODE_PROFILE`, `ARGUS_EXPERT_STATS`, and `ARGUS_EXPERT_TRACE` default to OFF with single relaxed-atomic guards and `POST`-only reset semantics.

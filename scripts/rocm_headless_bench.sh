@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARGUS v2.4.0 — SSH-based Headless Benchmark & Validation Harness for AMD Instinct MI300X (ROCm / HIP Wave64).
+# Zwaan Inference — SSH-based Headless Benchmark & Validation Harness for AMD Instinct MI300X (ROCm / HIP Wave64).
 # NOTE: ROCm remains COMPILE_VERIFIED / HW_PENDING until this harness executes on physical AMD hardware.
 # Never provisions paid cloud instances; connects only to a user-supplied SSH host or runs --local.
 set -euo pipefail
@@ -10,7 +10,7 @@ LOCAL_MODE=0
 DRY_RUN=0
 MODEL_SPEC="ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M"
 MTP_SPEC="ggml-org/Qwen4-35B-A3B-GGUF:mtp-Qwen4-35B-A3B-Q4_K_M.gguf"
-REMOTE_DIR="\$HOME/argus-rocm-val"
+REMOTE_DIR="\$HOME/zwaan-rocm-val"
 OUT_LOCAL=""
 NUM_CTX=32768
 LONG_CTX=131072
@@ -65,7 +65,7 @@ fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   cat <<EOF
-[DRY-RUN] ARGUS v2.4.0 ROCm / MI300X Headless Validation Plan
+[DRY-RUN] Zwaan ROCm / MI300X Headless Validation Plan
   Mode:           $([[ "$LOCAL_MODE" -eq 1 ]] && echo "LOCAL" || echo "SSH ($SSH_TARGET)")
   AMDGPU_TARGETS: ${AMDGPU_TARGETS}
   Model:          ${MODEL_SPEC}
@@ -73,7 +73,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   Context / Long: ${NUM_CTX} / ${LONG_CTX}
   Output dir:     ${OUT_LOCAL}
   Stages:
-    G1. ROCm runtime & hardware telemetry (rocm-smi, rocminfo, hipcc --version, argus doctor)
+    G1. ROCm runtime & hardware telemetry (rocm-smi, rocminfo, hipcc --version, zwaan doctor)
     G2. Clean build of llama-server-stock (upstream 1579b02) + llama-server-argus (ROCm HIP Wave64)
     G3. Wave64 kernel correctness (ggml_split_attention + ggml_cuda_external warp64 reduction + greedy parity)
     G4. Memory transfer benchmark (H2D/D2H pinned hipHostMalloc + ARGUS_DECODE_PROFILE=2 telemetry)
@@ -119,17 +119,17 @@ run_remote_validation() {
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
   cmake --build "${workdir}/build-argus" --target llama-server -j"$(nproc)"
 
-  echo "=== [G2b] Build ARGUS Rust CLI (argus) ==="
-  (cd "${workdir}/repo/rust" && cargo build --release -p argus-cli)
+  echo "=== [G2b] Build Zwaan Rust CLI (zwaan) ==="
+  (cd "${workdir}/repo/rust" && cargo build --release -p zwaan-cli)
 
   local stock_bin="${workdir}/build-stock/bin/llama-server"
   local argus_bin="${workdir}/build-argus/bin/llama-server"
-  local argus_cli="${workdir}/repo/rust/target/release/argus"
+  local zwaan_cli="${workdir}/repo/rust/target/release/zwaan"
 
-  echo "=== [G1b] argus doctor & plan check ==="
-  "${argus_cli}" doctor --json > "${outdir}/argus_doctor.json" || true
+  echo "=== [G1b] zwaan doctor & plan check ==="
+  "${zwaan_cli}" doctor --json > "${outdir}/zwaan_doctor.json" || true
   if [[ -f "${MODEL_SPEC}" ]]; then
-    "${argus_cli}" plan --model "${MODEL_SPEC}" --device rocm --num-ctx "${NUM_CTX}" --json > "${outdir}/argus_plan_r3.json"
+    "${zwaan_cli}" plan --model "${MODEL_SPEC}" --device rocm --num-ctx "${NUM_CTX}" --json > "${outdir}/zwaan_plan_r3.json"
   fi
 
   echo "=== [G3..G6] Running ROCm Validation Matrix (Python stdlib runner) ==="
@@ -218,13 +218,13 @@ PYEOF
 }
 
 if [[ "$LOCAL_MODE" -eq 1 ]]; then
-  WORK_LOCAL="/tmp/argus-rocm-val"
+  WORK_LOCAL="/tmp/zwaan-rocm-val"
   mkdir -p "${WORK_LOCAL}"
   ln -sfn "${REPO_ROOT}" "${WORK_LOCAL}/repo"
   run_remote_validation "${WORK_LOCAL}" "${OUT_LOCAL}"
 else
   mkdir -p "${OUT_LOCAL}"
-  TAR_TMP="$(mktemp /tmp/argus-rocm-src.XXXXXX.tar.gz)"
+  TAR_TMP="$(mktemp /tmp/zwaan-rocm-src.XXXXXX.tar.gz)"
   trap 'rm -f "${TAR_TMP}"' EXIT
   tar -czf "${TAR_TMP}" -C "${REPO_ROOT}" \
     argus_cache/csrc integrations/llama.cpp/argus.patch \
@@ -233,9 +233,10 @@ else
   # shellcheck disable=SC2086
   ssh ${SSH_OPTS} "${SSH_TARGET}" "mkdir -p ${REMOTE_DIR}/repo ${REMOTE_DIR}/out"
   # shellcheck disable=SC2086
-  scp ${SSH_OPTS} "${TAR_TMP}" "${SSH_TARGET}:${REMOTE_DIR}/argus-src.tar.gz"
+  scp ${SSH_OPTS} "${TAR_TMP}" "${SSH_TARGET}:${REMOTE_DIR}/zwaan-src.tar.gz"
+  rm -f "${TAR_TMP}"
   # shellcheck disable=SC2086
-  ssh ${SSH_OPTS} "${SSH_TARGET}" "tar -xzf ${REMOTE_DIR}/argus-src.tar.gz -C ${REMOTE_DIR}/repo && bash ${REMOTE_DIR}/repo/scripts/rocm_headless_bench.sh --local --model '${MODEL_SPEC}' --mtp-model '${MTP_SPEC}' --amdgpu-targets '${AMDGPU_TARGETS}' --ctx '${NUM_CTX}' --long-ctx '${LONG_CTX}' --out-dir ${REMOTE_DIR}/out"
+  ssh ${SSH_OPTS} "${SSH_TARGET}" "tar -xzf ${REMOTE_DIR}/zwaan-src.tar.gz -C ${REMOTE_DIR}/repo && bash ${REMOTE_DIR}/repo/scripts/rocm_headless_bench.sh --local --model '${MODEL_SPEC}' --mtp-model '${MTP_SPEC}' --amdgpu-targets '${AMDGPU_TARGETS}' --ctx '${NUM_CTX}' --long-ctx '${LONG_CTX}' --out-dir ${REMOTE_DIR}/out"
   # shellcheck disable=SC2086
   scp -r ${SSH_OPTS} "${SSH_TARGET}:${REMOTE_DIR}/out/." "${OUT_LOCAL}/"
   echo "Pulled ROCm validation artifacts to ${OUT_LOCAL}"
