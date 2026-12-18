@@ -1,0 +1,41 @@
+# Release Drafter v8 configuration. Categories reuse existing labels only.
+# The draft uses a placeholder tag on purpose: the maintainer sets the real
+# `vX.Y.Z[-alpha.N]` tag when publishing, and publish-pypi.yml rejects tags that
+# do not match the package versions.
+name-template: "Unreleased changes (draft)"
+tag-template: "unreleased-draft"
+prerelease: true
+include-pre-releases: true
+
+# Dependencies first so Dependabot bumps (which also carry `area: build-ci`) group here.
+categories:
+  - title: "Dependencies"
+    collapse-after: 5
+    labels: ["dependencies"]
+  - title: "Native engine"
+    labels: ["area: native-engine", "area: gguf-loader", "area: kv-cache", "area: tokenizer", "area: memory-planner", "area: c-abi"]
+  - title: "Backends"
+    labels: ["area: cuda", "area: rocm", "area: cpu", "area: vulkan", "area: reference-adapter"]
+  - title: "Control plane, CLI, and Python SDK"
+    labels: ["area: rust-control-plane", "area: python-sdk"]
+  - title: "Bug fixes"
+    labels: ["type: bug"]
+  - title: "Performance"
+    labels: ["type: perf"]
+  - title: "Security"
+    labels: ["type: security"]
+  - title: "Documentation"
+    labels: ["type: docs"]
+  - title: "Build, CI, and packaging"
+    labels: ["area: build-ci", "area: benchmarks"]
+
+exclude-labels: ["invalid", "duplicate", "wontfix"]
+change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
+change-title-escapes: '\<*_&'
+no-changes-template: "- No user-visible changes yet."
+
+template: |
+  > Draft maintained by Release Drafter. Review every entry before publishing;
+  > benchmark claims need model, hardware, quantization, and baseline revision.
+
+  $CHANGES
