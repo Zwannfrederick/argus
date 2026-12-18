@@ -1,17 +1,17 @@
 use std::path::Path;
 
-use argus_core::calibration::{
+use serde::Serialize;
+use zwaan_core::calibration::{
     build_calibration_key_for_config, resolve_calibration_store_path, CalibrationStore,
 };
-use argus_core::command::{
-    default_argus_llama_server, inspect_binary_backends, resolve_llama_server_binary,
+use zwaan_core::command::{
+    default_ref_llama_server, inspect_binary_backends, resolve_llama_server_binary,
 };
-use argus_core::config::ArgusConfig;
-use argus_core::gguf::inspect_gguf_layout;
-use argus_core::hw_discovery::{discover_hardware_profile, HardwareProfile};
-use argus_core::lora::verify_lora_compatibility;
-use argus_core::telemetry::collect_host_telemetry;
-use serde::Serialize;
+use zwaan_core::config::ZwaanConfig;
+use zwaan_core::gguf::inspect_gguf_layout;
+use zwaan_core::hw_discovery::{discover_hardware_profile, HardwareProfile};
+use zwaan_core::lora::verify_lora_compatibility;
+use zwaan_core::telemetry::collect_host_telemetry;
 
 #[derive(Debug, Serialize)]
 pub struct DoctorCheck {
@@ -24,7 +24,7 @@ pub struct DoctorCheck {
 pub struct DoctorReport {
     pub ok: bool,
     pub checks: Vec<DoctorCheck>,
-    pub telemetry: argus_core::telemetry::HostTelemetry,
+    pub telemetry: zwaan_core::telemetry::HostTelemetry,
     pub hardware_profile: HardwareProfile,
 }
 
@@ -38,7 +38,7 @@ pub fn run_doctor(
     let mut all_ok = true;
 
     // 1. Config check
-    let cfg = match ArgusConfig::load_or_default(cfg_path) {
+    let cfg = match ZwaanConfig::load_or_default(cfg_path) {
         Ok(c) => {
             checks.push(DoctorCheck {
                 name: "config".into(),
@@ -176,7 +176,7 @@ pub fn run_doctor(
     let explicit_bin = cfg.as_ref().and_then(|c| c.llama_server_bin.as_deref());
     let bin = resolve_llama_server_binary(explicit_bin, repo_root);
     let bin_path = Path::new(&bin);
-    let expected_argus = default_argus_llama_server(repo_root);
+    let expected_argus = default_ref_llama_server(repo_root);
     let has_bin = bin_path.is_file()
         || std::process::Command::new(&bin)
             .arg("--version")
@@ -191,7 +191,7 @@ pub fn run_doctor(
         status: if has_bin { "ok" } else { "fail" }.into(),
         detail: format!(
             "{bin} (found={has_bin}, backends={:?}, libargus={}, lazy_mode={})",
-            bin_info.compiled_backends, bin_info.has_libargus, bin_info.supports_lazy_mode
+            bin_info.compiled_backends, bin_info.has_ref_extensions, bin_info.supports_lazy_mode
         ),
     });
 

@@ -3,16 +3,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use argus_core::config::{ArgusConfig, LoraScaleEntry, AUTO_NUM_CTX, VRAM_PROFILES};
-use argus_core::gguf::GgufLayout;
-use argus_core::hw_discovery::{discover_hardware_profile, HardwareProfile};
-use argus_core::lora::{plan_multi_lora_scales, MultiLoraPlanRequest};
-use argus_core::model_registry::{
-    default_model_scan_dirs, list_local_models_with_inspector, match_mmproj_for_model,
-};
-use argus_core::telemetry::{
-    collect_host_telemetry, detect_cpu_features, GpuTelemetry, HostTelemetry,
-};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
@@ -24,6 +14,16 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{watch, Mutex, RwLock, Semaphore};
 use tracing::{error, info, warn};
+use zwaan_core::config::{LoraScaleEntry, ZwaanConfig, AUTO_NUM_CTX, VRAM_PROFILES};
+use zwaan_core::gguf::GgufLayout;
+use zwaan_core::hw_discovery::{discover_hardware_profile, HardwareProfile};
+use zwaan_core::lora::{plan_multi_lora_scales, MultiLoraPlanRequest};
+use zwaan_core::model_registry::{
+    default_model_scan_dirs, list_local_models_with_inspector, match_mmproj_for_model,
+};
+use zwaan_core::telemetry::{
+    collect_host_telemetry, detect_cpu_features, GpuTelemetry, HostTelemetry,
+};
 
 use crate::api_ops::{api_get_loras, api_profile, api_profile_reset, api_set_loras};
 use crate::cache::MetadataCache;
@@ -38,7 +38,7 @@ use crate::supervisor::{
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
-    pub config: ArgusConfig,
+    pub config: ZwaanConfig,
     pub config_path: PathBuf,
     pub runtime_dir: PathBuf,
     pub repo_root: Option<PathBuf>,
@@ -50,7 +50,7 @@ pub struct DaemonOptions {
 
 #[derive(Clone)]
 pub struct AppState {
-    pub config: Arc<RwLock<ArgusConfig>>,
+    pub config: Arc<RwLock<ZwaanConfig>>,
     pub config_path: PathBuf,
     pub repo_root: Option<PathBuf>,
     pub upstream_v1: String,
@@ -79,7 +79,7 @@ impl AppState {
         let (cancel_tx, _) = watch::channel(0u64);
         let initial_tel = HostTelemetry {
             gpu: GpuTelemetry::cpu_only(),
-            ram: argus_core::telemetry::read_ram_metrics(),
+            ram: zwaan_core::telemetry::read_ram_metrics(),
             cpu: detect_cpu_features(),
         };
         let is_inprocess = opts.config.engine_mode == "inprocess";
@@ -88,8 +88,8 @@ impl AppState {
             opts.runtime_dir,
             opts.repo_root.clone(),
         );
-        let eng_impl = argus_core::engine::EngineImplementation::parse(&opts.config.engine_backend)
-            .unwrap_or(argus_core::engine::EngineImplementation::Reference);
+        let eng_impl = zwaan_core::engine::EngineImplementation::parse(&opts.config.engine_backend)
+            .unwrap_or(zwaan_core::engine::EngineImplementation::Reference);
         let inprocess =
             is_inprocess.then(|| Arc::new(InProcessRuntime::with_implementation(eng_impl)));
         let mut client_builder =
@@ -132,7 +132,7 @@ impl AppState {
         }
         let owned = path.to_path_buf();
         let parsed = tokio::task::spawn_blocking(move || {
-            argus_core::gguf::inspect_gguf_layout(&owned, false).ok()
+            zwaan_core::gguf::inspect_gguf_layout(&owned, false).ok()
         })
         .await
         .ok()
@@ -276,9 +276,9 @@ async fn api_auth_middleware(
 
 async fn engine_index() -> Json<Value> {
     Json(json!({
-        "engine": "argus",
+        "engine": "zwaan",
         "service": "zwaand",
-        "version": argus_core::VERSION,
+        "version": zwaan_core::VERSION,
         "openai_base": "/v1",
         "health": "/health"
     }))
@@ -347,9 +347,9 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "status": "ok",
         "service": "zwaand",
-        "version": argus_core::VERSION,
+        "version": zwaan_core::VERSION,
         "engine_mode": engine_mode,
-        "upstream": if state.inprocess.is_some() { "inprocess://libargus_engine".to_string() } else { state.upstream_v1.clone() },
+        "upstream": if state.inprocess.is_some() { "inprocess://libzwaan_engine".to_string() } else { state.upstream_v1.clone() },
         "busy": busy,
     }))
 }
@@ -473,7 +473,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
     let mut n_ctx: Option<Value> = None;
     let mut n_layers: usize = 0;
     let mut vision_enabled = false;
-    let mut argus_tel: Option<Value> = None;
+    let mut engine_tel: Option<Value> = None;
     let mut loras: Vec<Value> = Vec::new();
     let mut inspected_layout: Option<GgufLayout> = None;
 
@@ -489,7 +489,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
         }
         n_layers = ist.n_layers.max(0) as usize;
         if let Some(etel) = rt.telemetry_snapshot().await {
-            argus_tel = Some(json!(etel));
+            engine_tel = Some(json!(etel));
         }
         state.backend_healthy.store(backend_ok, Ordering::Relaxed);
     } else if let Ok(hr) = state
@@ -538,7 +538,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     if let Some(a) = pdata.get("argus").filter(|v| v.is_object()) {
-                        argus_tel = Some(a.clone());
+                        engine_tel = Some(a.clone());
                     }
                     if !model_path.is_empty() && Path::new(&model_path).is_file() {
                         if let Some(layout) = state.cached_gguf_layout(Path::new(&model_path)).await
@@ -625,7 +625,7 @@ async fn api_status(State(state): State<AppState>) -> Json<Value> {
         "n_layers": n_layers,
         "vision_enabled": vision_enabled,
         "vram_profile": cfg.vram_profile,
-        "argus": argus_tel,
+        "zwaan": engine_tel,
         "model_capabilities": model_caps_json,
         "hardware_profile": hw_summary,
         "calibrated": sup.calibrated,
@@ -651,7 +651,7 @@ async fn api_models(State(state): State<AppState>) -> Json<Value> {
             if let Some(hit) = cache.blocking_read().peek_fresh_gguf(p) {
                 return Some(hit);
             }
-            let parsed = argus_core::gguf::inspect_gguf_layout(p, false).ok()?;
+            let parsed = zwaan_core::gguf::inspect_gguf_layout(p, false).ok()?;
             cache.blocking_write().insert_gguf(p, parsed.clone());
             Some(parsed)
         })

@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{ArgusError, Result};
+use crate::error::{Result, ZwaanError};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_GATEWAY_PORT: u16 = 8090;
@@ -156,7 +156,7 @@ impl LoraScaleEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ArgusConfig {
+pub struct ZwaanConfig {
     pub schema_version: u32,
     pub host: String,
     pub port: u16,
@@ -254,7 +254,7 @@ pub struct ArgusConfig {
     pub engine_backend: String,
 }
 
-impl Default for ArgusConfig {
+impl Default for ZwaanConfig {
     fn default() -> Self {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
@@ -400,22 +400,22 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Validate a filesystem path string against NUL/control characters and flag injection.
 pub fn validate_safe_path_str(raw: &str, label: &str, forbid_parent_dir: bool) -> Result<()> {
     if raw.is_empty() {
-        return Err(ArgusError::Validation(format!("{label} must not be empty")));
+        return Err(ZwaanError::Validation(format!("{label} must not be empty")));
     }
     if raw.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f) {
-        return Err(ArgusError::Validation(format!(
+        return Err(ZwaanError::Validation(format!(
             "{label} contains control characters"
         )));
     }
     if raw.starts_with('-') {
-        return Err(ArgusError::Validation(format!(
+        return Err(ZwaanError::Validation(format!(
             "{label} must not start with '-'"
         )));
     }
     if forbid_parent_dir {
         for comp in Path::new(raw).components() {
             if matches!(comp, Component::ParentDir) {
-                return Err(ArgusError::Validation(format!(
+                return Err(ZwaanError::Validation(format!(
                     "{label} must not contain '..' path traversal"
                 )));
             }
@@ -424,7 +424,7 @@ pub fn validate_safe_path_str(raw: &str, label: &str, forbid_parent_dir: bool) -
     Ok(())
 }
 
-impl ArgusConfig {
+impl ZwaanConfig {
     pub fn uses_auto_memory_config(&self) -> bool {
         self.num_ctx == AUTO_NUM_CTX || self.kv_cache_type == "auto"
     }
@@ -439,7 +439,7 @@ impl ArgusConfig {
             cfg.schema_version = 1;
         }
         if cfg.schema_version > CONFIG_SCHEMA_VERSION {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "config schema_version {} is newer than supported {}",
                 cfg.schema_version, CONFIG_SCHEMA_VERSION
             )));
@@ -452,30 +452,30 @@ impl ArgusConfig {
         if self.kv_cache_type != "auto"
             && !LLAMA_KV_CACHE_TYPES.contains(&self.kv_cache_type.as_str())
         {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "kv_cache_type must be auto or one of {}; got {:?}",
                 LLAMA_KV_CACHE_TYPES.join(", "),
                 self.kv_cache_type
             )));
         }
         if !VRAM_PROFILES.contains(&self.vram_profile.as_str()) {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "vram_profile must be one of {}; got {:?}",
                 VRAM_PROFILES.join(", "),
                 self.vram_profile
             )));
         }
         if self.port == 0 || self.llama_server_port == 0 {
-            return Err(ArgusError::InvalidConfig("ports must be 1..=65535".into()));
+            return Err(ZwaanError::InvalidConfig("ports must be 1..=65535".into()));
         }
         if self.port == self.llama_server_port {
-            return Err(ArgusError::InvalidConfig(
+            return Err(ZwaanError::InvalidConfig(
                 "gateway port and llama_server_port must differ".into(),
             ));
         }
         if !is_loopback_host(&self.host) {
             if !self.allow_remote {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "binding non-loopback host {:?} requires allow_remote=true",
                     self.host
                 )));
@@ -486,7 +486,7 @@ impl ArgusConfig {
                 .map(|t| t.trim().len() < 16)
                 .unwrap_or(true)
             {
-                return Err(ArgusError::InvalidConfig(
+                return Err(ZwaanError::InvalidConfig(
                     "remote access requires api_token with at least 16 characters".into(),
                 ));
             }
@@ -513,37 +513,37 @@ impl ArgusConfig {
                 let (p, s) = entry.as_pair();
                 validate_safe_path_str(p, "lora_scales[].path", false)?;
                 if !s.is_finite() || !(0.0..=10.0).contains(&s) {
-                    return Err(ArgusError::InvalidConfig(format!(
+                    return Err(ZwaanError::InvalidConfig(format!(
                         "invalid LoRA scale {s} for {p:?}"
                     )));
                 }
             }
         }
         if self.telemetry_poll_secs == 0 || self.telemetry_poll_secs > 300 {
-            return Err(ArgusError::InvalidConfig(
+            return Err(ZwaanError::InvalidConfig(
                 "telemetry_poll_secs must be in 1..=300".into(),
             ));
         }
         if self.max_queue_depth == 0 || self.max_queue_depth > 64 {
-            return Err(ArgusError::InvalidConfig(
+            return Err(ZwaanError::InvalidConfig(
                 "max_queue_depth must be in 1..=64".into(),
             ));
         }
         if self.request_timeout_secs < 5 || self.request_timeout_secs > 7200 {
-            return Err(ArgusError::InvalidConfig(
+            return Err(ZwaanError::InvalidConfig(
                 "request_timeout_secs must be in 5..=7200".into(),
             ));
         }
         if let Some(res) = self.vram_reserve_mib {
             if !res.is_finite() || res < 0.0 {
-                return Err(ArgusError::InvalidConfig(
+                return Err(ZwaanError::InvalidConfig(
                     "vram_reserve_mib must be a non-negative finite number".into(),
                 ));
             }
         }
         if let Some(ub) = self.ubatch_size {
             if !(32..=4096).contains(&ub) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "ubatch_size must be in 32..=4096; got {ub}"
                 )));
             }
@@ -552,28 +552,28 @@ impl ArgusConfig {
             validate_safe_path_str(vd, "voc_dir", false)?;
         }
         if self.decode_profile > 2 {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "decode_profile must be 0, 1, or 2; got {}",
                 self.decode_profile
             )));
         }
         if let Some(ut) = self.p3_unrepack_threads {
             if !(1..=64).contains(&ut) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "p3_unrepack_threads must be in 1..=64; got {ut}"
                 )));
             }
         }
         if let Some(ref dk) = self.dynamic_k_policy {
             if !DYNAMIC_K_POLICIES.contains(&dk.as_str()) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "dynamic_k_policy must be one of {}; got {dk:?}",
                     DYNAMIC_K_POLICIES.join(", ")
                 )));
             }
         }
         if !DEVICE_MODES.contains(&self.device_mode.as_str()) {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "device_mode must be one of {}; got {:?}",
                 DEVICE_MODES.join(", "),
                 self.device_mode
@@ -584,7 +584,7 @@ impl ArgusConfig {
         }
         if let Some(ref lm) = self.lazy_mode {
             if !LAZY_MODES.contains(&lm.as_str()) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "lazy_mode must be one of {}; got {lm:?}",
                     LAZY_MODES.join(", ")
                 )));
@@ -592,27 +592,27 @@ impl ArgusConfig {
         }
         if let Some(cm) = self.p3_chunk_mib {
             if !(1..=16).contains(&cm) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "p3_chunk_mib must be in 1..=16; got {cm}"
                 )));
             }
         }
         if let Some(ngl) = self.n_gpu_layers {
             if !(-1..=1024).contains(&ngl) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "n_gpu_layers must be in -1..=1024; got {ngl}"
                 )));
             }
         }
         if !TUNING_MODES.contains(&self.tuning_mode.as_str()) {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "tuning_mode must be one of {}; got {:?}",
                 TUNING_MODES.join(", "),
                 self.tuning_mode
             )));
         }
         if !QUALITY_MODES.contains(&self.quality_mode.as_str()) {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "quality_mode must be one of {}; got {:?}",
                 QUALITY_MODES.join(", "),
                 self.quality_mode
@@ -620,7 +620,7 @@ impl ArgusConfig {
         }
         if let Some(ref np) = self.numa_policy {
             if !NUMA_POLICIES.contains(&np.as_str()) {
-                return Err(ArgusError::InvalidConfig(format!(
+                return Err(ZwaanError::InvalidConfig(format!(
                     "numa_policy must be one of {}; got {np:?}",
                     NUMA_POLICIES.join(", ")
                 )));
@@ -630,21 +630,21 @@ impl ArgusConfig {
             validate_safe_path_str(cs, "calibration_store_path", false)?;
         }
         if !ENGINE_MODES.contains(&self.engine_mode.as_str()) {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "engine_mode must be one of {}; got {:?}",
                 ENGINE_MODES.join(", "),
                 self.engine_mode
             )));
         }
         if !ENGINE_BACKENDS.contains(&self.engine_backend.as_str()) {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "engine_backend must be one of {}; got {:?}",
                 ENGINE_BACKENDS.join(", "),
                 self.engine_backend
             )));
         }
         if self.engine_mode == "subprocess" && self.engine_backend == "native" {
-            return Err(ArgusError::InvalidConfig(
+            return Err(ZwaanError::InvalidConfig(
                 "engine_backend=\"native\" requires engine_mode=\"inprocess\" (subprocess transport spawns llama-server; no silent fallback)"
                     .into(),
             ));
@@ -678,7 +678,7 @@ impl ArgusConfig {
             match raw.to_ascii_lowercase().as_str() {
                 "1" | "true" | "on" => Ok(true),
                 "0" | "false" | "off" => Ok(false),
-                _ => Err(ArgusError::InvalidConfig(format!(
+                _ => Err(ZwaanError::InvalidConfig(format!(
                     "{name} must be 0/1/true/false/on/off; got {raw:?}"
                 ))),
             }
@@ -690,11 +690,11 @@ impl ArgusConfig {
         if let Some(v) = non_empty("PORT") {
             self.port = v
                 .parse::<u16>()
-                .map_err(|_| ArgusError::InvalidConfig(format!("invalid ZWAAN_PORT: {v:?}")))?;
+                .map_err(|_| ZwaanError::InvalidConfig(format!("invalid ZWAAN_PORT: {v:?}")))?;
         }
         if let Some(v) = non_empty("BACKEND_PORT") {
             self.llama_server_port = v.parse::<u16>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ZWAAN_BACKEND_PORT: {v:?}"))
+                ZwaanError::InvalidConfig(format!("invalid ZWAAN_BACKEND_PORT: {v:?}"))
             })?;
         }
         if let Some(v) = non_empty("ALLOW_REMOTE") {
@@ -704,7 +704,7 @@ impl ArgusConfig {
             self.api_token = Some(v);
         }
         if let Some(v) = non_empty("NUM_CTX") {
-            self.num_ctx = parse_num_ctx(&v).map_err(ArgusError::InvalidConfig)?;
+            self.num_ctx = parse_num_ctx(&v).map_err(ZwaanError::InvalidConfig)?;
         }
         if let Some(v) = non_empty("KV_CACHE_TYPE") {
             self.kv_cache_type = v;
@@ -720,7 +720,7 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("UBATCH_SIZE") {
             self.ubatch_size = Some(v.parse::<u32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ZWAAN_UBATCH_SIZE: {v:?}"))
+                ZwaanError::InvalidConfig(format!("invalid ZWAAN_UBATCH_SIZE: {v:?}"))
             })?);
         }
         if let Some(v) = non_empty("VOC_DIR") {
@@ -731,12 +731,12 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("DECODE_PROFILE") {
             self.decode_profile = v.parse::<u8>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ZWAAN_DECODE_PROFILE: {v:?}"))
+                ZwaanError::InvalidConfig(format!("invalid ZWAAN_DECODE_PROFILE: {v:?}"))
             })?;
         }
         if let Some(v) = non_empty("P3_UNREPACK_THREADS") {
             self.p3_unrepack_threads = Some(v.parse::<u32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ZWAAN_P3_UNREPACK_THREADS: {v:?}"))
+                ZwaanError::InvalidConfig(format!("invalid ZWAAN_P3_UNREPACK_THREADS: {v:?}"))
             })?);
         }
         if let Some(v) = non_empty("P3_COALESCE") {
@@ -759,12 +759,12 @@ impl ArgusConfig {
         }
         if let Some(v) = non_empty("P3_CHUNK_MIB") {
             self.p3_chunk_mib = Some(v.parse::<u32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ZWAAN_P3_CHUNK_MIB: {v:?}"))
+                ZwaanError::InvalidConfig(format!("invalid ZWAAN_P3_CHUNK_MIB: {v:?}"))
             })?);
         }
         if let Some(v) = non_empty("N_GPU_LAYERS") {
             self.n_gpu_layers = Some(v.parse::<i32>().map_err(|_| {
-                ArgusError::InvalidConfig(format!("invalid ZWAAN_N_GPU_LAYERS: {v:?}"))
+                ZwaanError::InvalidConfig(format!("invalid ZWAAN_N_GPU_LAYERS: {v:?}"))
             })?);
         }
         if let Some(v) = non_empty("VISION_ENABLED") {

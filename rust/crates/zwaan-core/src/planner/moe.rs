@@ -118,8 +118,11 @@ fn fit_gpu_moe_layers(
 /// Heterogeneous & Full-GPU MoE placement across all VRAM regimes (R1..R4).
 pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> PlacementPlan {
     let caps = &layout.capabilities;
-    let exec_caps =
-        BackendExecutionCaps::resolve(req.backend_kind, req.has_libargus, req.is_unified_memory);
+    let exec_caps = BackendExecutionCaps::resolve(
+        req.backend_kind,
+        req.has_ref_extensions,
+        req.is_unified_memory,
+    );
     let reserve = resolve_reserve_mib(req);
     let is_looped = layout.loop_count > 1 || caps.requires_conservative_ubatch();
     let moe_layers = layout.moe_layers_mib.as_slice();
@@ -218,7 +221,7 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
             p3_enabled: false,
             p3_buffers: 0,
             p3_chunk_mib: None,
-            use_libargus_auto: false,
+            use_libauto_policy: false,
             embeddings_only: false,
             default_pooling: None,
             load_mode: Some("mmap".into()),
@@ -487,7 +490,7 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
     let base_vram = base_vram_no_mmproj + mmproj_used;
     let idle_vram = base_vram + gpu_moe_spent + mtp_moe_vram;
     let peak_prefill_vram = idle_vram + p3_extra_vram;
-    let use_libargus_auto = exec_caps.supports_s1_kv_tier && (!use_kv_offload || p3_active);
+    let use_libauto_policy = exec_caps.supports_s1_kv_tier && (!use_kv_offload || p3_active);
 
     PlacementPlan {
         mode: PlacementMode::HeteroMoe,
@@ -525,7 +528,7 @@ pub fn plan_hetero_moe(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> P
         p3_chunk_mib: p3_active
             .then(|| resolve_p3_chunk_mib(req.pcie_max_bw_gbs))
             .flatten(),
-        use_libargus_auto,
+        use_libauto_policy,
         embeddings_only: false,
         default_pooling: None,
         load_mode,

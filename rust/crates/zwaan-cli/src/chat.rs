@@ -318,18 +318,18 @@ pub async fn run_chat(opts: ChatOptions) -> i32 {
     0
 }
 
-/// Direct one-shot in-process chat via `include/argus_engine.h` (spawns zero `llama-server` subprocesses).
+/// Direct one-shot in-process chat via `include/zwaan_engine.h` (spawns zero `llama-server` subprocesses).
 pub fn run_chat_inprocess(
-    cfg: &argus_core::config::ArgusConfig,
-    implementation: argus_core::engine::EngineImplementation,
+    cfg: &zwaan_core::config::ZwaanConfig,
+    implementation: zwaan_core::engine::EngineImplementation,
     model_path: Option<std::path::PathBuf>,
     prompt: Vec<String>,
     system: Option<String>,
     temperature: f32,
     max_tokens: u32,
 ) -> i32 {
-    use argus_core::config::AUTO_NUM_CTX;
-    use argus_core::engine::{
+    use zwaan_core::config::AUTO_NUM_CTX;
+    use zwaan_core::engine::{
         ChatMessage, ContextParams, EngineParams, KvDtype, ModelParams, NativeEngine,
         SamplingParams, StreamTextFilter,
     };
@@ -364,12 +364,12 @@ pub fn run_chat_inprocess(
         .is_some_and(|c| !c.backend_name.eq_ignore_ascii_case("cpu"))
         || engine_devices
             .iter()
-            .any(|d| d.device_kind != argus_core::engine::DeviceKind::Cpu);
+            .any(|d| d.device_kind != zwaan_core::engine::DeviceKind::Cpu);
 
     let mut plan_cfg = cfg.clone();
     plan_cfg.llama_server_model = Some(path.to_string_lossy().into_owned());
-    let tel = argus_core::telemetry::collect_host_telemetry(true);
-    let launch_plan = argus_core::command::plan_llama_server_launch(
+    let tel = zwaan_core::telemetry::collect_host_telemetry(true);
+    let launch_plan = zwaan_core::command::plan_llama_server_launch(
         &plan_cfg,
         &tel.gpu,
         tel.ram.as_ref().map(|r| r.available_mib),
@@ -427,11 +427,11 @@ pub fn run_chat_inprocess(
         .map(|e| e.kv_cache_type.as_str())
         .unwrap_or(cfg.kv_cache_type.as_str());
     // Native alpha.1 keeps Q4_0 KV experimental (never default from legacy v2 config).
-    let kv = if implementation == argus_core::engine::EngineImplementation::Native
-        && eff_kv.eq_ignore_ascii_case(argus_core::config::DEFAULT_KV_CACHE_TYPE)
+    let kv = if implementation == zwaan_core::engine::EngineImplementation::Native
+        && eff_kv.eq_ignore_ascii_case(zwaan_core::config::DEFAULT_KV_CACHE_TYPE)
         && cfg
             .kv_cache_type
-            .eq_ignore_ascii_case(argus_core::config::DEFAULT_KV_CACHE_TYPE)
+            .eq_ignore_ascii_case(zwaan_core::config::DEFAULT_KV_CACHE_TYPE)
     {
         KvDtype::F16
     } else {
@@ -448,7 +448,7 @@ pub fn run_chat_inprocess(
         });
     let eff_ctx = if !engine_has_gpu
         && eff_ctx > 4096
-        && cfg.num_ctx == argus_core::config::DEFAULT_NUM_CTX
+        && cfg.num_ctx == zwaan_core::config::DEFAULT_NUM_CTX
     {
         4096
     } else {

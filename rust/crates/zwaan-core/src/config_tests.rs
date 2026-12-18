@@ -3,16 +3,16 @@ use tempfile::TempDir;
 
 #[test]
 fn auto_memory_settings_are_opt_in_and_round_trip() {
-    let legacy: ArgusConfig = serde_json::from_str("{}").unwrap();
+    let legacy: ZwaanConfig = serde_json::from_str("{}").unwrap();
     assert!(!legacy.uses_auto_memory_config());
     assert_eq!(legacy.num_ctx, DEFAULT_NUM_CTX);
     assert_eq!(legacy.kv_cache_type, "q4_0");
-    let explicit: ArgusConfig =
+    let explicit: ZwaanConfig =
         serde_json::from_str(r#"{"num_ctx":0,"kv_cache_type":"f32"}"#).unwrap();
     assert!(!explicit.uses_auto_memory_config());
     assert_eq!(serde_json::to_value(&explicit).unwrap()["num_ctx"], 0);
 
-    let mut automatic: ArgusConfig =
+    let mut automatic: ZwaanConfig =
         serde_json::from_str(r#"{"num_ctx":"auto","kv_cache_type":"auto"}"#).unwrap();
     automatic.validate().unwrap();
     assert!(automatic.uses_auto_memory_config());
@@ -37,7 +37,7 @@ fn upgrades_v1_config_and_saves_atomically() {
     )
     .unwrap();
 
-    let cfg = ArgusConfig::load_or_default(&path).unwrap();
+    let cfg = ZwaanConfig::load_or_default(&path).unwrap();
     assert_eq!(cfg.num_ctx, 32768);
     assert_eq!(cfg.vram_profile, "balanced");
     assert_eq!(
@@ -49,13 +49,13 @@ fn upgrades_v1_config_and_saves_atomically() {
     );
 
     cfg.save_atomic(&path).unwrap();
-    let reloaded = ArgusConfig::load_or_default(&path).unwrap();
+    let reloaded = ZwaanConfig::load_or_default(&path).unwrap();
     assert_eq!(reloaded.schema_version, CONFIG_SCHEMA_VERSION);
 }
 
 #[test]
 fn rejects_unsafe_remote_bind_and_bad_inputs() {
-    let mut cfg = ArgusConfig {
+    let mut cfg = ZwaanConfig {
         host: "0.0.0.0".into(),
         ..Default::default()
     };
@@ -76,14 +76,14 @@ fn rejects_unsafe_remote_bind_and_bad_inputs() {
     assert!(validate_safe_path_str("/tmp/bad\0path", "model", true).is_err());
 
     // Transport vs engine implementation orthogonality (zero silent fallback).
-    let nat_sub = ArgusConfig {
+    let nat_sub = ZwaanConfig {
         engine_mode: "subprocess".into(),
         engine_backend: "native".into(),
         ..Default::default()
     };
     assert!(nat_sub.validate().is_err());
 
-    let nat_inp = ArgusConfig {
+    let nat_inp = ZwaanConfig {
         engine_mode: "inprocess".into(),
         engine_backend: "native".into(),
         ..Default::default()
@@ -105,7 +105,7 @@ fn rejects_unsafe_remote_bind_and_bad_inputs() {
 
 #[test]
 fn env_overrides_precedence_and_validation() {
-    let mut cfg = ArgusConfig {
+    let mut cfg = ZwaanConfig {
         num_ctx: 16384,
         kv_cache_type: "q8_0".into(),
         ..Default::default()
@@ -135,25 +135,25 @@ fn env_overrides_precedence_and_validation() {
     assert_eq!(cfg.p3_coalesce, Some(false));
     assert_eq!(cfg.dynamic_k_policy.as_deref(), Some("balanced"));
 
-    let mut bad = ArgusConfig::default();
+    let mut bad = ZwaanConfig::default();
     assert!(bad
         .apply_env_lookup(|k| (k == "ARGUS_DECODE_PROFILE").then(|| "9".into()))
         .is_err());
-    let mut bad2 = ArgusConfig::default();
+    let mut bad2 = ZwaanConfig::default();
     assert!(bad2
         .apply_env_lookup(|k| (k == "ARGUS_DYNAMIC_K_POLICY").then(|| "turbo".into()))
         .is_err());
-    let mut bad3 = ArgusConfig::default();
+    let mut bad3 = ZwaanConfig::default();
     assert!(bad3
         .apply_env_lookup(|k| (k == "ARGUS_UBATCH_SIZE").then(|| "8".into()))
         .is_err());
-    let mut bad4 = ArgusConfig::default();
+    let mut bad4 = ZwaanConfig::default();
     assert!(bad4
         .apply_env_lookup(|k| (k == "ARGUS_CUDA_GRAPH_EXT").then(|| "maybe".into()))
         .is_err());
 
     // ZWAAN_* takes precedence over legacy ARGUS_*; legacy runtime dir reused without moving.
-    let mut zcfg = ArgusConfig::default();
+    let mut zcfg = ZwaanConfig::default();
     let zenv = std::collections::HashMap::from([
         ("ZWAAN_PORT", "9090"),
         ("ARGUS_PORT", "8099"),

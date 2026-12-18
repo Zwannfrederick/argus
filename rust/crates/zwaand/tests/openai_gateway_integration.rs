@@ -5,8 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use argus_core::config::ArgusConfig;
-use argusd::{build_router, AppState, DaemonOptions};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
@@ -17,6 +15,8 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 use tokio_stream::wrappers::ReceiverStream;
+use zwaan_core::config::ZwaanConfig;
+use zwaand::{build_router, AppState, DaemonOptions};
 
 #[derive(Clone)]
 struct MockOaiUpstream {
@@ -59,7 +59,7 @@ async fn spawn_mock_oai(slow_delay_ms: u64) -> (SocketAddr, MockOaiUpstream) {
                     "data": [{
                         "id": "gemma-4-26B_q4_0-it",
                         "object": "model",
-                        "owned_by": "argus"
+                        "owned_by": "zwaan"
                     }]
                 }))
             }),
@@ -218,7 +218,7 @@ async fn spawn_gw(opts: DaemonOptions) -> (SocketAddr, AppState) {
 async fn openai_v1_endpoints_validation_usage_tools_and_isolation() {
     let tmp = TempDir::new().unwrap();
     let (up_addr, up) = spawn_mock_oai(0).await;
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         api_token: Some("oai_secret_token_xyz".into()),
         ..Default::default()
     };
@@ -329,7 +329,7 @@ async fn openai_v1_endpoints_validation_usage_tools_and_isolation() {
             "stop": ["\n\n"],
             "seed": 42,
             "max_completion_tokens": 64,
-            "argus_routing": "fast",
+            "zwaan_routing": "fast",
             "lora_id": 0
         }))
         .send()
@@ -408,7 +408,7 @@ async fn openai_v1_endpoints_validation_usage_tools_and_isolation() {
 async fn openai_backpressure_cancellation_and_internal_backend_key_isolation() {
     let tmp = TempDir::new().unwrap();
     let (up_addr, _up) = spawn_mock_oai(60).await;
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         max_queue_depth: 1,
         ..Default::default()
     };
@@ -481,7 +481,7 @@ async fn openai_backpressure_cancellation_and_internal_backend_key_isolation() {
         b"GGUF\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
     )
     .unwrap();
-    let mcfg = ArgusConfig {
+    let mcfg = ZwaanConfig {
         llama_server_bin: Some(fake_bin.to_string_lossy().into_owned()),
         llama_server_model: Some(model_a.to_string_lossy().into_owned()),
         ..Default::default()
@@ -503,9 +503,9 @@ async fn openai_backpressure_cancellation_and_internal_backend_key_isolation() {
         .to_string();
     assert_eq!(key.len(), 64);
 
-    let plan = argus_core::command::plan_llama_server_launch(
+    let plan = zwaan_core::command::plan_llama_server_launch(
         &mcfg,
-        &argus_core::telemetry::GpuTelemetry::cpu_only(),
+        &zwaan_core::telemetry::GpuTelemetry::cpu_only(),
         Some(16384.0),
         None,
     )
@@ -578,7 +578,7 @@ async fn non_moe_model_rejects_moe_params_with_http_400_and_reports_capabilities
     write_synthetic_dense_gguf(&dense_model);
 
     let (up_addr, up) = spawn_mock_oai(0).await;
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_model: Some(dense_model.to_string_lossy().into_owned()),
         ..Default::default()
     };

@@ -1,4 +1,4 @@
-//! OpenAI-compatible `/v1/*` gateway route handlers and SSE/JSON relay for `argusd`.
+//! OpenAI-compatible `/v1/*` gateway route handlers and SSE/JSON relay for `zwaand`.
 
 use std::convert::Infallible;
 use std::path::Path;
@@ -19,12 +19,13 @@ use crate::api::AppState;
 use crate::chat_proxy::{build_layer_k_profile, resolve_lora_isolation, ActiveRequestGuard};
 pub use crate::openai_validate::openai_error;
 use crate::openai_validate::{
-    ensure_usage_object, reject_unknown_keys, validate_argus_routing_and_k,
-    validate_model_architecture_params, validate_response_format, validate_single_slot_n,
-    validate_stream_options, CHAT_ALLOWED_KEYS, COMPLETIONS_ALLOWED_KEYS, EMBEDDINGS_ALLOWED_KEYS,
+    ensure_usage_object, reject_unknown_keys, validate_model_architecture_params,
+    validate_response_format, validate_single_slot_n, validate_stream_options,
+    validate_zwaan_routing_and_k, CHAT_ALLOWED_KEYS, COMPLETIONS_ALLOWED_KEYS,
+    EMBEDDINGS_ALLOWED_KEYS,
 };
 
-async fn apply_argus_extensions_and_isolation(
+async fn apply_zwaan_extensions_and_isolation(
     state: &AppState,
     payload: &mut Map<String, Value>,
     allow_voc: bool,
@@ -40,7 +41,8 @@ async fn apply_argus_extensions_and_isolation(
     }
 
     let routing = payload
-        .remove("argus_routing")
+        .remove("zwaan_routing")
+        .or_else(|| payload.remove("argus_routing"))
         .and_then(|v| v.as_str().map(ToOwned::to_owned));
     let explicit_think = payload.remove("enable_thinking").and_then(|v| v.as_bool());
     let think_k = payload
@@ -182,7 +184,7 @@ async fn resolve_active_model_entries(state: &AppState) -> Vec<Value> {
                 "id": st.model_name,
                 "object": "model",
                 "created": created,
-                "owned_by": "argus",
+                "owned_by": "zwaan",
                 "meta": {
                     "engine_mode": "inprocess",
                     "n_ctx": st.n_ctx,
@@ -225,7 +227,7 @@ async fn resolve_active_model_entries(state: &AppState) -> Vec<Value> {
                                 }
                             }
                             obj.entry("object").or_insert_with(|| json!("model"));
-                            obj.entry("owned_by").or_insert_with(|| json!("argus"));
+                            obj.entry("owned_by").or_insert_with(|| json!("zwaan"));
                             obj.entry("created").or_insert_with(|| json!(created));
                         }
                     }
@@ -249,7 +251,7 @@ async fn resolve_active_model_entries(state: &AppState) -> Vec<Value> {
                     .get("model_path")
                     .or_else(|| p.get("model_alias"))
                     .and_then(|v| v.as_str())
-                    .unwrap_or("argus-local");
+                    .unwrap_or("zwaan-local");
                 let id = Path::new(mp)
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -263,7 +265,7 @@ async fn resolve_active_model_entries(state: &AppState) -> Vec<Value> {
                     "id": id,
                     "object": "model",
                     "created": created,
-                    "owned_by": "argus",
+                    "owned_by": "zwaan",
                     "meta": { "n_ctx": n_ctx, "model_path": mp }
                 })];
             }
@@ -280,7 +282,7 @@ async fn resolve_active_model_entries(state: &AppState) -> Vec<Value> {
             "id": id,
             "object": "model",
             "created": created,
-            "owned_by": "argus",
+            "owned_by": "zwaan",
         })];
     }
     Vec::new()
@@ -331,7 +333,7 @@ async fn forward_openai_json_or_sse(
         let _guard = ActiveRequestGuard(state.active_requests.clone());
 
         if let Some(allow_voc) = apply_isolation {
-            apply_argus_extensions_and_isolation(&state, &mut payload, allow_voc).await;
+            apply_zwaan_extensions_and_isolation(&state, &mut payload, allow_voc).await;
         }
 
         let mut cancel_rx = cancel_rx;
@@ -405,7 +407,7 @@ async fn forward_openai_json_or_sse(
         let _guard = ActiveRequestGuard(state.active_requests.clone());
 
         if let Some(allow_voc) = apply_isolation {
-            apply_argus_extensions_and_isolation(&state, &mut payload, allow_voc).await;
+            apply_zwaan_extensions_and_isolation(&state, &mut payload, allow_voc).await;
         }
 
         let run = relay_openai_sse(
@@ -485,8 +487,8 @@ async fn relay_openai_sse(
     let mut saw_usage = false;
     let mut saw_done = false;
     let mut last_timings: Option<Value> = None;
-    let mut last_id = "chatcmpl-argus".to_string();
-    let mut last_model = "argus-local".to_string();
+    let mut last_id = "chatcmpl-zwaan".to_string();
+    let mut last_model = "zwaan-local".to_string();
 
     loop {
         if *cancel_rx.borrow() != cancel_epoch || tx.is_closed() {
@@ -611,7 +613,7 @@ pub async fn v1_chat_completions(
     if let Err(resp) = validate_response_format(&obj) {
         return resp;
     }
-    if let Err(resp) = validate_argus_routing_and_k(&obj) {
+    if let Err(resp) = validate_zwaan_routing_and_k(&obj) {
         return resp;
     }
     if let Some(layout) = state.active_model_layout().await {
@@ -682,7 +684,7 @@ pub async fn v1_completions(State(state): State<AppState>, Json(body): Json<Valu
     if let Err(resp) = validate_single_slot_n(&obj, "/v1/completions") {
         return resp;
     }
-    if let Err(resp) = validate_argus_routing_and_k(&obj) {
+    if let Err(resp) = validate_zwaan_routing_and_k(&obj) {
         return resp;
     }
     if let Some(layout) = state.active_model_layout().await {
@@ -761,7 +763,7 @@ pub async fn v1_embeddings(State(state): State<AppState>, Json(body): Json<Value
             );
         }
     }
-    if let Err(resp) = validate_argus_routing_and_k(&obj) {
+    if let Err(resp) = validate_zwaan_routing_and_k(&obj) {
         return resp;
     }
     if let Some(layout) = state.active_model_layout().await {

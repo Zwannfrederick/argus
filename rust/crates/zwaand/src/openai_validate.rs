@@ -31,7 +31,8 @@ pub const CHAT_ALLOWED_KEYS: &[&str] = &[
     "reasoning_effort",
     "n",
     "user",
-    // Documented ARGUS extensions
+    // Documented Zwaan extensions ("argus_routing" retained as compatibility alias)
+    "zwaan_routing",
     "argus_routing",
     "moe_top_k",
     "moe_top_k_layers",
@@ -63,7 +64,8 @@ pub const COMPLETIONS_ALLOWED_KEYS: &[&str] = &[
     "n",
     "best_of",
     "user",
-    // Documented ARGUS extensions
+    // Documented Zwaan extensions ("argus_routing" retained as compatibility alias)
+    "zwaan_routing",
     "argus_routing",
     "moe_top_k",
     "moe_top_k_layers",
@@ -77,7 +79,7 @@ pub const EMBEDDINGS_ALLOWED_KEYS: &[&str] = &[
     "input",
     "encoding_format",
     "user",
-    // Documented ARGUS extensions
+    // Documented Zwaan extensions
     "preserve_kv",
     "moe_top_k",
     "moe_top_k_layers",
@@ -230,15 +232,24 @@ pub fn validate_response_format(obj: &Map<String, Value>) -> Result<(), Response
     }
 }
 
-pub fn validate_argus_routing_and_k(obj: &Map<String, Value>) -> Result<(), Response> {
-    if let Some(r) = obj.get("argus_routing").filter(|v| !v.is_null()) {
+pub fn validate_zwaan_routing_and_k(obj: &Map<String, Value>) -> Result<(), Response> {
+    let routing_key = if obj.contains_key("zwaan_routing") {
+        "zwaan_routing"
+    } else {
+        "argus_routing"
+    };
+    if let Some(r) = obj
+        .get("zwaan_routing")
+        .or_else(|| obj.get("argus_routing"))
+        .filter(|v| !v.is_null())
+    {
         let Some(rs) = r.as_str() else {
             return Err(openai_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 "invalid_type",
-                Some("argus_routing"),
-                "'argus_routing' must be a string",
+                Some(routing_key),
+                format!("'{routing_key}' must be a string"),
             ));
         };
         if !matches!(rs, "fast" | "balanced" | "deep" | "hourglass" | "auto") {
@@ -246,9 +257,9 @@ pub fn validate_argus_routing_and_k(obj: &Map<String, Value>) -> Result<(), Resp
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 "unsupported_parameter",
-                Some("argus_routing"),
+                Some(routing_key),
                 format!(
-                    "Unsupported argus_routing '{rs}' (allowed: fast, balanced, deep, hourglass, auto)"
+                    "Unsupported {routing_key} '{rs}' (allowed: fast, balanced, deep, hourglass, auto)"
                 ),
             ));
         }
@@ -310,15 +321,24 @@ pub fn validate_model_architecture_params(
             ),
         ));
     }
-    if let Some(route) = obj.get("argus_routing").and_then(|v| v.as_str()) {
+    let route_key = if obj.contains_key("zwaan_routing") {
+        "zwaan_routing"
+    } else {
+        "argus_routing"
+    };
+    if let Some(route) = obj
+        .get("zwaan_routing")
+        .or_else(|| obj.get("argus_routing"))
+        .and_then(|v| v.as_str())
+    {
         if matches!(route, "fast" | "balanced" | "deep" | "hourglass") {
             return Err(openai_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 "unsupported_for_model_architecture",
-                Some("argus_routing"),
+                Some(route_key),
                 format!(
-                    "'argus_routing={route}' selects MoE expert Top-K and is unsupported on '{arch_class}' models"
+                    "'{route_key}={route}' selects MoE expert Top-K and is unsupported on '{arch_class}' models"
                 ),
             ));
         }

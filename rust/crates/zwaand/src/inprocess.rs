@@ -1,8 +1,8 @@
-//! In-process native inference runtime for `argusd --engine inprocess`.
+//! In-process native inference runtime for `zwaand --engine inprocess`.
 //!
-//! Calls `libargus_engine` directly via `argus_core::engine` without spawning `llama-server`.
-//! Safety note: in-process execution shares the `argusd` process address space with CUDA/GGML;
-//! `libargus_engine` enforces a C++ exception firewall, but cannot isolate native driver
+//! Calls `libzwaan_engine` directly via `zwaan_core::engine` without spawning `llama-server`.
+//! Safety note: in-process execution shares the `zwaand` process address space with CUDA/GGML;
+//! `libzwaan_engine` enforces a C++ exception firewall, but cannot isolate native driver
 //! segfaults (`--engine subprocess` remains the default until parity & soak gates complete).
 
 use std::path::{Path, PathBuf};
@@ -11,25 +11,25 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
-use argus_core::command::{default_cpu_threads, plan_llama_server_launch};
-use argus_core::config::{ArgusConfig, AUTO_NUM_CTX};
-use argus_core::engine::ffi::ARGUS_CAP_P3_LAYER_MAJOR;
-use argus_core::engine::{
+use futures_util::Stream;
+use tokio::sync::{mpsc, Mutex as AsyncMutex, RwLock};
+use tokio_stream::wrappers::ReceiverStream;
+use tracing::{info, warn};
+use zwaan_core::command::{default_cpu_threads, plan_llama_server_launch};
+use zwaan_core::config::{ZwaanConfig, AUTO_NUM_CTX};
+use zwaan_core::engine::ffi::ZWAAN_CAP_P3_LAYER_MAJOR;
+use zwaan_core::engine::{
     CancelToken, ChatMessage, ContextParams, EngineCapabilities, EngineError, EngineImplementation,
     EngineParams, EngineStatus, EngineTelemetry, KvDtype, LazyMode, LoadMode, ModelInfo,
     ModelParams, NativeContext, NativeEngine, NativeModel, PrefillMode, SamplingParams,
     StreamTextFilter,
 };
-use argus_core::hw_discovery::GpuBackendKind;
-use argus_core::planner::PlacementMode;
-use argus_core::telemetry::GpuTelemetry;
-use futures_util::Stream;
-use tokio::sync::{mpsc, Mutex as AsyncMutex, RwLock};
-use tokio_stream::wrappers::ReceiverStream;
-use tracing::{info, warn};
+use zwaan_core::hw_discovery::GpuBackendKind;
+use zwaan_core::planner::PlacementMode;
+use zwaan_core::telemetry::GpuTelemetry;
 
 /// Wraps a `ReceiverStream` so dropping it before natural completion (e.g. HTTP/SSE client
-/// disconnect) immediately fires `CancelToken::cancel()` -> native `argus_context_cancel()`.
+/// disconnect) immediately fires `CancelToken::cancel()` -> native `zwaan_context_cancel()`.
 pub struct CancelOnDropStream<T> {
     inner: ReceiverStream<T>,
     cancel: Option<CancelToken>,
@@ -209,7 +209,7 @@ impl InProcessRuntime {
 
     pub async fn load_from_config(
         &self,
-        cfg: &ArgusConfig,
+        cfg: &ZwaanConfig,
         gpu: &GpuTelemetry,
         free_ram_mib: Option<f64>,
         repo_root: Option<&Path>,
@@ -255,7 +255,7 @@ impl InProcessRuntime {
             let model_id = model_path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("argus-local")
+                .unwrap_or("zwaan-local")
                 .to_string();
             Ok::<_, String>((
                 LoadedModelState {
@@ -291,7 +291,7 @@ impl InProcessRuntime {
                     st.capabilities = Some(caps);
                 }
                 *self.loaded.lock().await = Some(loaded);
-                info!(summary = %summary, "in-process libargus_engine ready (no llama-server spawned)");
+                info!(summary = %summary, "in-process libzwaan_engine ready (no llama-server spawned)");
                 Ok(summary)
             }
             Err(err) => {
@@ -557,7 +557,7 @@ fn format_fallback_chat(msgs: &[ChatMessage]) -> String {
 }
 
 fn resolve_inprocess_params(
-    cfg: &ArgusConfig,
+    cfg: &ZwaanConfig,
     gpu: &GpuTelemetry,
     free_ram_mib: Option<f64>,
     repo_root: Option<&Path>,
@@ -637,7 +637,7 @@ fn resolve_inprocess_params(
             .ram_reserve
             .map(|g| u64::from(g) * 1_073_741_824)
             .unwrap_or(0),
-        argus_auto: true,
+        auto_policy: true,
         adaptive_mtp: cfg.adaptive_mtp,
         pci_bus_id,
         ..ContextParams::default()
@@ -659,7 +659,7 @@ fn resolve_inprocess_params(
         }
         cp.kv_offload = pl.kv_offload;
         cp.prefill_mode =
-            if pl.p3_enabled && (caps.capability_flags & ARGUS_CAP_P3_LAYER_MAJOR) != 0 {
+            if pl.p3_enabled && (caps.capability_flags & ZWAAN_CAP_P3_LAYER_MAJOR) != 0 {
                 PrefillMode::LayerMajorP3
             } else if pl.mode == PlacementMode::HeteroMoe && !pl.p3_enabled {
                 PrefillMode::BatchMajor

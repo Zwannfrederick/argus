@@ -1,4 +1,4 @@
-//! CLI argument definitions for the `argus` binary.
+//! CLI argument definitions for the `zwaan` binary.
 
 use std::path::PathBuf;
 
@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(
     name = "zwaan",
-    version = argus_core::VERSION,
+    version = zwaan_core::VERSION,
     about = "Zwaan Inference CLI (hardware-adaptive local LLM inference engine)"
 )]
 pub struct Cli {
@@ -21,7 +21,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Start Zwaan Inference daemon (`zwaand` / legacy `argusd`).
+    /// Start Zwaan Inference daemon (`zwaand` daemon).
     Start {
         #[arg(long)]
         model: Option<PathBuf>,
@@ -32,7 +32,7 @@ pub enum Commands {
         #[arg(long)]
         backend_port: Option<u16>,
         /// Context tokens (number) or memory-budgeted auto selection.
-        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
+        #[arg(long, value_parser = zwaan_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         #[arg(long)]
         kv_cache_type: Option<String>,
@@ -100,7 +100,7 @@ pub enum Commands {
         #[arg(long)]
         engine: Option<String>,
         /// Inference engine implementation (`reference` = libzwaan_engine [default], `native` = zero-libllama libzwaan_native_engine).
-        #[arg(long, env = "ARGUS_ENGINE_BACKEND")]
+        #[arg(long, env = "ZWAAN_ENGINE_BACKEND")]
         engine_backend: Option<String>,
     },
     /// Stop running Zwaan daemon and backend cleanly.
@@ -127,7 +127,7 @@ pub enum Commands {
         #[arg(long)]
         free_ram_mib: Option<f64>,
         /// Context tokens (number) or memory-budgeted auto selection.
-        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
+        #[arg(long, value_parser = zwaan_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         #[arg(long)]
         kv_cache_type: Option<String>,
@@ -173,7 +173,7 @@ pub enum Commands {
         #[arg(long, default_value = "exact")]
         quality_mode: String,
         /// Context tokens (number) or memory-budgeted auto selection.
-        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
+        #[arg(long, value_parser = zwaan_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         #[arg(long)]
         kv_cache_type: Option<String>,
@@ -194,7 +194,7 @@ pub enum Commands {
     Profile {
         #[arg(long)]
         url: Option<String>,
-        #[arg(long, env = "ARGUS_API_TOKEN")]
+        #[arg(long, env = "ZWAAN_API_TOKEN")]
         api_token: Option<String>,
         #[arg(long, default_value_t = false)]
         reset: bool,
@@ -207,7 +207,7 @@ pub enum Commands {
     Bench {
         #[arg(long)]
         url: Option<String>,
-        #[arg(long, env = "ARGUS_API_TOKEN")]
+        #[arg(long, env = "ZWAAN_API_TOKEN")]
         api_token: Option<String>,
         #[arg(long)]
         model: Option<PathBuf>,
@@ -224,7 +224,7 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         markdown: bool,
         /// Optional context tokens (number or `auto`) when `--share` launches a standalone server for `--model`.
-        #[arg(long, value_parser = argus_core::config::parse_num_ctx)]
+        #[arg(long, value_parser = zwaan_core::config::parse_num_ctx)]
         num_ctx: Option<u32>,
         /// Optional KV cache type (`f16`, `q8_0`, `q4_0`, or `auto`) when `--share` launches a standalone server for `--model`.
         #[arg(long)]
@@ -299,13 +299,13 @@ pub enum Commands {
         max_tokens: u32,
         #[arg(long)]
         url: Option<String>,
-        #[arg(long, env = "ARGUS_API_TOKEN")]
+        #[arg(long, env = "ZWAAN_API_TOKEN")]
         api_token: Option<String>,
         /// Execution engine transport (`subprocess` = talk to zwaand [default], `inprocess` = direct C ABI).
         #[arg(long)]
         engine: Option<String>,
         /// Inference engine implementation (`reference` = libzwaan_engine [default], `native` = zero-libllama libzwaan_native_engine).
-        #[arg(long, env = "ARGUS_ENGINE_BACKEND")]
+        #[arg(long, env = "ZWAAN_ENGINE_BACKEND")]
         engine_backend: Option<String>,
         /// Direct GGUF model path when using `zwaan chat --engine inprocess`.
         #[arg(long)]

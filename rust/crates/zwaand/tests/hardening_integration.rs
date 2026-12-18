@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use argus_core::config::ArgusConfig;
-use argusd::{build_router, AppState, DaemonOptions};
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
+use zwaan_core::config::ZwaanConfig;
+use zwaand::{build_router, AppState, DaemonOptions};
 
 fn minimal_gguf_bytes(block_count: u32, extra_pad: usize) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -108,7 +108,7 @@ async fn caches_hit_and_invalidate_on_file_update_lora_mutation_and_model_switch
 
     let (up_addr, upstream) = spawn_counting_upstream(model_a.clone()).await;
 
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_model: Some(model_a.to_string_lossy().into_owned()),
         llama_server_port: up_addr.port(),
         ..Default::default()
@@ -221,11 +221,11 @@ async fn caches_hit_and_invalidate_on_file_update_lora_mutation_and_model_switch
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn memory_fit_refusal_does_not_spawn_backend_process() {
-    use argus_core::hw_discovery::GpuBackendKind;
-    use argus_core::telemetry::GpuTelemetry;
-    use argusd::supervisor::{BackendState, ProcessSupervisor};
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+    use zwaan_core::hw_discovery::GpuBackendKind;
+    use zwaan_core::telemetry::GpuTelemetry;
+    use zwaand::supervisor::{BackendState, ProcessSupervisor};
 
     let tmp = TempDir::new().unwrap();
     let model = tmp.path().join("oversized.gguf");
@@ -262,7 +262,7 @@ async fn memory_fit_refusal_does_not_spawn_backend_process() {
     drop(sparse);
 
     let sup = ProcessSupervisor::new(true, tmp.path().join("runtime"), None);
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_model: Some(model.to_string_lossy().into_owned()),
         llama_server_bin: Some(fake_backend.to_string_lossy().into_owned()),
         memory_fit_preflight: true,
@@ -296,7 +296,7 @@ async fn memory_fit_refusal_does_not_spawn_backend_process() {
     );
 
     // Positive control: legacy configuration reaches the stub on the same fixture.
-    let legacy = ArgusConfig {
+    let legacy = ZwaanConfig {
         memory_fit_preflight: false,
         ..cfg
     };

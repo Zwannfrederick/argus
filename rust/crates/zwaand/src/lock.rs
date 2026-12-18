@@ -1,4 +1,4 @@
-//! Exclusive process singleton lock (`flock`) preventing concurrent `argusd` instances
+//! Exclusive process singleton lock (`flock`) preventing concurrent `zwaand` instances
 //! from racing over the same runtime directory, gateway port, or `llama-server` backend.
 
 use std::fs::{self, File, OpenOptions};
@@ -7,7 +7,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
-/// Guard holding an exclusive OS-level advisory lock on `<runtime_dir>/argusd.lock`.
+/// Guard holding an exclusive OS-level advisory lock on `<runtime_dir>/zwaand.lock`.
 /// Dropping this guard releases the lock automatically (including on process crash/SIGKILL).
 #[derive(Debug)]
 pub struct InstanceLock {
@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn exclusive_lock_blocks_second_acquire_until_dropped() {
         let tmp = TempDir::new().unwrap();
-        let lock_path = tmp.path().join("argusd.lock");
+        let lock_path = tmp.path().join("zwaand.lock");
 
         let first = InstanceLock::acquire(&lock_path).expect("first acquire must succeed");
         assert_eq!(first.path(), lock_path.as_path());

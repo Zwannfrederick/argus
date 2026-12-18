@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::config::LLAMA_KV_CACHE_TYPES;
-use crate::error::{ArgusError, Result};
+use crate::error::{Result, ZwaanError};
 use crate::gguf::inspect_gguf_layout;
 
 pub fn sanitize_spec_type(spec_type: Option<&str>, model_path: Option<&Path>) -> Option<String> {
@@ -135,7 +135,7 @@ fn format_scale_g(v: f64) -> String {
 /// Build validated `llama-server` argv vector for any supported model architecture & placement mode.
 pub fn build_llama_server_command(p: &ServerCommandParams<'_>) -> Result<Vec<String>> {
     if !LLAMA_KV_CACHE_TYPES.contains(&p.kv_cache_type) {
-        return Err(ArgusError::InvalidConfig(format!(
+        return Err(ZwaanError::InvalidConfig(format!(
             "kv_cache_type must be one of {}; got {:?}",
             LLAMA_KV_CACHE_TYPES.join(", "),
             p.kv_cache_type

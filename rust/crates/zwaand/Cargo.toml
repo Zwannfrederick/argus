@@ -1,5 +1,5 @@
 [package]
-name = "argusd"
+name = "zwaand"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ name = "zwaand"
 path = "src/main.rs"
 
 [dependencies]
-argus-core.workspace = true
+zwaan-core.workspace = true
 axum.workspace = true
 clap.workspace = true
 futures-util.workspace = true

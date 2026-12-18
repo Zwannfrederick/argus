@@ -7,13 +7,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use argus_core::command::{plan_llama_server_launch, BackendCapabilities, LaunchPlan};
-use argus_core::config::ArgusConfig;
-use argus_core::telemetry::GpuTelemetry;
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 use tokio::sync::{watch, Mutex, RwLock};
 use tracing::{error, info, warn};
+use zwaan_core::command::{plan_llama_server_launch, BackendCapabilities, LaunchPlan};
+use zwaan_core::config::ZwaanConfig;
+use zwaan_core::telemetry::GpuTelemetry;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -363,7 +363,7 @@ impl ProcessSupervisor {
     /// Launch (or restart) from a config; used both on startup and during crash recovery.
     pub async fn launch_from_config(
         &self,
-        cfg: &ArgusConfig,
+        cfg: &ZwaanConfig,
         gpu: &GpuTelemetry,
         free_ram_mib: Option<f64>,
         client: &reqwest::Client,
@@ -395,8 +395,8 @@ impl ProcessSupervisor {
     /// Background watchdog detecting unexpected child exits with exponential backoff & restart cap.
     pub fn spawn_watchdog(
         self: &Arc<Self>,
-        cfg: Arc<RwLock<ArgusConfig>>,
-        telemetry: Arc<RwLock<argus_core::telemetry::HostTelemetry>>,
+        cfg: Arc<RwLock<ZwaanConfig>>,
+        telemetry: Arc<RwLock<zwaan_core::telemetry::HostTelemetry>>,
         client: reqwest::Client,
         upstream_base: String,
         switch_lock: Arc<Mutex<()>>,
@@ -583,7 +583,7 @@ pub fn format_sse_event(event: &str, payload: &serde_json::Value) -> String {
 }
 
 pub fn ensure_valid_gguf_switch_path(raw: &str) -> Result<PathBuf, String> {
-    argus_core::config::validate_safe_path_str(raw, "model_path", true)
+    zwaan_core::config::validate_safe_path_str(raw, "model_path", true)
         .map_err(|e| e.to_string())?;
     let p = Path::new(raw);
     let canon = fs::canonicalize(p).map_err(|_| format!("Geçersiz GGUF dosyası: {raw}"))?;

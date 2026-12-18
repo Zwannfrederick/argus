@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
-use argus_core::command::plan_llama_server_launch;
-use argus_core::config::{ArgusConfig, P3BuffersSetting};
-use argus_core::gguf::inspect_gguf_layout;
-use argus_core::lora::verify_lora_compatibility;
-use argus_core::npz::inspect_npz_metadata;
-use argus_core::telemetry::{collect_host_telemetry, read_ram_metrics, GpuTelemetry};
-use argus_core::vram_planner::{plan_vram_budget, VramPlanRequest};
 use serde_json::json;
+use zwaan_core::command::plan_llama_server_launch;
+use zwaan_core::config::{P3BuffersSetting, ZwaanConfig};
+use zwaan_core::gguf::inspect_gguf_layout;
+use zwaan_core::lora::verify_lora_compatibility;
+use zwaan_core::npz::inspect_npz_metadata;
+use zwaan_core::telemetry::{collect_host_telemetry, read_ram_metrics, GpuTelemetry};
+use zwaan_core::vram_planner::{plan_vram_budget, VramPlanRequest};
 
 pub fn run_inspect(path: &Path, shapes: bool, base_model: Option<&Path>, as_json: bool) -> i32 {
     let is_npz = path
@@ -124,7 +124,7 @@ pub struct PlanArgs {
 }
 
 pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i32 {
-    let mut cfg = match ArgusConfig::load_or_default(cfg_path) {
+    let mut cfg = match ZwaanConfig::load_or_default(cfg_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Config hatası: {e}");
@@ -136,7 +136,7 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
         return 1;
     }
     if let Some(m) = args.model {
-        cfg.mmproj = argus_core::model_registry::match_mmproj_for_model(&m);
+        cfg.mmproj = zwaan_core::model_registry::match_mmproj_for_model(&m);
         cfg.llama_server_model = Some(m.to_string_lossy().into_owned());
     }
     if let Some(p) = args.vram_profile {
@@ -192,8 +192,8 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
 
     let gpu = if let Some(fv) = args.free_vram_mib {
         let sim_backend =
-            argus_core::hw_discovery::GpuBackendKind::parse_device_mode(&cfg.device_mode)
-                .unwrap_or(argus_core::hw_discovery::GpuBackendKind::Cuda);
+            zwaan_core::hw_discovery::GpuBackendKind::parse_device_mode(&cfg.device_mode)
+                .unwrap_or(zwaan_core::hw_discovery::GpuBackendKind::Cuda);
         GpuTelemetry::simulated(fv, sim_backend, false)
     } else {
         let allow_wake = !cfg.device_mode.eq_ignore_ascii_case("cpu");
@@ -207,7 +207,7 @@ pub fn run_plan(cfg_path: &Path, repo_root: Option<&Path>, args: PlanArgs) -> i3
     let budget = if cfg.uses_auto_memory_config() {
         match &launch {
             Ok(lp) => lp.budget_plan.clone().ok_or_else(|| {
-                argus_core::error::ArgusError::Validation(
+                zwaan_core::error::ZwaanError::Validation(
                     "auto plan did not produce a budget".into(),
                 )
             }),

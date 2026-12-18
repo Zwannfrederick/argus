@@ -1,13 +1,13 @@
-//! Integration tests for `argus_core::engine` Rust RAII bindings over `libargus_engine.so`.
+//! Integration tests for `zwaan_core::engine` Rust RAII bindings over `libargus_engine.so`.
 //! Run live GPU tests with:
-//!   ARGUS_LIVE_MODEL=scratch/models/gemma-4-E4B-it-Q4_K_M.gguf \
-//!     cargo test -p argus-core --test native_engine_live -- --nocapture
+//!   ZWAAN_LIVE_MODEL=scratch/models/gemma-4-E4B-it-Q4_K_M.gguf \
+//!     cargo test -p zwaan-core --test native_engine_live -- --nocapture
 
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use argus_core::engine::{
+use zwaan_core::engine::{
     ChatMessage, ContextParams, EngineError, EngineParams, EngineStatus, KvDtype, ModelParams,
     NativeContext, NativeEngine, PrefillMode, SamplingParams,
 };
@@ -33,15 +33,15 @@ fn native_context_is_send_and_not_sync() {
 
 #[test]
 fn live_native_engine_lifecycle_cancel_and_concurrency() {
-    let Some(model_path) = std::env::var_os("ARGUS_LIVE_MODEL").map(PathBuf::from) else {
-        eprintln!("skipping live Rust native engine test (set ARGUS_LIVE_MODEL to run)");
+    let Some(model_path) = std::env::var_os("ZWAAN_LIVE_MODEL").map(PathBuf::from) else {
+        eprintln!("skipping live Rust native engine test (set ZWAAN_LIVE_MODEL to run)");
         return;
     };
-    let ngl: i32 = std::env::var("ARGUS_LIVE_NGL")
+    let ngl: i32 = std::env::var("ZWAAN_LIVE_NGL")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
-    let ncmoe: i32 = std::env::var("ARGUS_LIVE_NCMOE")
+    let ncmoe: i32 = std::env::var("ZWAAN_LIVE_NCMOE")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
@@ -222,22 +222,22 @@ fn live_native_engine_lifecycle_cancel_and_concurrency() {
 }
 
 /// G2.8 Permanent Regressions & Thread-Migration Safety:
-/// 1. RTLD_LOCAL TLS propagation (argus_auto + kv_offload=false activates S1/K1 inside libllama.so).
+/// 1. RTLD_LOCAL TLS propagation (auto_policy + kv_offload=false activates S1/K1 inside libllama.so).
 /// 2. Gemma-4 32K SWA bounded KV allocation (cp.swa_full = false; no 3.4 GiB over-allocation).
 /// 3. NativeContext: Send + !Sync cross-thread migration (Create on T1 -> perturb TLS & execute/cancel/
 ///    rollback/telemetry on T2 -> Drop on T4 with 0 VRAM leak and bit-exact greedy parity).
 /// 4. CancelToken / context Drop race stress + borrowed logits generation monotonicity + repeated load/unload.
 #[test]
 fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
-    let Some(model_path) = std::env::var_os("ARGUS_LIVE_MODEL").map(PathBuf::from) else {
-        eprintln!("skipping G2.8 live regressions (set ARGUS_LIVE_MODEL to run)");
+    let Some(model_path) = std::env::var_os("ZWAAN_LIVE_MODEL").map(PathBuf::from) else {
+        eprintln!("skipping G2.8 live regressions (set ZWAAN_LIVE_MODEL to run)");
         return;
     };
-    let ngl: i32 = std::env::var("ARGUS_LIVE_NGL")
+    let ngl: i32 = std::env::var("ZWAAN_LIVE_NGL")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
-    let ncmoe: i32 = std::env::var("ARGUS_LIVE_NCMOE")
+    let ncmoe: i32 = std::env::var("ZWAAN_LIVE_NCMOE")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
@@ -290,8 +290,8 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
     assert!(toks.len() >= 8);
 
     // 2. Regression: RTLD_LOCAL TLS propagation across libargus_engine.so -> libllama.so
-    // Opening via Rust libloading uses RTLD_LOCAL; with argus_auto=true and kv_offload=false (-nkvo),
-    // libllama.so MUST receive ArgusConfig and register S1/K1 KV cells (kv_total_cells > 0).
+    // Opening via Rust libloading uses RTLD_LOCAL; with auto_policy=true and kv_offload=false (-nkvo),
+    // libllama.so MUST receive ZwaanConfig and register S1/K1 KV cells (kv_total_cells > 0).
     {
         let cp_s1 = ContextParams {
             n_ctx: 1024,
@@ -302,7 +302,7 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
             kv_offload: false,
             kv_type_k: KvDtype::Q8_0,
             kv_type_v: KvDtype::Q8_0,
-            argus_auto: true,
+            auto_policy: true,
             prefill_mode: PrefillMode::BatchMajor,
             pci_bus_id: gpu_pci.clone(),
             ..ContextParams::default()
@@ -312,7 +312,7 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         let tel_s1 = ctx_s1.telemetry().expect("S1 telemetry");
         assert!(
             tel_s1.kv_total_cells > 0,
-            "RTLD_LOCAL TLS regression: argus_auto=true + kv_offload=false did not reach libllama (kv_total_cells=0)"
+            "RTLD_LOCAL TLS regression: auto_policy=true + kv_offload=false did not reach libllama (kv_total_cells=0)"
         );
     }
 
@@ -328,7 +328,7 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
             kv_offload: true,
             kv_type_k: KvDtype::Q8_0,
             kv_type_v: KvDtype::Q8_0,
-            argus_auto: true,
+            auto_policy: true,
             prefill_mode: PrefillMode::BatchMajor,
             pci_bus_id: gpu_pci.clone(),
             ..ContextParams::default()
@@ -364,7 +364,7 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         kv_offload: true,
         kv_type_k: KvDtype::Q8_0,
         kv_type_v: KvDtype::Q8_0,
-        argus_auto: true,
+        auto_policy: true,
         prefill_mode: PrefillMode::LayerMajorP3,
         pci_bus_id: gpu_pci.clone(),
         ..ContextParams::default()
@@ -401,14 +401,14 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
     let m_t2 = model.clone();
     let toks_t2 = toks.clone();
     let migrated_for_drop = thread::spawn(move || {
-        // Perturb T2 TLS with opposite config (argus_auto=false, BatchMajor, no PCI)
+        // Perturb T2 TLS with opposite config (auto_policy=false, BatchMajor, no PCI)
         {
             let cp_noise = ContextParams {
                 n_ctx: 256,
                 n_batch: 256,
                 n_ubatch: 128,
                 kv_offload: true,
-                argus_auto: false,
+                auto_policy: false,
                 prefill_mode: PrefillMode::BatchMajor,
                 pci_bus_id: None,
                 ..ContextParams::default()
@@ -504,7 +504,7 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
         n_batch: 256,
         n_ubatch: 128,
         kv_offload: true,
-        argus_auto: false,
+        auto_policy: false,
         prefill_mode: PrefillMode::BatchMajor,
         ..ContextParams::default()
     };
@@ -524,13 +524,13 @@ fn g28_regressions_thread_migration_tls_swa_and_cancel_race() {
 
 #[test]
 fn g3_native_engine_end_to_end_zero_libllama() {
-    use argus_core::engine::EngineImplementation;
+    use zwaan_core::engine::EngineImplementation;
 
     let Ok(model_path) =
-        std::env::var("ZWAAN_G3_NATIVE_MODEL").or_else(|_| std::env::var("ARGUS_G3_NATIVE_MODEL"))
+        std::env::var("ZWAAN_G3_NATIVE_MODEL").or_else(|_| std::env::var("ZWAAN_G3_NATIVE_MODEL"))
     else {
         eprintln!(
-            "[SKIP] Set ZWAAN_G3_NATIVE_MODEL (or ARGUS_G3_NATIVE_MODEL) to run G3 M8 zero-libllama Rust live test"
+            "[SKIP] Set ZWAAN_G3_NATIVE_MODEL (or ZWAAN_G3_NATIVE_MODEL) to run G3 M8 zero-libllama Rust live test"
         );
         return;
     };
@@ -557,7 +557,7 @@ fn g3_native_engine_end_to_end_zero_libllama() {
     );
 
     // 2. Unsupported architecture must return EngineStatus::Unsupported (zero silent fallback)
-    if let Ok(other_model) = std::env::var("ARGUS_G3_UNSUPPORTED_MODEL") {
+    if let Ok(other_model) = std::env::var("ZWAAN_G3_UNSUPPORTED_MODEL") {
         let err = engine
             .load_model(Path::new(&other_model), &ModelParams::default())
             .err()

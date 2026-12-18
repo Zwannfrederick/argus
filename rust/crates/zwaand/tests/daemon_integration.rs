@@ -5,9 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use argus_core::config::ArgusConfig;
-use argusd::supervisor::BackendState;
-use argusd::{build_router, AppState, DaemonOptions};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
@@ -17,6 +14,9 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 use tokio_stream::wrappers::ReceiverStream;
+use zwaan_core::config::ZwaanConfig;
+use zwaand::supervisor::BackendState;
+use zwaand::{build_router, AppState, DaemonOptions};
 
 #[derive(Clone)]
 struct MockUpstreamState {
@@ -143,7 +143,7 @@ async fn spawn_mock_upstream(slow_delay_ms: u64) -> (SocketAddr, MockUpstreamSta
     (addr, st)
 }
 
-async fn spawn_argusd(opts: DaemonOptions) -> (SocketAddr, AppState) {
+async fn spawn_zwaand(opts: DaemonOptions) -> (SocketAddr, AppState) {
     let state = AppState::new(opts);
     let app = build_router(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -158,12 +158,12 @@ async fn spawn_argusd(opts: DaemonOptions) -> (SocketAddr, AppState) {
 async fn sse_chat_lora_isolation_kv_invalidation_and_engine_index() {
     let tmp = TempDir::new().unwrap();
     let (up_addr, up_state) = spawn_mock_upstream(0).await;
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         api_token: Some("super_secret_token_123456".into()),
         ..Default::default()
     };
 
-    let (gw_addr, _gw_state) = spawn_argusd(DaemonOptions {
+    let (gw_addr, _gw_state) = spawn_zwaand(DaemonOptions {
         config: cfg,
         config_path: tmp.path().join("config.json"),
         runtime_dir: tmp.path().to_path_buf(),
@@ -182,7 +182,7 @@ async fn sse_chat_lora_isolation_kv_invalidation_and_engine_index() {
     let idx = client.get(format!("{base}/")).send().await.unwrap();
     assert_eq!(idx.status(), StatusCode::OK);
     let idx_val: Value = idx.json().await.unwrap();
-    assert_eq!(idx_val["engine"], "argus");
+    assert_eq!(idx_val["engine"], "zwaan");
     assert_eq!(idx_val["openai_base"], "/v1");
 
     // 2. Auth enforcement on /api/*
@@ -205,7 +205,7 @@ async fn sse_chat_lora_isolation_kv_invalidation_and_engine_index() {
     let status_val: Value = status.json().await.unwrap();
     assert_eq!(status_val["backend_ok"], true);
     assert_eq!(status_val["vram_profile"], "balanced");
-    assert_eq!(status_val["argus"]["p3_buffers_active"], 2);
+    assert_eq!(status_val["zwaan"]["p3_buffers_active"], 2);
 
     // 3. Per-request lora_id=0 (KAT)
     let r1 = client
@@ -273,12 +273,12 @@ async fn sse_chat_lora_isolation_kv_invalidation_and_engine_index() {
 async fn backpressure_queue_limit_and_stop_cancellation() {
     let tmp = TempDir::new().unwrap();
     let (up_addr, _) = spawn_mock_upstream(120).await;
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         max_queue_depth: 1,
         ..Default::default()
     };
 
-    let (gw_addr, _) = spawn_argusd(DaemonOptions {
+    let (gw_addr, _) = spawn_zwaand(DaemonOptions {
         config: cfg,
         config_path: tmp.path().join("config.json"),
         runtime_dir: tmp.path().to_path_buf(),
@@ -355,7 +355,7 @@ async fn managed_switch_rollback_and_crash_backoff_limit() {
     .unwrap();
 
     let cfg_path = tmp.path().join("config.json");
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_bin: Some(failing_bin.to_string_lossy().into_owned()),
         llama_server_model: Some(model_a.to_string_lossy().into_owned()),
         max_restarts: 2,
@@ -365,7 +365,7 @@ async fn managed_switch_rollback_and_crash_backoff_limit() {
     };
     cfg.save_atomic(&cfg_path).unwrap();
 
-    let (gw_addr, gw_state) = spawn_argusd(DaemonOptions {
+    let (gw_addr, gw_state) = spawn_zwaand(DaemonOptions {
         config: cfg.clone(),
         config_path: cfg_path.clone(),
         runtime_dir: tmp.path().to_path_buf(),
@@ -387,7 +387,7 @@ async fn managed_switch_rollback_and_crash_backoff_limit() {
         .unwrap();
     assert_eq!(sw.status(), StatusCode::BAD_GATEWAY);
 
-    let restored = ArgusConfig::load_or_default(&cfg_path).unwrap();
+    let restored = ZwaanConfig::load_or_default(&cfg_path).unwrap();
     assert_eq!(
         restored.llama_server_model.as_deref(),
         Some(model_a.to_string_lossy().as_ref())
@@ -402,9 +402,9 @@ async fn managed_switch_rollback_and_crash_backoff_limit() {
         gw_state.upstream_base.clone(),
         gw_state.switch_lock.clone(),
     );
-    let plan = argus_core::command::plan_llama_server_launch(
+    let plan = zwaan_core::command::plan_llama_server_launch(
         &cfg,
-        &argus_core::telemetry::GpuTelemetry::cpu_only(),
+        &zwaan_core::telemetry::GpuTelemetry::cpu_only(),
         Some(16384.0),
         None,
     )

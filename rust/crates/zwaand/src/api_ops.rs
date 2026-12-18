@@ -85,7 +85,7 @@ pub(crate) async fn api_profile(State(state): State<AppState>) -> Response {
             Json(json!({
                 "engine_mode": "inprocess",
                 "model_path": st.model_path,
-                "argus": etel,
+                "zwaan": etel,
                 "expert_stats": Value::Null,
                 "gpu": tel.gpu,
                 "ram": tel.ram,
@@ -132,7 +132,7 @@ pub(crate) async fn api_profile(State(state): State<AppState>) -> Response {
         StatusCode::OK,
         Json(json!({
             "model_path": props.get("model_path").cloned().unwrap_or(Value::Null),
-            "argus": props.get("argus").cloned().unwrap_or(Value::Null),
+            "zwaan": props.get("argus").cloned().unwrap_or(Value::Null),
             "expert_stats": expert_stats,
             "gpu": tel.gpu,
             "ram": tel.ram,
@@ -166,10 +166,10 @@ pub(crate) async fn api_profile_reset(
     {
         Ok(r) if r.status().is_success() => {
             let v = r.json::<Value>().await.unwrap_or_else(|_| json!({}));
-            let argus = v.get("argus").cloned();
+            let zwaan = v.get("argus").cloned();
             (
                 StatusCode::OK,
-                Json(json!({ "ok": true, "argus": argus, "response": v })),
+                Json(json!({ "ok": true, "zwaan": zwaan, "response": v })),
             )
                 .into_response()
         }

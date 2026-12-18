@@ -1,4 +1,4 @@
-//! Native `argus bench` command: architecture-aware reproducible throughput, TTFT,
+//! Native `zwaan bench` command: architecture-aware reproducible throughput, TTFT,
 //! embeddings, P3 prefill sweep, greedy parity, thermal/swap/PCIe telemetry, and Level-1/2
 //! profiler benchmark runner (zero Python required).
 
@@ -7,16 +7,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use argus_core::gguf::inspect_gguf_layout;
-use argus_core::hw_discovery::discover_hardware_profile;
-use argus_core::p3_profiles::{
-    build_p3_fingerprint, default_p3_profiles_path, P3CalibrationProfile, P3ProfileStore,
-};
-use argus_core::telemetry::collect_host_telemetry;
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use zwaan_core::gguf::inspect_gguf_layout;
+use zwaan_core::hw_discovery::discover_hardware_profile;
+use zwaan_core::p3_profiles::{
+    build_p3_fingerprint, default_p3_profiles_path, P3CalibrationProfile, P3ProfileStore,
+};
+use zwaan_core::telemetry::collect_host_telemetry;
 
 use crate::profile::{fetch_remote_profile, reset_remote_profile};
 use crate::tuner::read_swap_used_mib;
@@ -409,7 +409,7 @@ async fn detect_target_arch_flags(
             );
         }
     }
-    // Try querying /api/status from argusd if running behind gateway
+    // Try querying /api/status from zwaand if running behind gateway
     let mut req = client
         .get(format!("{}/api/status", opts.url.trim_end_matches('/')))
         .timeout(Duration::from_millis(1500));
@@ -456,10 +456,10 @@ pub(crate) fn gpu_temp_now() -> Option<u32> {
         .and_then(|g| g.temperature_c)
 }
 
-pub(crate) fn extract_pcie_kib_per_tok(argus_val: &Value) -> Option<f64> {
-    let dp = argus_val
+pub(crate) fn extract_pcie_kib_per_tok(zwaan_val: &Value) -> Option<f64> {
+    let dp = zwaan_val
         .get("profile")
-        .or_else(|| argus_val.get("decode_profile"))?
+        .or_else(|| zwaan_val.get("decode_profile"))?
         .as_object()?;
     let h2d = dp
         .get("h2d_kib_per_tok")
@@ -650,12 +650,12 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
             let prof_snap = fetch_remote_profile(&client, &opts.url, opts.api_token.as_deref())
                 .await
                 .ok();
-            let prof_argus = prof_snap
+            let prof_zwaan = prof_snap
                 .as_ref()
-                .and_then(|v| v.get("argus"))
+                .and_then(|v| v.get("zwaan").or_else(|| v.get("argus")))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let pcie_kib_tok = extract_pcie_kib_per_tok(&prof_argus);
+            let pcie_kib_tok = extract_pcie_kib_per_tok(&prof_zwaan);
 
             per_k.insert(
                 label.clone(),
@@ -669,7 +669,7 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                     "cache_n_last": cache_ns.last().copied().unwrap_or(0),
                     "predicted_n_last": pred_ns.last().copied().unwrap_or(0),
                     "pcie_kib_per_tok": pcie_kib_tok,
-                    "argus_profile": prof_argus,
+                    "zwaan_profile": prof_zwaan,
                 }),
             );
         }
@@ -727,7 +727,11 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                         fetch_remote_profile(&client, &opts.url, opts.api_token.as_deref())
                             .await
                             .ok()
-                            .and_then(|v| v.pointer("/argus/p3_calls").and_then(|c| c.as_u64()))
+                            .and_then(|v| {
+                                v.pointer("/zwaan/p3_calls")
+                                    .or_else(|| v.pointer("/argus/p3_calls"))
+                                    .and_then(|c| c.as_u64())
+                            })
                             .unwrap_or(0);
                     match run_streaming_call(
                         &client,
@@ -749,7 +753,9 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                                     .await
                                     .ok()
                                     .and_then(|v| {
-                                        v.pointer("/argus/p3_calls").and_then(|c| c.as_u64())
+                                        v.pointer("/zwaan/p3_calls")
+                                            .or_else(|| v.pointer("/argus/p3_calls"))
+                                            .and_then(|c| c.as_u64())
                                     })
                                     .unwrap_or(before_p3);
                             if after_p3 > before_p3 && best_k_thresh.is_none() {
@@ -798,7 +804,7 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
                             .map(|d| d.as_secs())
                             .unwrap_or(0)
                     )),
-                    notes: Some("calibrated by argus bench".into()),
+                    notes: Some("calibrated by zwaan bench".into()),
                 };
                 let store_path = default_p3_profiles_path();
                 let mut store = P3ProfileStore::load_optional(&store_path);
@@ -826,8 +832,8 @@ pub async fn run_bench(opts: BenchOptions) -> i32 {
         .unwrap_or(0);
 
     let report = json!({
-        "tool": "argus-bench",
-        "version": argus_core::VERSION,
+        "tool": "zwaan-bench",
+        "version": zwaan_core::VERSION,
         "timestamp_unix_s": ts_unix,
         "model_architecture_class": arch_class,
         "has_routed_moe": has_routed_moe,

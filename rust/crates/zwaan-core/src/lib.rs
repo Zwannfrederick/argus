@@ -15,6 +15,6 @@ pub mod planner;
 pub mod telemetry;
 pub mod vram_planner;
 
-pub use error::{ArgusError, Result};
+pub use error::{Result, ZwaanError};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

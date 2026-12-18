@@ -1,4 +1,4 @@
-//! Safe RAII Rust bindings over `include/argus_engine.h` (`libargus_engine.so`).
+//! Safe RAII Rust bindings over `include/zwaan_engine.h` (`libargus_engine.so`).
 //!
 //! Ownership & Lifetime Guarantees:
 //! - Drop order enforced via `Arc`: `NativeContext` -> `NativeModel` -> `NativeEngine` -> `_lib`.
@@ -21,7 +21,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ffi::{ArgusEngineSymbols, ARGUS_ENGINE_ABI_VERSION};
+use ffi::{ZwaanEngineSymbols, ZWAAN_ENGINE_ABI_VERSION};
 pub use types::{
     BackendKind, ChatMessage, ContextParams, DeviceInfo, DeviceKind, EngineCapabilities,
     EngineError, EngineImplementation, EngineParams, EngineStatus, EngineTelemetry, KvDtype,
@@ -31,11 +31,11 @@ pub use types::{
 pub type EngineResult<T> = std::result::Result<T, EngineError>;
 
 struct EngineInner {
-    raw: NonNull<ffi::argus_engine_t>,
-    syms: ArgusEngineSymbols,
+    raw: NonNull<ffi::zwaan_engine_t>,
+    syms: ZwaanEngineSymbols,
 }
 
-// SAFETY: `argus_engine_t` is documented thread-safe for concurrent discovery and model loads.
+// SAFETY: `zwaan_engine_t` is documented thread-safe for concurrent discovery and model loads.
 unsafe impl Send for EngineInner {}
 unsafe impl Sync for EngineInner {}
 
@@ -47,11 +47,11 @@ impl Drop for EngineInner {
 }
 
 struct ModelInner {
-    raw: NonNull<ffi::argus_model_t>,
+    raw: NonNull<ffi::zwaan_model_t>,
     engine: Arc<EngineInner>,
 }
 
-// SAFETY: `argus_model_t` is immutable after load and safe for read-sharing across contexts.
+// SAFETY: `zwaan_model_t` is immutable after load and safe for read-sharing across contexts.
 unsafe impl Send for ModelInner {}
 unsafe impl Sync for ModelInner {}
 
@@ -64,7 +64,7 @@ impl Drop for ModelInner {
 
 struct CancelState {
     cancelled: AtomicBool,
-    handle: Mutex<Option<NonNull<ffi::argus_context_t>>>,
+    handle: Mutex<Option<NonNull<ffi::zwaan_context_t>>>,
     engine: Arc<EngineInner>,
 }
 
@@ -129,12 +129,12 @@ impl NativeEngine {
         params: &EngineParams,
     ) -> EngineResult<Self> {
         let syms =
-            ArgusEngineSymbols::load_for(impl_kind, lib_path).map_err(EngineError::LibraryLoad)?;
+            ZwaanEngineSymbols::load_for(impl_kind, lib_path).map_err(EngineError::LibraryLoad)?;
         let mut raw_params = unsafe { (syms.engine_default_params)() };
         raw_params.quiet_logs = params.quiet_logs;
         raw_params.enable_timing = params.enable_timing;
 
-        let mut raw: *mut ffi::argus_engine_t = ptr::null_mut();
+        let mut raw: *mut ffi::zwaan_engine_t = ptr::null_mut();
         let st = unsafe { (syms.engine_create)(&raw_params, &mut raw) };
         check_status(&syms, st)?;
         let raw = NonNull::new(raw).ok_or_else(|| EngineError::Native {
@@ -155,9 +155,9 @@ impl NativeEngine {
     }
 
     pub fn capabilities(&self) -> EngineResult<EngineCapabilities> {
-        let mut caps = ffi::argus_engine_capabilities_t {
-            struct_size: size_of::<ffi::argus_engine_capabilities_t>() as u32,
-            abi_version: ARGUS_ENGINE_ABI_VERSION,
+        let mut caps = ffi::zwaan_engine_capabilities_t {
+            struct_size: size_of::<ffi::zwaan_engine_capabilities_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
             capability_flags: 0,
             _pad: 0,
             implementation_name: [0; 64],
@@ -189,9 +189,9 @@ impl NativeEngine {
             return Ok(Vec::new());
         }
         let mut raw_devs = vec![
-            ffi::argus_device_info_t {
-                struct_size: size_of::<ffi::argus_device_info_t>() as u32,
-                abi_version: ARGUS_ENGINE_ABI_VERSION,
+            ffi::zwaan_device_info_t {
+                struct_size: size_of::<ffi::zwaan_device_info_t>() as u32,
+                abi_version: ZWAAN_ENGINE_ABI_VERSION,
                 device_kind: 0,
                 backend_kind: 0,
                 supports_async: false,
@@ -272,7 +272,7 @@ impl NativeEngine {
         };
         raw_params.n_tensor_overrides = override_ptrs.len();
 
-        let mut raw_model: *mut ffi::argus_model_t = ptr::null_mut();
+        let mut raw_model: *mut ffi::zwaan_model_t = ptr::null_mut();
         let st = unsafe {
             (self.inner.syms.model_load)(
                 self.inner.raw.as_ptr(),
@@ -302,14 +302,14 @@ pub struct NativeModel {
 }
 
 impl NativeModel {
-    fn syms(&self) -> &ArgusEngineSymbols {
+    fn syms(&self) -> &ZwaanEngineSymbols {
         &self.inner.engine.syms
     }
 
     pub fn info(&self) -> EngineResult<ModelInfo> {
-        let mut raw = ffi::argus_model_info_t {
-            struct_size: size_of::<ffi::argus_model_info_t>() as u32,
-            abi_version: ARGUS_ENGINE_ABI_VERSION,
+        let mut raw = ffi::zwaan_model_info_t {
+            struct_size: size_of::<ffi::zwaan_model_info_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
             vocab_size: 0,
             n_layers: 0,
             n_embd: 0,
@@ -374,7 +374,7 @@ impl NativeModel {
         raw_params.p3_chunk_mib = params.p3_chunk_mib;
         raw_params.vram_margin_bytes = params.vram_margin_bytes;
         raw_params.ram_reserve_bytes = params.ram_reserve_bytes;
-        raw_params.argus_auto = params.argus_auto;
+        raw_params.auto_policy = params.auto_policy;
         raw_params.dynamic_ram = params.dynamic_ram;
         raw_params.rs_gpu_opt = params.rs_gpu_opt;
         raw_params.idx_gpu_opt = params.idx_gpu_opt;
@@ -383,7 +383,7 @@ impl NativeModel {
         raw_params.pci_bus_id = c_pci.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         raw_params.p3_min_tokens_by_k = c_curve.as_ref().map_or(ptr::null(), |s| s.as_ptr());
 
-        let mut raw_ctx: *mut ffi::argus_context_t = ptr::null_mut();
+        let mut raw_ctx: *mut ffi::zwaan_context_t = ptr::null_mut();
         let st = unsafe {
             (self.syms().context_create)(self.inner.raw.as_ptr(), &raw_params, &mut raw_ctx)
         };
@@ -547,9 +547,9 @@ impl NativeModel {
             .iter()
             .map(|m| Ok((to_cstring(&m.role)?, to_cstring(&m.content)?)))
             .collect::<EngineResult<_>>()?;
-        let raw_msgs: Vec<ffi::argus_chat_message_t> = c_msgs
+        let raw_msgs: Vec<ffi::zwaan_chat_message_t> = c_msgs
             .iter()
-            .map(|(r, c)| ffi::argus_chat_message_t {
+            .map(|(r, c)| ffi::zwaan_chat_message_t {
                 role: r.as_ptr(),
                 content: c.as_ptr(),
             })
@@ -623,7 +623,7 @@ impl<'ctx> LogitsView<'ctx> {
 
 /// Mutable execution context handle (`Send`, explicitly `!Sync`).
 pub struct NativeContext {
-    raw: NonNull<ffi::argus_context_t>,
+    raw: NonNull<ffi::zwaan_context_t>,
     model: Arc<ModelInner>,
     cancel: Arc<CancelState>,
     // Prevents `Sync` so concurrent threads cannot alias mutable context operations.
@@ -646,7 +646,7 @@ impl Drop for NativeContext {
 }
 
 impl NativeContext {
-    fn syms(&self) -> &ArgusEngineSymbols {
+    fn syms(&self) -> &ZwaanEngineSymbols {
         &self.model.engine.syms
     }
 
@@ -727,9 +727,9 @@ impl NativeContext {
                 message: "eval_batch slice lengths must match".to_string(),
             });
         }
-        let view = ffi::argus_batch_view_t {
-            struct_size: size_of::<ffi::argus_batch_view_t>() as u32,
-            abi_version: ARGUS_ENGINE_ABI_VERSION,
+        let view = ffi::zwaan_batch_view_t {
+            struct_size: size_of::<ffi::zwaan_batch_view_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
             tokens: tokens.as_ptr(),
             positions: positions.as_ptr(),
             seq_ids: seq_ids.map_or(ptr::null(), |s| s.as_ptr()),
@@ -742,9 +742,9 @@ impl NativeContext {
 
     /// Borrow zero-copy output logits (`output_index = -1` for the last computed output).
     pub fn logits_view<'ctx>(&'ctx self, output_index: i32) -> EngineResult<LogitsView<'ctx>> {
-        let mut view = ffi::argus_logits_view_t {
-            struct_size: size_of::<ffi::argus_logits_view_t>() as u32,
-            abi_version: ARGUS_ENGINE_ABI_VERSION,
+        let mut view = ffi::zwaan_logits_view_t {
+            struct_size: size_of::<ffi::zwaan_logits_view_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
             data: ptr::null(),
             vocab_size: 0,
             _pad: 0,
@@ -775,9 +775,9 @@ impl NativeContext {
         params: &SamplingParams,
         recent_tokens: &[i32],
     ) -> EngineResult<i32> {
-        let raw_params = ffi::argus_sampling_params_t {
-            struct_size: size_of::<ffi::argus_sampling_params_t>() as u32,
-            abi_version: ARGUS_ENGINE_ABI_VERSION,
+        let raw_params = ffi::zwaan_sampling_params_t {
+            struct_size: size_of::<ffi::zwaan_sampling_params_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
             temperature: params.temperature,
             top_k: params.top_k,
             top_p: params.top_p,
@@ -807,9 +807,9 @@ impl NativeContext {
     }
 
     pub fn telemetry(&self) -> EngineResult<EngineTelemetry> {
-        let mut raw = ffi::argus_telemetry_t {
-            struct_size: size_of::<ffi::argus_telemetry_t>() as u32,
-            abi_version: ARGUS_ENGINE_ABI_VERSION,
+        let mut raw = ffi::zwaan_telemetry_t {
+            struct_size: size_of::<ffi::zwaan_telemetry_t>() as u32,
+            abi_version: ZWAAN_ENGINE_ABI_VERSION,
             eval_prefill_calls: 0,
             eval_decode_calls: 0,
             tokens_prefilled: 0,
@@ -851,7 +851,7 @@ impl NativeContext {
     }
 }
 
-fn check_status(syms: &ArgusEngineSymbols, raw_status: ffi::argus_status_t) -> EngineResult<()> {
+fn check_status(syms: &ZwaanEngineSymbols, raw_status: ffi::zwaan_status_t) -> EngineResult<()> {
     let status = EngineStatus::from_raw(raw_status);
     if status == EngineStatus::Ok {
         return Ok(());

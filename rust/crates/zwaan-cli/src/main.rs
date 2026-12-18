@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, P3BuffersSetting};
-use argus_core::model_registry::{default_model_scan_dirs, list_local_models};
-use argus_core::telemetry::collect_host_telemetry;
 use clap::Parser;
 use cli::{Cli, Commands};
 use serde_json::json;
+use zwaan_core::config::{default_config_path, runtime_dir, P3BuffersSetting, ZwaanConfig};
+use zwaan_core::model_registry::{default_model_scan_dirs, list_local_models};
+use zwaan_core::telemetry::collect_host_telemetry;
 
 fn detect_repo_root() -> Option<PathBuf> {
     for key in ["ZWAAN_REPO_ROOT", "ARGUS_REPO_ROOT"] {
@@ -40,19 +40,25 @@ fn detect_repo_root() -> Option<PathBuf> {
     None
 }
 
-fn resolve_argusd_binary() -> PathBuf {
+fn resolve_zwaand_binary() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        for name in ["zwaand", "argusd"] {
-            let sibling = exe.with_file_name(name);
-            if sibling.is_file() {
-                return sibling;
-            }
+        let sibling = exe.with_file_name("zwaand");
+        if sibling.is_file() {
+            return sibling;
         }
         if exe.file_name().and_then(|s| s.to_str()) == Some("zwaan") {
             return PathBuf::from("zwaand");
         }
     }
-    PathBuf::from("argusd")
+    PathBuf::from("zwaand")
+}
+
+fn with_legacy_env(explicit: Option<String>, legacy_key: &str) -> Option<String> {
+    explicit.or_else(|| {
+        std::env::var(legacy_key)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    })
 }
 
 pub(crate) fn read_live_pid(pid_file: &Path) -> Option<i32> {
@@ -116,7 +122,7 @@ async fn main() {
                     "{}",
                     json!({
                         "name": "zwaan",
-                        "version": argus_core::VERSION,
+                        "version": zwaan_core::VERSION,
                         "protocol_version": 1,
                         "arch": std::env::consts::ARCH,
                         "os": std::env::consts::OS,
@@ -125,7 +131,7 @@ async fn main() {
             } else {
                 println!(
                     "zwaan {} (protocol v1, {}-{})",
-                    argus_core::VERSION,
+                    zwaan_core::VERSION,
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 );
@@ -134,7 +140,7 @@ async fn main() {
         }
 
         Commands::List { json: as_json } => {
-            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ZwaanConfig::load_or_default(&cfg_path).unwrap_or_default();
             let _ = cfg.apply_env_overrides();
             let dirs = default_model_scan_dirs(repo_root.as_deref(), cfg.model_dirs.as_deref());
             let models = list_local_models(&dirs, cfg.llama_server_model.as_deref());
@@ -248,7 +254,7 @@ async fn main() {
             reset_expert_stats,
             json: as_json,
         } => {
-            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ZwaanConfig::load_or_default(&cfg_path).unwrap_or_default();
             let _ = cfg.apply_env_overrides();
             let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
             profile::run_profile(profile::ProfileOptions {
@@ -285,7 +291,7 @@ async fn main() {
             out,
             json: as_json,
         } => {
-            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ZwaanConfig::load_or_default(&cfg_path).unwrap_or_default();
             let _ = cfg.apply_env_overrides();
             let url_explicit = url.is_some();
             let target_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
@@ -301,7 +307,7 @@ async fn main() {
                     repo_root,
                     url: target_url,
                     url_explicit,
-                    api_token: api_token.or(cfg.api_token),
+                    api_token: with_legacy_env(api_token, "ARGUS_API_TOKEN").or(cfg.api_token),
                     model_override: model,
                     num_ctx,
                     kv_cache_type,
@@ -338,7 +344,7 @@ async fn main() {
                     .unwrap_or_default();
                 bench::run_bench(bench::BenchOptions {
                     url: target_url,
-                    api_token: api_token.or(cfg.api_token),
+                    api_token: with_legacy_env(api_token, "ARGUS_API_TOKEN").or(cfg.api_token),
                     model_path: model.or_else(|| cfg.llama_server_model.map(PathBuf::from)),
                     mode,
                     check_parity,
@@ -421,7 +427,7 @@ async fn main() {
         Commands::Ps { json: as_json } => {
             let gw_pid = read_live_pid(&rt_dir.join("gateway.pid"));
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
-            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ZwaanConfig::load_or_default(&cfg_path).unwrap_or_default();
             let _ = cfg.apply_env_overrides();
             let client = reqwest::Client::new();
             let mut req = client
@@ -468,7 +474,7 @@ async fn main() {
         }
 
         Commands::Status { json: as_json } => {
-            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ZwaanConfig::load_or_default(&cfg_path).unwrap_or_default();
             let _ = cfg.apply_env_overrides();
             let gw_pid = read_live_pid(&rt_dir.join("gateway.pid"));
             let be_pid = read_live_pid(&rt_dir.join("backend.pid"));
@@ -563,17 +569,16 @@ async fn main() {
             engine_backend,
             model,
         } => {
-            let mut cfg = ArgusConfig::load_or_default(&cfg_path).unwrap_or_default();
+            let mut cfg = ZwaanConfig::load_or_default(&cfg_path).unwrap_or_default();
             let _ = cfg.apply_env_overrides();
             let eff_engine = engine
                 .as_deref()
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_else(|| cfg.engine_mode.clone());
-            let eff_backend_str = engine_backend
-                .as_deref()
+            let eff_backend_str = with_legacy_env(engine_backend, "ARGUS_ENGINE_BACKEND")
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_else(|| cfg.engine_backend.clone());
-            let eff_impl = match argus_core::engine::EngineImplementation::parse(&eff_backend_str) {
+            let eff_impl = match zwaan_core::engine::EngineImplementation::parse(&eff_backend_str) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("Geçersiz --engine-backend: {e}");
@@ -581,7 +586,7 @@ async fn main() {
                 }
             };
             if eff_engine == "subprocess"
-                && eff_impl == argus_core::engine::EngineImplementation::Native
+                && eff_impl == zwaan_core::engine::EngineImplementation::Native
                 && url.is_none()
             {
                 eprintln!(
@@ -605,7 +610,7 @@ async fn main() {
                 let daemon_url = url.unwrap_or_else(|| format!("http://{}:{}", cfg.host, cfg.port));
                 chat::run_chat(chat::ChatOptions {
                     daemon_url,
-                    api_token: api_token.or(cfg.api_token),
+                    api_token: with_legacy_env(api_token, "ARGUS_API_TOKEN").or(cfg.api_token),
                     prompt,
                     system,
                     temperature: temp,
@@ -633,7 +638,7 @@ async fn main() {
         Commands::Restart => {
             let _ = stop_pid_file(&rt_dir.join("gateway.pid"));
             let _ = stop_pid_file(&rt_dir.join("backend.pid"));
-            let daemon_bin = resolve_argusd_binary();
+            let daemon_bin = resolve_zwaand_binary();
             match lifecycle::spawn_daemon_background(&daemon_bin, &cfg_path, &rt_dir) {
                 Ok(child) => {
                     println!("Zwaan yeniden başlatıldı (zwaand pid={}).", child.id());
@@ -689,7 +694,7 @@ async fn main() {
                 std::process::exit(1);
             }
             let backup = lifecycle::ConfigBackup::capture(&cfg_path);
-            let mut cfg = match ArgusConfig::load_or_default(&cfg_path) {
+            let mut cfg = match ZwaanConfig::load_or_default(&cfg_path) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("Config hatası: {e}");
@@ -701,7 +706,7 @@ async fn main() {
                 std::process::exit(1);
             }
             if let Some(m) = model {
-                cfg.mmproj = argus_core::model_registry::match_mmproj_for_model(&m);
+                cfg.mmproj = zwaan_core::model_registry::match_mmproj_for_model(&m);
                 cfg.llama_server_model = Some(m.to_string_lossy().into_owned());
             }
             if let Some(h) = host {
@@ -783,7 +788,7 @@ async fn main() {
             if allow_remote {
                 cfg.allow_remote = true;
             }
-            if let Some(tok) = api_token {
+            if let Some(tok) = with_legacy_env(api_token, "ARGUS_API_TOKEN") {
                 cfg.api_token = Some(tok);
             }
             if let Some(ps) = poll_secs {
@@ -792,7 +797,7 @@ async fn main() {
             if let Some(eng) = engine {
                 cfg.engine_mode = eng.to_ascii_lowercase();
             }
-            if let Some(eb) = engine_backend {
+            if let Some(eb) = with_legacy_env(engine_backend, "ARGUS_ENGINE_BACKEND") {
                 cfg.engine_backend = eb.to_ascii_lowercase();
             }
             // Native alpha.1 keeps Q4_0 KV experimental (never default from legacy v2 config).
@@ -800,7 +805,7 @@ async fn main() {
                 && !kv_explicit
                 && cfg
                     .kv_cache_type
-                    .eq_ignore_ascii_case(argus_core::config::DEFAULT_KV_CACHE_TYPE)
+                    .eq_ignore_ascii_case(zwaan_core::config::DEFAULT_KV_CACHE_TYPE)
             {
                 cfg.kv_cache_type = "f16".into();
             }
@@ -813,7 +818,7 @@ async fn main() {
                 std::process::exit(1);
             }
 
-            let daemon_bin = resolve_argusd_binary();
+            let daemon_bin = resolve_zwaand_binary();
             if foreground {
                 let status = Command::new(&daemon_bin)
                     .arg("--manage-backend")
