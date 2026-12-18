@@ -112,3 +112,120 @@ def test_invalid_source_artifact_produces_infrastructure_error(tmp_path):
     assert result.returncode == report["exit_code"] == 2
     assert report["outcome"] == "INFRASTRUCTURE_ERROR"
     assert report["tests"]["cold_prefill"]["outcome"] == "NOT_TESTED"
+
+
+def test_z02_metrics_include_mean_topk_and_greedy_agreement():
+    config = {"logit_atol": 0.2, "logprob_atol": 0.05, "prompt_tokens": 128}
+    expected = [(0, [5.0, 4.0, 3.0, 2.0, 1.0, 0.0])]
+    actual = [(0, [5.0, 4.0, 3.0, 2.0, 0.5, 1.5])]
+    equal, details = RUNNER.compare(expected, actual, config)
+    assert not equal
+    assert details["greedy_agreement"] == 1.0
+    assert details["mean_abs_logit_delta"] == pytest.approx((0.5 + 1.5) / 6.0)
+    assert details["mean_top5_agreement"] == pytest.approx(0.8)
+    row = details["positions"][0]
+    assert row["greedy_match"] is True
+    assert row["top1_margin_delta"] == pytest.approx(0.0)
+    assert row["top5_agreement"] == pytest.approx(0.8)
+
+
+def test_z02_kernel_dispatch_classification():
+    hw = {"nvidia": {"gpus": [{"pci": "0000:01:00.0", "compute_capability": "8.6"}]}}
+    spec = {"backend": "cuda", "flash_attn": True, "pci": "0000:01:00.0"}
+    single_q4 = RUNNER.describe_kernel_dispatch(spec, hw, "q4_0", 1)
+    multi_q4 = RUNNER.describe_kernel_dispatch(spec, hw, "q4_0", 17)
+    assert single_q4["query_shape"] == "single_query"
+    assert single_q4["inferred_ggml_rule"] == "cuda_fattn_vec_q8_1_query"
+    assert multi_q4["query_shape"] == "multi_query"
+    assert multi_q4["inferred_ggml_rule"] == "cuda_fattn_mma_f16"
+
+
+def test_run_kv_probe_executes_inside_tempdir(tmp_path):
+    probe = tmp_path / "fake_probe.py"
+    probe.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "print(json.dumps({'kv_dtype': sys.argv[3], 'prefix_bytes_identical': True, 'altered_kv_tensors': 0}))\n"
+    )
+    probe.chmod(0o755)
+    spec = {
+        "kv_probe_bin": str(probe),
+        "model": str(tmp_path / "dummy.gguf"),
+        "backend": "cpu",
+        "kv": "f16",
+        "matrix_kv": ["f16", "q8_0"],
+        "flash_attn": False,
+        "prompt_tokens": 64,
+        "prompts": ["observatory_needle"],
+        "timeout": 10,
+    }
+    report = {"tests": {}}
+    RUNNER.run_kv_probe(spec, report, tmp_path, dict(os.environ))
+    assert report["tests"]["kv_probe_f16"]["outcome"] == "PASS"
+    assert report["tests"]["kv_probe_q8_0"]["outcome"] == "PASS"
+    assert report["kv_probe"]["q8_0"]["prefix_bytes_identical"] is True
+
+
+def test_pypi_ld_library_path_keeps_driver_only(tmp_path, monkeypatch):
+    drv_dir = tmp_path / "nvidia_drv"
+    drv_dir.mkdir()
+    (drv_dir / "libnvidia-ml.so.1").write_text("")
+    amb_dir = tmp_path / "ambient_build"
+    amb_dir.mkdir()
+    (amb_dir / "libnvidia-ml.so.1").write_text("")
+    (amb_dir / "libggml-cuda.so").write_text("")
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{amb_dir}:{drv_dir}:/tmp/nonexistent")
+
+    captured = {}
+
+    def fake_run(cmd, *_a, **_kw):
+        captured["venv_env"] = dict(_kw.get("env", {}))
+        return None
+
+    monkeypatch.setattr(RUNNER, "probe", lambda *_a, **_kw: {"output": "deadbeef"})
+    monkeypatch.setattr(
+        RUNNER.subprocess,
+        "run",
+        lambda *a, **kw: type("R", (), {"returncode": 1, "stdout": "", "stderr": ""})(),
+    )
+    monkeypatch.setattr(RUNNER, "run_command", fake_run)
+    report = RUNNER.run(
+        {
+            "library": None,
+            "wheel": None,
+            "pypi": "0.1.0a2",
+            "source_root": "/",
+            "artifact_revision": None,
+            "cuda_wheel": None,
+            "plugin_cycle": False,
+            "backend": "cuda",
+            "pci": None,
+            "gpu_layers": 99,
+            "model": None,
+            "kv": "f16",
+            "flash_attn": True,
+            "context": 512,
+            "prompt_tokens": 200,
+            "prefix_tokens": 63,
+            "chunk_tokens": 17,
+            "matrix_ubatches": [],
+            "matrix_kv": [],
+            "prompts": ["observatory_needle"],
+            "matrix_contexts": [],
+            "check_task_quality": False,
+            "z02_matrix": False,
+            "kv_probe_bin": None,
+            "cold_chunk_tokens": None,
+            "decode_tokens": 4,
+            "teacher_token_ids": None,
+            "threads": 4,
+            "logit_atol": 0.2,
+            "logprob_atol": 0.05,
+            "benchmark_bin": None,
+            "benchmark_prompts": [],
+            "benchmark_repeats": 1,
+            "benchmark_decode_tokens": 8,
+            "timeout": 10,
+        }
+    )
+    assert captured["venv_env"].get("LD_LIBRARY_PATH") == str(drv_dir)
