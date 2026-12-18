@@ -1,13 +1,13 @@
 // G1.5 4-Way Native Benchmark Driver:
 //   --mode libllama : Arm B (direct libllama C++ reference baseline)
-//   --mode c_abi    : Arm C (libargus_engine C ABI from C++)
+//   --mode c_abi    : Arm C (libzwaan_engine C ABI from C++)
 //
 // Outputs a single JSON line with model_load_ms, ctx_create_ms, ctx_destroy_ms,
 // prefill/decode tok/s, TTFT, E2E, FFI borrow latency, isolated logits D2H+lm_head
 // delta (compute_logits=true vs false), steady-state heap allocation delta (mallinfo2),
 // peak RSS (VmHWM), optional cancellation latency, and output hash.
 
-#include "argus_engine.h"
+#include "zwaan_engine.h"
 #include "llama.h"
 #include "ggml-backend.h"
 
@@ -143,11 +143,11 @@ ggml_type parse_ggml_kv(const std::string & s) {
     return GGML_TYPE_Q8_0;
 }
 
-argus_kv_dtype_t parse_argus_kv(const std::string & s) {
-    if (s == "f16") return ARGUS_KV_DTYPE_F16;
-    if (s == "q4_0") return ARGUS_KV_DTYPE_Q4_0;
-    if (s == "f32") return ARGUS_KV_DTYPE_F32;
-    return ARGUS_KV_DTYPE_Q8_0;
+zwaan_kv_dtype_t parse_zwaan_kv(const std::string & s) {
+    if (s == "f16") return ZWAAN_KV_DTYPE_F16;
+    if (s == "q4_0") return ZWAAN_KV_DTYPE_Q4_0;
+    if (s == "f32") return ZWAAN_KV_DTYPE_F32;
+    return ZWAAN_KV_DTYPE_Q8_0;
 }
 
 int32_t greedy_argmax(const float * logits, int32_t n_vocab) {
@@ -167,7 +167,7 @@ BenchResult run_libllama(const BenchArgs & a, const std::string & prompt) {
     llama_log_set(quiet_log_cb, nullptr);
     llama_backend_init();
 
-    // Configure matching ARGUS env vars for direct libllama baseline.
+    // Configure matching Zwaan env vars for direct libllama baseline.
     setenv("ARGUS_AUTO", "1", 1);
     if (a.p3_mode == "off") {
         setenv("ARGUS_PREFILL", "batches", 1);
@@ -366,31 +366,31 @@ BenchResult run_libllama(const BenchArgs & a, const std::string & prompt) {
 
 BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     BenchResult r{};
-    argus_engine_params_t ep = argus_engine_default_params();
+    zwaan_engine_params_t ep = zwaan_engine_default_params();
     ep.quiet_logs = true;
     ep.enable_timing = a.enable_timing;
-    argus_engine_t * eng = nullptr;
-    if (argus_engine_create(&ep, &eng) != ARGUS_STATUS_OK) {
-        std::fprintf(stderr, "argus_engine_create failed: %s\n", argus_last_error_message());
+    zwaan_engine_t * eng = nullptr;
+    if (zwaan_engine_create(&ep, &eng) != ZWAAN_STATUS_OK) {
+        std::fprintf(stderr, "zwaan_engine_create failed: %s\n", zwaan_last_error_message());
         std::exit(2);
     }
 
-    argus_model_params_t mp = argus_model_default_params();
+    zwaan_model_params_t mp = zwaan_model_default_params();
     mp.n_gpu_layers = a.ngl;
     mp.n_cpu_moe = a.ncmoe > 0 ? a.ncmoe : -1;
-    mp.load_mode = ARGUS_LOAD_MODE_MMAP;
-    mp.lazy_mode = ARGUS_LAZY_MODE_AUTO;
+    mp.load_mode = ZWAAN_LOAD_MODE_MMAP;
+    mp.lazy_mode = ZWAAN_LAZY_MODE_AUTO;
 
     const auto t_ml0 = steady_clock::now();
-    argus_model_t * model = nullptr;
-    if (argus_model_load(eng, a.model_path.c_str(), &mp, &model) != ARGUS_STATUS_OK) {
-        std::fprintf(stderr, "argus_model_load failed: %s\n", argus_last_error_message());
+    zwaan_model_t * model = nullptr;
+    if (zwaan_model_load(eng, a.model_path.c_str(), &mp, &model) != ZWAAN_STATUS_OK) {
+        std::fprintf(stderr, "zwaan_model_load failed: %s\n", zwaan_last_error_message());
         std::exit(2);
     }
     const auto t_ml1 = steady_clock::now();
     r.model_load_ms = elapsed_ms(t_ml0, t_ml1);
 
-    argus_context_params_t cp = argus_context_default_params();
+    zwaan_context_params_t cp = zwaan_context_default_params();
     cp.n_ctx = a.n_ctx;
     cp.n_batch = a.n_batch;
     cp.n_ubatch = a.n_ubatch;
@@ -399,9 +399,9 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     cp.n_threads_batch = a.threads_batch;
     cp.kv_offload = true;
     cp.flash_attn = true;
-    cp.kv_type_k = parse_argus_kv(a.kv_type);
-    cp.kv_type_v = parse_argus_kv(a.kv_type);
-    cp.argus_auto = true;
+    cp.kv_type_k = parse_zwaan_kv(a.kv_type);
+    cp.kv_type_v = parse_zwaan_kv(a.kv_type);
+    cp.auto_policy = true;
     if (a.p3_mode == "off") {
         cp.prefill_mode = ARGUS_PREFILL_MODE_BATCH_MAJOR;
     } else if (a.p3_mode == "buf1") {
@@ -416,26 +416,26 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     }
 
     const auto t_cc0 = steady_clock::now();
-    argus_context_t * ctx = nullptr;
-    if (argus_context_create(model, &cp, &ctx) != ARGUS_STATUS_OK) {
-        std::fprintf(stderr, "argus_context_create failed: %s\n", argus_last_error_message());
+    zwaan_context_t * ctx = nullptr;
+    if (zwaan_context_create(model, &cp, &ctx) != ZWAAN_STATUS_OK) {
+        std::fprintf(stderr, "zwaan_context_create failed: %s\n", zwaan_last_error_message());
         std::exit(3);
     }
     const auto t_cc1 = steady_clock::now();
     r.ctx_create_ms = elapsed_ms(t_cc0, t_cc1);
 
     size_t nt = 0;
-    argus_tokenize(model, prompt.data(), prompt.size(), true, true, nullptr, 0, &nt);
-    std::vector<argus_token_t> toks(nt);
-    if (argus_tokenize(model, prompt.data(), prompt.size(), true, true, toks.data(), toks.size(), &nt) != ARGUS_STATUS_OK) {
-        std::fprintf(stderr, "argus_tokenize failed\n"); std::exit(3);
+    zwaan_tokenize(model, prompt.data(), prompt.size(), true, true, nullptr, 0, &nt);
+    std::vector<zwaan_token_t> toks(nt);
+    if (zwaan_tokenize(model, prompt.data(), prompt.size(), true, true, toks.data(), toks.size(), &nt) != ZWAAN_STATUS_OK) {
+        std::fprintf(stderr, "zwaan_tokenize failed\n"); std::exit(3);
     }
     toks.resize(nt);
     r.prompt_tokens = toks.size();
 
     const auto t_e2e0 = steady_clock::now();
-    if (argus_eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true) != ARGUS_STATUS_OK) {
-        std::fprintf(stderr, "argus_eval_prefill failed: %s\n", argus_last_error_message());
+    if (zwaan_eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true) != ZWAAN_STATUS_OK) {
+        std::fprintf(stderr, "zwaan_eval_prefill failed: %s\n", zwaan_last_error_message());
         std::exit(4);
     }
     r.ffi_calls_eval += 1;
@@ -443,24 +443,24 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     r.prefill_ms = elapsed_ms(t_e2e0, t_pf1);
 
     // Pure C ABI borrowed logits_view latency (10k calls, zero D2H, zero copy).
-    argus_logits_view_t lv{};
+    zwaan_logits_view_t lv{};
     lv.struct_size = sizeof(lv);
-    lv.abi_version = ARGUS_ENGINE_ABI_VERSION;
+    lv.abi_version = ZWAAN_ENGINE_ABI_VERSION;
     const auto t_lv0 = steady_clock::now();
     for (int i = 0; i < 10000; ++i) {
-        argus_context_get_logits_view(ctx, -1, &lv);
+        zwaan_context_get_logits_view(ctx, -1, &lv);
     }
     const auto t_lv1 = steady_clock::now();
     r.ffi_logits_view_ns = std::chrono::duration<double, std::nano>(t_lv1 - t_lv0).count() / 10000.0;
 
-    argus_sampling_params_t sp = argus_sampling_default_params();
+    zwaan_sampling_params_t sp = zwaan_sampling_default_params();
     sp.temperature = 0.0f;
     sp.top_k = 1;
-    std::vector<argus_token_t> gen;
+    std::vector<zwaan_token_t> gen;
     gen.reserve(static_cast<size_t>(a.n_predict));
 
-    argus_token_t tok = 0;
-    argus_sample_next(ctx, -1, &sp, nullptr, 0, &tok);
+    zwaan_token_t tok = 0;
+    zwaan_sample_next(ctx, -1, &sp, nullptr, 0, &tok);
     r.ffi_calls_sample += 1;
     const auto t_first = steady_clock::now();
     r.ttft_ms = elapsed_ms(t_e2e0, t_first);
@@ -469,15 +469,15 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     size_t heap_after_step1 = 0;
 #endif
     const auto t_dec0 = steady_clock::now();
-    argus_pos_t cur_pos = static_cast<argus_pos_t>(toks.size());
+    zwaan_pos_t cur_pos = static_cast<zwaan_pos_t>(toks.size());
     for (int32_t s = 0; s < a.n_predict; ++s) {
-        if (argus_token_is_eog(model, tok)) break;
+        if (zwaan_token_is_eog(model, tok)) break;
         gen.push_back(tok);
         if (s + 1 >= a.n_predict) break;
-        if (argus_eval_decode(ctx, 0, tok, cur_pos, true) != ARGUS_STATUS_OK) break;
+        if (zwaan_eval_decode(ctx, 0, tok, cur_pos, true) != ZWAAN_STATUS_OK) break;
         r.ffi_calls_eval += 1;
         cur_pos += 1;
-        if (argus_sample_next(ctx, -1, &sp, nullptr, 0, &tok) != ARGUS_STATUS_OK) break;
+        if (zwaan_sample_next(ctx, -1, &sp, nullptr, 0, &tok) != ZWAAN_STATUS_OK) break;
         r.ffi_calls_sample += 1;
 #ifdef __linux__
         if (s == 1) { heap_after_step1 = mallinfo2().uordblks; }
@@ -494,18 +494,18 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     r.decode_ms = elapsed_ms(t_dec0, t_dec1);
     r.e2e_ms = elapsed_ms(t_e2e0, t_dec1);
 
-    for (argus_token_t tid : gen) {
+    for (zwaan_token_t tid : gen) {
         char buf[128];
         size_t len = 0;
-        if (argus_token_to_piece(model, tid, false, buf, sizeof(buf), &len) == ARGUS_STATUS_OK && len > 0) {
+        if (zwaan_token_to_piece(model, tid, false, buf, sizeof(buf), &len) == ZWAAN_STATUS_OK && len > 0) {
             r.output_text.append(buf, len);
         }
     }
 
-    argus_telemetry_t tel{};
+    zwaan_telemetry_t tel{};
     tel.struct_size = sizeof(tel);
-    tel.abi_version = ARGUS_ENGINE_ABI_VERSION;
-    if (argus_context_get_telemetry(ctx, &tel) == ARGUS_STATUS_OK) {
+    tel.abi_version = ZWAAN_ENGINE_ABI_VERSION;
+    if (zwaan_context_get_telemetry(ctx, &tel) == ZWAAN_STATUS_OK) {
         r.p3_buffers_active = tel.p3_buffers_active;
         r.vram_free_mib = tel.vram_free_bytes / 1048576.0;
         r.vram_total_mib = tel.vram_total_bytes / 1048576.0;
@@ -514,13 +514,13 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     if (a.measure_d2h && gen.size() >= 16) {
         const int steps = std::min<int>(32, static_cast<int>(gen.size()));
         const size_t plen = std::min<size_t>(64, toks.size());
-        argus_context_reset(ctx);
-        argus_eval_prefill(ctx, 0, toks.data(), plen, 0, false);
+        zwaan_context_reset(ctx);
+        zwaan_eval_prefill(ctx, 0, toks.data(), plen, 0, false);
         auto bench_flag = [&](bool want_logits) -> double {
-            argus_kv_rollback(ctx, 0, static_cast<argus_pos_t>(plen), -1);
+            zwaan_kv_rollback(ctx, 0, static_cast<zwaan_pos_t>(plen), -1);
             const auto b0 = steady_clock::now();
             for (int i = 0; i < steps; ++i) {
-                argus_eval_decode(ctx, 0, gen[static_cast<size_t>(i)], static_cast<argus_pos_t>(plen) + i, want_logits);
+                zwaan_eval_decode(ctx, 0, gen[static_cast<size_t>(i)], static_cast<zwaan_pos_t>(plen) + i, want_logits);
             }
             return elapsed_ms(b0, steady_clock::now()) / steps;
         };
@@ -530,31 +530,31 @@ BenchResult run_c_abi(const BenchArgs & a, const std::string & prompt) {
     }
 
     if (a.measure_cancel && toks.size() >= 512) {
-        argus_context_reset(ctx);
+        zwaan_context_reset(ctx);
         std::atomic<bool> fired{false};
         steady_clock::time_point t_trig{};
         std::thread killer([&]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             t_trig = steady_clock::now();
             fired.store(true, std::memory_order_release);
-            argus_context_cancel(ctx);
+            zwaan_context_cancel(ctx);
         });
-        argus_status_t cst = argus_eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true);
+        zwaan_status_t cst = zwaan_eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true);
         const auto t_ret = steady_clock::now();
         killer.join();
-        if (cst == ARGUS_STATUS_CANCELLED && fired.load(std::memory_order_acquire)) {
+        if (cst == ZWAAN_STATUS_CANCELLED && fired.load(std::memory_order_acquire)) {
             r.cancel_ms = elapsed_ms(t_trig, t_ret);
         }
-        argus_context_reset_cancel(ctx);
+        zwaan_context_reset_cancel(ctx);
     }
 
     r.peak_rss_mib = read_vmhwm_mib();
     const auto t_cd0 = steady_clock::now();
-    argus_context_free(ctx);
+    zwaan_context_free(ctx);
     const auto t_cd1 = steady_clock::now();
     r.ctx_destroy_ms = elapsed_ms(t_cd0, t_cd1);
-    argus_model_free(model);
-    argus_engine_free(eng);
+    zwaan_model_free(model);
+    zwaan_engine_free(eng);
     return r;
 }
 

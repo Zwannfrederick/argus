@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ARGUS G3 M5 Tokenizer 100% Parity Verification Suite.
+"""Zwaan G3 M5 Tokenizer 100% Parity Verification Suite.
 
-Compares standalone zero-libllama `test_argus_g3_m5_tokenizer` against reference
+Compares standalone zero-libllama `test_zwaan_g3_m5_tokenizer` against reference
 `argus_g3_ref_tokenize` across Turkish, English, Chinese, Unicode, Emoji, source code,
 math, whitespace/newlines, special/added tokens, chat template boundaries, and streaming UTF-8.
 """
@@ -17,7 +17,7 @@ NATIVE_BIN = Path(os.environ.get("ZWAAN_NATIVE_BIN", str(BIN)))
 MODELS = Path(os.environ.get("ZWAAN_MODELS_DIR", str(ROOT / "scratch" / "models" / "qwen2.5-0.5b")))
 MODEL = MODELS / "qwen2.5-0.5b-instruct-q4_k_m.gguf"
 WORK = Path(os.environ.get("ZWAAN_WORK_DIR", str(ROOT / "scratch" / "g3-m5-tok")))
-OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m5_tokenizer_parity.json"))))
+OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ZWAAN_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m5_tokenizer_parity.json"))))
 
 CORPUS = [
     ("golden_en_prompt", 0, "Explain in one clear sentence why memory bandwidth limits LLM token generation:"),
@@ -55,7 +55,7 @@ def main():
 
     nat_json = WORK / "native.json"
     ref_json = WORK / "ref.json"
-    subprocess.run([str(NATIVE_BIN / "test_argus_g3_m5_tokenizer"), str(MODEL), str(corpus_file), str(nat_json)], check=True)
+    subprocess.run([str(NATIVE_BIN / "test_zwaan_g3_m5_tokenizer"), str(MODEL), str(corpus_file), str(nat_json)], check=True)
     subprocess.run([str(BIN / "argus_g3_ref_tokenize"), str(MODEL), str(corpus_file), str(ref_json)], check=True)
 
     nat = json.loads(nat_json.read_text())

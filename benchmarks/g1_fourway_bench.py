@@ -5,11 +5,11 @@ Compares four execution transports on identical model, prompt, context, KV dtype
 offload, and greedy sampling across n >= 3 paired repeats:
   A. subprocess : existing `llama-server` HTTP/SSE
   B. libllama   : direct `libllama` C++ reference call
-  C. c_abi      : `libargus_engine` C ABI from C++
-  D. rust_abi   : `argus-core::engine` Rust RAII bindings over `libargus_engine`
+  C. c_abi      : `libzwaan_engine` C ABI from C++
+  D. rust_abi   : `zwaan-core::engine` Rust RAII bindings over `libzwaan_engine`
 
-Separates release benchmarks (`enable_timing=false`, `ARGUS_DECODE_PROFILE=0`) from
-instrumented runs (`enable_timing=true` + `ARGUS_DECODE_PROFILE=2` hardware D2H timers).
+Separates release benchmarks (`enable_timing=false`, `ZWAAN_DECODE_PROFILE=0`) from
+instrumented runs (`enable_timing=true` + `ZWAAN_DECODE_PROFILE=2` hardware D2H timers).
 """
 
 from __future__ import annotations
@@ -99,9 +99,9 @@ def run_arm_subprocess(args: argparse.Namespace, prompt: str, env_base: dict[str
         env["ARGUS_PREFILL"] = "layers"
         env["ARGUS_P3_BUFFERS"] = "2"
     if args.instrumented:
-        env["ARGUS_DECODE_PROFILE"] = "2"
+        env["ZWAAN_DECODE_PROFILE"] = "2"
     else:
-        env.pop("ARGUS_DECODE_PROFILE", None)
+        env.pop("ZWAAN_DECODE_PROFILE", None)
 
     cmd = [
         args.server_bin,
@@ -303,7 +303,7 @@ def main() -> int:
     env_base = dict(os.environ)
     bin_dir = str(REPO_ROOT / "scratch/llama.cpp-v240/build-cuda/bin")
     env_base["LD_LIBRARY_PATH"] = f"{bin_dir}:/opt/cuda/lib64:{env_base.get('LD_LIBRARY_PATH', '')}".rstrip(":")
-    env_base["ARGUS_ENGINE_LIB"] = str(Path(bin_dir) / "libargus_engine.so")
+    env_base["ZWAAN_ENGINE_LIB"] = str(Path(bin_dir) / "libzwaan_engine.so")
 
     arms = [a.strip() for a in args.arms.split(",") if a.strip()]
     trials: list[dict[str, Any]] = []

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Safe benchmark wrapper for ARGUS measurements.
+# Safe benchmark wrapper for Zwaan measurements.
 #
 # By default, this script NEVER pauses or modifies desktop applications, IDEs, browsers, or
 # language servers — it records current CPU/GPU load warnings and runs the target command cleanly.
 #
-# Optional opt-in pausing (`--allow-desktop-pause` or `ARGUS_QUIET_ALLOW_DESKTOP=1`) pauses only
+# Optional opt-in pausing (`--allow-desktop-pause` or `ZWAAN_QUIET_ALLOW_DESKTOP=1`) pauses only
 # explicit background indexers / user-listed processes while STRICTLY protecting this script's
 # entire ancestor PID tree (shell, IDE, language_server, terminal) so parent processes can never
 # be frozen or deadlocked.
@@ -13,7 +13,7 @@
 #   quiet.sh [--allow-desktop-pause] [--] <command> [args...]
 set -euo pipefail
 
-ALLOW_PAUSE="${ARGUS_QUIET_ALLOW_DESKTOP:-0}"
+ALLOW_PAUSE="${ZWAAN_QUIET_ALLOW_DESKTOP:-0}"
 while (($#)); do
     case "$1" in
         --allow-desktop-pause)
@@ -73,9 +73,9 @@ is_forbidden_proc() {
 
 pids=()
 if [[ "$ALLOW_PAUSE" == "1" ]]; then
-    # Only pause explicit background indexers / ARGUS_QUIET_EXTRA when explicitly opted in,
+    # Only pause explicit background indexers / ZWAAN_QUIET_EXTRA when explicitly opted in,
     # and NEVER touch protected ancestors, our PGID/SID, shells, or desktop/IDE servers.
-    names=(codebase-memory pyrefly clangd.main ${ARGUS_QUIET_EXTRA:-})
+    names=(codebase-memory pyrefly clangd.main ${ZWAAN_QUIET_EXTRA:-})
     for name in "${names[@]}"; do
         if is_forbidden_proc "$name"; then
             continue

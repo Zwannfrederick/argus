@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""ARGUS G3 M4 Layer-Level Differential + 32/128-Token & Multi-Turn Parity Runner.
+"""Zwaan G3 M4 Layer-Level Differential + 32/128-Token & Multi-Turn Parity Runner.
 
-Compares standalone zero-libllama `argus_g3_native_diff` against:
+Compares standalone zero-libllama `zwaan_g3_native_diff` against:
   1. G2.6 golden intermediate tensors (all 24 layers + KV state + logits_step0)
   2. Separate reference oracle `argus_g3_ref_trace` for 128-token free-running greedy,
      128-token teacher-forced logits, and Turn-2 multi-turn KV reuse across F16, Q4_0, Q4_K_M.
@@ -20,7 +20,7 @@ NATIVE_BIN = Path(os.environ.get("ZWAAN_NATIVE_BIN", str(BIN)))
 MODELS = Path(os.environ.get("ZWAAN_MODELS_DIR", str(ROOT / "scratch" / "models" / "qwen2.5-0.5b")))
 GOLDEN = Path(os.environ.get("ZWAAN_GOLDEN_DIR", str(ROOT / "scratch" / "g3-golden")))
 WORK = Path(os.environ.get("ZWAAN_WORK_DIR", str(ROOT / "scratch" / "g3-m4-traces")))
-OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ARGUS_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m4_differential_report.json"))))
+OUT_JSON = Path(os.environ.get("ZWAAN_OUT_JSON", os.environ.get("ZWAAN_OUT_JSON", str(ROOT / "docs" / "measurements" / "g3-native-inference" / "m4_differential_report.json"))))
 
 PROMPT_CSV = "840,20772,304,825,2797,11652,3170,4938,33394,13388,444,10994,3950,9471,25"
 # Turn-2 continuation token IDs (" Now summarize that in five words:")
@@ -108,7 +108,7 @@ def main():
         mpath = str(MODELS / fname)
         gdir = str(GOLDEN / key)
         layer_json = WORK / f"layer_diff_{key}.json"
-        run([str(NATIVE_BIN / "argus_g3_native_diff"), "--layer-diff", mpath, gdir, "99", "1", str(layer_json)])
+        run([str(NATIVE_BIN / "zwaan_g3_native_diff"), "--layer-diff", mpath, gdir, "99", "1", str(layer_json)])
         ldata = json.loads(layer_json.read_text())
 
         # Reference 128-token free-running + Turn-2 multi-turn trace
@@ -119,7 +119,7 @@ def main():
 
         # Native 128-token free-running + Turn-2 multi-turn + 128-token teacher-forced trace
         nat_dir = WORK / f"nat_{key}"
-        run([str(NATIVE_BIN / "argus_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV,
+        run([str(NATIVE_BIN / "zwaan_g3_native_diff"), "--decode-trace", mpath, PROMPT_CSV, TURN2_CSV,
              "128", "99", "1", "f16", str(nat_dir), teacher_csv])
         ntrace = json.loads((nat_dir / "trace.json").read_text())
 

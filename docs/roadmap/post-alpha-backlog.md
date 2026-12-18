@@ -12,7 +12,7 @@
 ## 2. Packaging & Platform Distribution
 - **Multi-arch CUDA wheel distribution:** host Linux `x86_64` CUDA (`SM 75;80;86;89`, CUDA 12.x) wheels via GitHub Releases / PEP 503 `--find-links` index (multi-arch `libggml-cuda.so` exceeds PyPI's default 100 MiB per-file limit).
 - **GGML multi-variant CPU dispatch (`GGML_CPU_ALL_VARIANTS=ON`):** evaluate shipping SSE4.2 fallback alongside AVX2/AVX-512 plugins in the Linux `x86_64` PyPI wheel for older pre-Haswell CPUs.
-- **Rust crate & package rename migration:** dedicated standalone migration PR renaming `argus-core` -> `zwaan-core`, `argus-cli` -> `zwaan-cli`, `argusd` -> `zwaand` (`~145` internal `argus_core::` imports) prior to `crates.io` publication.
+- **Rust crate & package rename migration (`COMPLETED` on `refactor/zwaan-namespace-migration`):** renamed `argus-core` -> `zwaan-core`, `argus-cli` -> `zwaan-cli`, `argusd` -> `zwaand`, migrated native C++ files/namespaces to `zwaan_*`, and inverted `argus_*` C ABI compatibility into opt-in `argus_abi_compat.cpp`.
 - **Additional OS/architecture targets:** Linux ARM64 (`aarch64`), Apple Silicon (macOS Metal), Windows MSVC (CPU + CUDA), and physical AMD ROCm/HIP MI300X/RDNA validation.
 
 ## 3. Native CLI / Benchmark Ergonomics

@@ -5,45 +5,45 @@
   - changed-files:
       - any-glob-to-any-file:
           - include/**
-          - engine/src/zwaan_abi_shim.cpp
+          - engine/src/zwaan_native_abi_*
           - tests/cpp/test_zwaan_c99_abi.c
 
 "area: native-engine":
   - changed-files:
       - any-glob-to-any-file:
-          - engine/src/argus_native_*
-          - engine/src/argus_qwen2_*
-          - engine/src/argus_arch_desc.cpp
-          - engine/src/argus_weight_loader.cpp
+          - engine/src/zwaan_native_*
+          - engine/src/zwaan_qwen2_*
+          - engine/src/zwaan_arch_desc.cpp
+          - engine/src/zwaan_weight_loader.cpp
           - engine/include_internal/**
 
 "area: gguf-loader":
   - changed-files:
       - any-glob-to-any-file:
-          - engine/src/argus_gguf_*
-          - rust/crates/argus-core/src/gguf*.rs
-          - tests/cpp/test_argus_native_loader.cpp
-          - tests/cpp/test_argus_loader_diff.cpp
+          - engine/src/zwaan_gguf_*
+          - rust/crates/zwaan-core/src/gguf*.rs
+          - tests/cpp/test_zwaan_native_loader.cpp
+          - tests/cpp/test_zwaan_loader_diff.cpp
 
 "area: memory-planner":
   - changed-files:
       - any-glob-to-any-file:
-          - engine/src/argus_residency.cpp
-          - engine/src/argus_buffer_pool.cpp
-          - rust/crates/argus-core/src/planner/**
-          - rust/crates/argus-core/src/vram_planner.rs
+          - engine/src/zwaan_residency.cpp
+          - engine/src/zwaan_buffer_pool.cpp
+          - rust/crates/zwaan-core/src/planner/**
+          - rust/crates/zwaan-core/src/vram_planner.rs
 
 "area: kv-cache":
   - changed-files:
       - any-glob-to-any-file:
-          - engine/src/argus_kv_cache.cpp
+          - engine/src/zwaan_kv_cache.cpp
 
 "area: tokenizer":
   - changed-files:
       - any-glob-to-any-file:
-          - engine/src/argus_tokenizer.cpp
-          - engine/src/argus_unicode_tables.h
-          - tests/cpp/test_argus_g3_m5_tokenizer.cpp
+          - engine/src/zwaan_tokenizer.cpp
+          - engine/src/zwaan_unicode_tables.h
+          - tests/cpp/test_zwaan_g3_m5_tokenizer.cpp
 
 "area: reference-adapter":
   - changed-files:

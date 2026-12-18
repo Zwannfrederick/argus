@@ -1,8 +1,8 @@
-// ARGUS G3.11 Fair Paired C ABI Benchmark Driver.
-// Dynamically loads either `libargus_engine.so` (reference) OR `libargus_native_engine.so`
-// (ARGUS native) via dlopen() and runs the EXACT same workload & measurements through `include/argus_engine.h`!
+// Zwaan G3.11 Fair Paired C ABI Benchmark Driver.
+// Dynamically loads either `libzwaan_engine.so` (reference) OR `libzwaan_native_engine.so`
+// (Zwaan native) via dlopen() and runs the EXACT same workload & measurements through `include/zwaan_engine.h`!
 
-#include "argus_engine.h"
+#include "zwaan_engine.h"
 
 #include <chrono>
 #include <cstdio>
@@ -20,26 +20,26 @@
 
 struct AbiSyms {
     void * dl = nullptr;
-    decltype(&argus_engine_default_params)   engine_default_params = nullptr;
-    decltype(&argus_model_default_params)    model_default_params = nullptr;
-    decltype(&argus_context_default_params)  context_default_params = nullptr;
-    decltype(&argus_sampling_default_params) sampling_default_params = nullptr;
-    decltype(&argus_engine_create)           engine_create = nullptr;
-    decltype(&argus_engine_free)             engine_free = nullptr;
-    decltype(&argus_engine_get_capabilities) get_caps = nullptr;
-    decltype(&argus_engine_discover_devices) discover_devs = nullptr;
-    decltype(&argus_model_load)              model_load = nullptr;
-    decltype(&argus_model_free)              model_free = nullptr;
-    decltype(&argus_context_create)          ctx_create = nullptr;
-    decltype(&argus_context_free)            ctx_free = nullptr;
-    decltype(&argus_context_reset)           ctx_reset = nullptr;
-    decltype(&argus_eval_prefill)            eval_prefill = nullptr;
-    decltype(&argus_eval_decode)             eval_decode = nullptr;
-    decltype(&argus_context_get_logits_view) get_logits_view = nullptr;
-    decltype(&argus_sample_next)             sample_next = nullptr;
-    decltype(&argus_context_get_telemetry)   get_tel = nullptr;
-    decltype(&argus_tokenize)                tokenize = nullptr;
-    decltype(&argus_last_error_message)      last_err = nullptr;
+    decltype(&zwaan_engine_default_params)   engine_default_params = nullptr;
+    decltype(&zwaan_model_default_params)    model_default_params = nullptr;
+    decltype(&zwaan_context_default_params)  context_default_params = nullptr;
+    decltype(&zwaan_sampling_default_params) sampling_default_params = nullptr;
+    decltype(&zwaan_engine_create)           engine_create = nullptr;
+    decltype(&zwaan_engine_free)             engine_free = nullptr;
+    decltype(&zwaan_engine_get_capabilities) get_caps = nullptr;
+    decltype(&zwaan_engine_discover_devices) discover_devs = nullptr;
+    decltype(&zwaan_model_load)              model_load = nullptr;
+    decltype(&zwaan_model_free)              model_free = nullptr;
+    decltype(&zwaan_context_create)          ctx_create = nullptr;
+    decltype(&zwaan_context_free)            ctx_free = nullptr;
+    decltype(&zwaan_context_reset)           ctx_reset = nullptr;
+    decltype(&zwaan_eval_prefill)            eval_prefill = nullptr;
+    decltype(&zwaan_eval_decode)             eval_decode = nullptr;
+    decltype(&zwaan_context_get_logits_view) get_logits_view = nullptr;
+    decltype(&zwaan_sample_next)             sample_next = nullptr;
+    decltype(&zwaan_context_get_telemetry)   get_tel = nullptr;
+    decltype(&zwaan_tokenize)                tokenize = nullptr;
+    decltype(&zwaan_last_error_message)      last_err = nullptr;
 };
 
 static bool load_syms(const std::string & so_path, AbiSyms & s) {
@@ -50,26 +50,26 @@ static bool load_syms(const std::string & so_path, AbiSyms & s) {
         if (!fn) { std::cerr << "missing symbol: " << nm << "\n"; return false; }
         return true;
     };
-    return get(s.engine_default_params, "argus_engine_default_params")
-        && get(s.model_default_params, "argus_model_default_params")
-        && get(s.context_default_params, "argus_context_default_params")
-        && get(s.sampling_default_params, "argus_sampling_default_params")
-        && get(s.engine_create, "argus_engine_create")
-        && get(s.engine_free, "argus_engine_free")
-        && get(s.get_caps, "argus_engine_get_capabilities")
-        && get(s.discover_devs, "argus_engine_discover_devices")
-        && get(s.model_load, "argus_model_load")
-        && get(s.model_free, "argus_model_free")
-        && get(s.ctx_create, "argus_context_create")
-        && get(s.ctx_free, "argus_context_free")
-        && get(s.ctx_reset, "argus_context_reset")
-        && get(s.eval_prefill, "argus_eval_prefill")
-        && get(s.eval_decode, "argus_eval_decode")
-        && get(s.get_logits_view, "argus_context_get_logits_view")
-        && get(s.sample_next, "argus_sample_next")
-        && get(s.get_tel, "argus_context_get_telemetry")
-        && get(s.tokenize, "argus_tokenize")
-        && get(s.last_err, "argus_last_error_message");
+    return get(s.engine_default_params, "zwaan_engine_default_params")
+        && get(s.model_default_params, "zwaan_model_default_params")
+        && get(s.context_default_params, "zwaan_context_default_params")
+        && get(s.sampling_default_params, "zwaan_sampling_default_params")
+        && get(s.engine_create, "zwaan_engine_create")
+        && get(s.engine_free, "zwaan_engine_free")
+        && get(s.get_caps, "zwaan_engine_get_capabilities")
+        && get(s.discover_devs, "zwaan_engine_discover_devices")
+        && get(s.model_load, "zwaan_model_load")
+        && get(s.model_free, "zwaan_model_free")
+        && get(s.ctx_create, "zwaan_context_create")
+        && get(s.ctx_free, "zwaan_context_free")
+        && get(s.ctx_reset, "zwaan_context_reset")
+        && get(s.eval_prefill, "zwaan_eval_prefill")
+        && get(s.eval_decode, "zwaan_eval_decode")
+        && get(s.get_logits_view, "zwaan_context_get_logits_view")
+        && get(s.sample_next, "zwaan_sample_next")
+        && get(s.get_tel, "zwaan_context_get_telemetry")
+        && get(s.tokenize, "zwaan_tokenize")
+        && get(s.last_err, "zwaan_last_error_message");
 }
 
 static uint64_t fnv1a_i32(const std::vector<int32_t> & v) {
@@ -96,9 +96,9 @@ static void probe_rss_pss_mib(double & rss_mib, double & pss_mib) {
 }
 
 static uint32_t parse_kv(const std::string & s) {
-    if (s == "q8_0") { return ARGUS_KV_DTYPE_Q8_0; }
-    if (s == "q4_0") { return ARGUS_KV_DTYPE_Q4_0; }
-    return ARGUS_KV_DTYPE_F16;
+    if (s == "q8_0") { return ZWAAN_KV_DTYPE_Q8_0; }
+    if (s == "q4_0") { return ZWAAN_KV_DTYPE_Q4_0; }
+    return ZWAAN_KV_DTYPE_F16;
 }
 
 int main(int argc, char ** argv) {
@@ -137,18 +137,18 @@ int main(int argc, char ** argv) {
     auto ep = s.engine_default_params();
     ep.quiet_logs = (std::getenv("ARGUS_BENCH_VERBOSE") == nullptr);
     ep.enable_timing = true;
-    argus_engine_t * eng = nullptr;
-    if (s.engine_create(&ep, &eng) != ARGUS_STATUS_OK) { std::cerr << "engine_create fail\n"; return 1; }
+    zwaan_engine_t * eng = nullptr;
+    if (s.engine_create(&ep, &eng) != ZWAAN_STATUS_OK) { std::cerr << "engine_create fail\n"; return 1; }
 
-    argus_engine_capabilities_t caps{};
+    zwaan_engine_capabilities_t caps{};
     s.get_caps(eng, &caps);
 
     auto get_vram_used_mib = [&]() -> double {
-        argus_device_info_t devs[8]{};
+        zwaan_device_info_t devs[8]{};
         size_t n = 0;
-        if (s.discover_devs(eng, devs, 8, &n) != ARGUS_STATUS_OK) { return 0.0; }
+        if (s.discover_devs(eng, devs, 8, &n) != ZWAAN_STATUS_OK) { return 0.0; }
         for (size_t i = 0; i < n && i < 8; ++i) {
-            if (devs[i].device_kind != ARGUS_DEVICE_CPU && devs[i].total_vram_bytes > 0) {
+            if (devs[i].device_kind != ZWAAN_DEVICE_CPU && devs[i].total_vram_bytes > 0) {
                 return static_cast<double>(devs[i].total_vram_bytes - devs[i].free_vram_bytes) / 1048576.0;
             }
         }
@@ -159,8 +159,8 @@ int main(int argc, char ** argv) {
     const auto t_load0 = std::chrono::steady_clock::now();
     auto mp = s.model_default_params();
     mp.n_gpu_layers = ngl;
-    argus_model_t * model = nullptr;
-    if (s.model_load(eng, model_path.c_str(), &mp, &model) != ARGUS_STATUS_OK) {
+    zwaan_model_t * model = nullptr;
+    if (s.model_load(eng, model_path.c_str(), &mp, &model) != ZWAAN_STATUS_OK) {
         std::cerr << "model_load fail: " << s.last_err() << "\n";
         return 1;
     }
@@ -171,10 +171,10 @@ int main(int argc, char ** argv) {
     const std::string base_sent = "Explain in one clear sentence why memory bandwidth limits LLM token generation: ";
     std::string text;
     while (text.size() < static_cast<size_t>(n_prompt) * 8u) { text += base_sent; }
-    std::vector<argus_token_t> toks(text.size() + 64);
+    std::vector<zwaan_token_t> toks(text.size() + 64);
     size_t n_tok = 0;
     const auto t_tok0 = std::chrono::steady_clock::now();
-    if (s.tokenize(model, text.data(), text.size(), true, false, toks.data(), toks.size(), &n_tok) != ARGUS_STATUS_OK) {
+    if (s.tokenize(model, text.data(), text.size(), true, false, toks.data(), toks.size(), &n_tok) != ZWAAN_STATUS_OK) {
         std::cerr << "tokenize fail\n";
         return 1;
     }
@@ -194,8 +194,8 @@ int main(int argc, char ** argv) {
     cp.flash_attn      = true;
     cp.kv_type_k       = parse_kv(kv_str);
     cp.kv_type_v       = parse_kv(kv_str);
-    argus_context_t * ctx = nullptr;
-    if (s.ctx_create(model, &cp, &ctx) != ARGUS_STATUS_OK) {
+    zwaan_context_t * ctx = nullptr;
+    if (s.ctx_create(model, &cp, &ctx) != ZWAAN_STATUS_OK) {
         std::cerr << "ctx_create fail: " << s.last_err() << "\n";
         return 1;
     }
@@ -215,20 +215,20 @@ int main(int argc, char ** argv) {
     double logits_checksum = 0.0;
 
     const auto t_e2e0 = std::chrono::steady_clock::now();
-    if (s.eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true) != ARGUS_STATUS_OK) {
+    if (s.eval_prefill(ctx, 0, toks.data(), toks.size(), 0, true) != ZWAAN_STATUS_OK) {
         std::cerr << "prefill fail: " << s.last_err() << "\n";
         return 1;
     }
     if (fetch_full_logits) {
-        argus_logits_view_t lv{};
-        if (s.get_logits_view(ctx, -1, &lv) != ARGUS_STATUS_OK || !lv.data || lv.vocab_size <= 0) {
+        zwaan_logits_view_t lv{};
+        if (s.get_logits_view(ctx, -1, &lv) != ZWAAN_STATUS_OK || !lv.data || lv.vocab_size <= 0) {
             std::cerr << "get_logits_view0 fail: " << s.last_err() << "\n";
             return 1;
         }
         logits_checksum += static_cast<double>(lv.data[0]);
     }
-    argus_token_t first_tok = -1;
-    if (s.sample_next(ctx, -1, &sp, nullptr, 0, &first_tok) != ARGUS_STATUS_OK) {
+    zwaan_token_t first_tok = -1;
+    if (s.sample_next(ctx, -1, &sp, nullptr, 0, &first_tok) != ZWAAN_STATUS_OK) {
         std::cerr << "sample0 fail\n";
         return 1;
     }
@@ -242,20 +242,20 @@ int main(int argc, char ** argv) {
 
     const auto t_dec0 = std::chrono::steady_clock::now();
     for (int i = 1; i < n_decode; ++i) {
-        if (s.eval_decode(ctx, 0, gen.back(), pos, true) != ARGUS_STATUS_OK) {
+        if (s.eval_decode(ctx, 0, gen.back(), pos, true) != ZWAAN_STATUS_OK) {
             std::cerr << "decode fail: " << s.last_err() << "\n";
             return 1;
         }
         if (fetch_full_logits) {
-            argus_logits_view_t lv{};
-            if (s.get_logits_view(ctx, -1, &lv) != ARGUS_STATUS_OK || !lv.data || lv.vocab_size <= 0) {
+            zwaan_logits_view_t lv{};
+            if (s.get_logits_view(ctx, -1, &lv) != ZWAAN_STATUS_OK || !lv.data || lv.vocab_size <= 0) {
                 std::cerr << "get_logits_view fail: " << s.last_err() << "\n";
                 return 1;
             }
             logits_checksum += static_cast<double>(lv.data[0]);
         }
-        argus_token_t nt = -1;
-        if (s.sample_next(ctx, -1, &sp, nullptr, 0, &nt) != ARGUS_STATUS_OK) {
+        zwaan_token_t nt = -1;
+        if (s.sample_next(ctx, -1, &sp, nullptr, 0, &nt) != ZWAAN_STATUS_OK) {
             std::cerr << "sample fail\n";
             return 1;
         }
@@ -271,7 +271,7 @@ int main(int argc, char ** argv) {
     double rss_mib = 0.0, pss_mib = 0.0;
     probe_rss_pss_mib(rss_mib, pss_mib);
 
-    argus_telemetry_t tel{};
+    zwaan_telemetry_t tel{};
     s.get_tel(ctx, &tel);
 
     bool has_libllama = false;

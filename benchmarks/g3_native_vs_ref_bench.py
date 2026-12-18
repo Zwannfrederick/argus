@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ARGUS G3.11 Paired Reference vs Native Engine Benchmark Suite.
+"""Zwaan G3.11 Paired Reference vs Native Engine Benchmark Suite.
 
-Compares `libargus_engine.so` (temporary llama.cpp reference) vs `libargus_native_engine.so`
-(zero-libllama ARGUS native engine) through the exact same `g3_abi_bench` C ABI dlopen harness
+Compares `libzwaan_engine.so` (temporary llama.cpp reference) vs `libzwaan_native_engine.so`
+(zero-libllama Zwaan native engine) through the exact same `g3_abi_bench` C ABI dlopen harness
 with ABBA thermal balancing (`n=3` independent trials per arm), recording host RAM/swap/PSI
 and GPU temperature/clock health.
 """
@@ -18,8 +18,8 @@ BIN = ROOT / "scratch" / "llama.cpp-v240" / "build-cuda" / "bin"
 MODELS = ROOT / "scratch" / "models" / "qwen2.5-0.5b"
 OUT_JSON = ROOT / "docs" / "measurements" / "g3-native-inference" / "g311_native_vs_ref_bench.json"
 
-REF_SO = str(BIN / "libargus_engine.so")
-NAT_SO = str(BIN / "libargus_native_engine.so")
+REF_SO = str(BIN / "libzwaan_engine.so")
+NAT_SO = str(BIN / "libzwaan_native_engine.so")
 BENCH_BIN = str(BIN / "g3_abi_bench")
 
 WORKLOADS = [
@@ -118,7 +118,7 @@ def main():
 
         # Verify ZERO runtime libllama on every single native run and 100% output hash parity!
         assert all(not r["runtime_libllama"] for r in nat_rows), f"libllama leaked in {wid}!"
-        assert all(r["impl"] == "argus_native" for r in nat_rows), f"wrong impl in {wid}!"
+        assert all(r["impl"] == "zwaan_native" for r in nat_rows), f"wrong impl in {wid}!"
         ref_hashes = {r["output_hash"] for r in ref_rows}
         nat_hashes = {r["output_hash"] for r in nat_rows}
         hash_match = (len(ref_hashes) == 1 and ref_hashes == nat_hashes)

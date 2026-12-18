@@ -179,7 +179,7 @@ def stream_completion(port: int, prompt: str, n_predict: int, cache_prompt: bool
 def parse_p3_log(text: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
     m = re.findall(
-        r"ARGUS P3 SUMMARY \(bufs=(\d+), ubatches=(\d+)\): wall=([0-9.]+)ms, wait/load=([0-9.]+)ms, compute=([0-9.]+)ms(?:, h2d_mib=([0-9.]+))?",
+        r"Zwaan P3 SUMMARY \(bufs=(\d+), ubatches=(\d+)\): wall=([0-9.]+)ms, wait/load=([0-9.]+)ms, compute=([0-9.]+)ms(?:, h2d_mib=([0-9.]+))?",
         text,
     )
     if m:
@@ -235,7 +235,7 @@ def run_trial(args: argparse.Namespace, mode: str, prompt: str, cold: bool) -> d
 
     mem0 = read_meminfo()
     swap0 = mem0.get("SwapTotal", 0.0) - mem0.get("SwapFree", 0.0)
-    log_path = Path(f"/tmp/argus_p3_bench_{port}.log")
+    log_path = Path(f"/tmp/zwaan_p3_bench_{port}.log")
     t_load0 = time.monotonic()
     with log_path.open("w", encoding="utf-8") as sink:
         proc = subprocess.Popen(cmd, env=env, stdout=sink, stderr=subprocess.STDOUT)

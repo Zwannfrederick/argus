@@ -6,7 +6,7 @@ This file provides concise, repository-specific rules for automated coding agent
 
 - **Rust Control Plane (`rust/crates/`):** Hardware discovery, GGUF layout inspection, dynamic VRAM/RAM/PSI admission planning, CLI (`zwaan`), OpenAI-compatible HTTP/SSE daemon (`zwaand`), and safe RAII FFI bindings (`Send + !Sync`).
 - **Public C99 ABI (`include/zwaan_engine.h`):** Backend-independent C99 header (`ZWAAN_ENGINE_ABI_VERSION = 1u`, `35` `zwaan_*` symbols). **Never** leak `llama_*` or `ggml_*` types into `include/zwaan_engine.h`. Keep C ABI version / SONAME (`1.0.0`) strictly decoupled from product release versions (`0.1.0-alpha.2`).
-- **Native Zero-`libllama` Engine (`engine/`):** `libzwaan_native_{core,runtime,engine}.so` (GGUF loader, `ArgusBufferPool`, `ResidencyController`, contiguous KV cache, BPE tokenizer, Qwen2 dense execution directly over isolated `libggml` via `engine/cmake/ggml_substrate`). **Zero `libllama` compile, link, or runtime dependency** in native-only builds (`-DZWAAN_BUILD_REFERENCE=OFF`).
+- **Native Zero-`libllama` Engine (`engine/`):** `libzwaan_native_{core,runtime,engine}.so` (GGUF loader, `ZwaanBufferPool`, `ResidencyController`, contiguous KV cache, BPE tokenizer, Qwen2 dense execution directly over isolated `libggml` via `engine/cmake/ggml_substrate`). **Zero `libllama` compile, link, or runtime dependency** in native-only builds (`-DZWAAN_BUILD_REFERENCE=OFF`).
 - **Temporary Reference Backend (`integrations/llama.cpp/`, `argus_cache/csrc/`):** Optional transition adapter against pinned `llama.cpp` revision `1579b02545274244eb159d204218d8dfab37baf0`. Never rename or mechanically rewrite `integrations/llama.cpp/argus.patch`.
 - **Python Package (`zwaan/`, `tools/packaging/build_native_wheel.py`):** Zero third-party Python runtime dependencies (`dependencies = []`). Base CPU wheel (`zwaan-inference`) owns `zwaan/`; separate CUDA plugin wheel (`zwaan-inference-cuda`) owns `zwaan_cuda/` with zero file overlap and zero redistributed NVIDIA proprietary binaries.
 
@@ -14,7 +14,7 @@ This file provides concise, repository-specific rules for automated coding agent
 
 - `include/` — Public C99 ABI header (`zwaan_engine.h`).
 - `engine/` — Independent C++17 native engine + `cmake/ggml_substrate/` wrapper.
-- `rust/` — Rust workspace (`argus-core`, `argus-cli` -> `zwaan`, `argusd` -> `zwaand`).
+- `rust/` — Rust workspace (`zwaan-core`, `zwaan-cli` -> `zwaan`, `zwaand` -> `zwaand`).
 - `zwaan/` — Python `NativeEngine` (`ctypes`), `ZwaanClient` (stdlib HTTP/SSE), CLI entry points.
 - `tools/` — Packaging (`packaging/build_native_wheel.py`), differential diagnostics (`diff_diag/`), benchmarks (`bench/`), GitHub config (`github/`).
 - `tests/` — Python hygiene/SDK/CI/PR-policy tests and C/C++ ABI/loader tests (`tests/cpp/`).
@@ -53,7 +53,7 @@ cmake --build build-native -j"$(nproc)"
 ## 5. Hardware Discovery, Memory Ownership, and Correctness
 
 - **Dynamic discovery only:** Never hardcode GPU device indices, vendor/model names, or static VRAM constants. Reconcile requested placement against live discovered engine capabilities (`caps.backend_name`, `discover_devices()`).
-- **Explicit ownership:** Separate immutable shared model weights from mutable per-context state (`ArgusBufferPool`, `NativeKvCache`). Synchronize streams/events before buffer reuse; ensure mid-prefill cancellation rolls back state or marks the context invalid cleanly.
+- **Explicit ownership:** Separate immutable shared model weights from mutable per-context state (`ZwaanBufferPool`, `NativeKvCache`). Synchronize streams/events before buffer reuse; ensure mid-prefill cancellation rolls back state or marks the context invalid cleanly.
 - **Correctness before speed:** Never accept or report a performance optimization without matching correctness verification. Keep `Q4_0` KV cache experimental (never default on native).
 
 ## 6. Verification & Performance Reporting Rules
