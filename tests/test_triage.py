@@ -55,8 +55,16 @@ def test_all_automation_labels_exist_in_manifest() -> None:
     labeler = yaml.safe_load((GITHUB_DIR / "labeler.yml").read_text())
     assert set(labeler) <= MANIFEST
     drafter = yaml.safe_load((GITHUB_DIR / "release-drafter.yml").read_text())
+    assert "exclude-labels" not in drafter, "Use v8 pre-exclude category instead of deprecated exclude-labels"
     for cat in drafter["categories"]:
-        assert set(cat["labels"]) <= MANIFEST, cat
+        assert "label" not in cat and "labels" not in cat, f"Use v8 'when' condition in category: {cat}"
+        when = cat.get("when") or {}
+        cat_labels = ([when["label"]] if "label" in when else []) + list(when.get("labels") or [])
+        assert cat_labels, f"Category missing v8 when.label/labels: {cat}"
+        if cat.get("type") != "pre-exclude":
+            assert set(cat_labels) <= MANIFEST, cat
+    for legacy_var in ("$TITLE", "$NUMBER", "$AUTHOR"):
+        assert legacy_var not in drafter.get("change-template", ""), f"Legacy v7 var {legacy_var} in change-template"
     dependabot = yaml.safe_load((GITHUB_DIR / "dependabot.yml").read_text())
     for upd in dependabot["updates"]:
         assert "dependencies" in upd["labels"]
