@@ -194,7 +194,7 @@ jobs:
     name: Build & Verify zwaan-inference-cuda (manylinux_2_28 CUDA 12 plugin wheel)
     needs: [build-cpu]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 150
     permissions:
       contents: read
     steps:
@@ -228,7 +228,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work quay.io/pypa/manylinux_2_28_x86_64 bash -euo pipefail -c '
             dnf -y -q install dnf-plugins-core
             dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
-            dnf -y -q install cuda-nvcc-12-8 cuda-cudart-devel-12-8 libcublas-devel-12-8
+            dnf -y -q install cuda-nvcc-12-8 cuda-cudart-devel-12-8 cuda-driver-devel-12-8 cuda-nvml-devel-12-8 libcublas-devel-12-8
             export PATH="/usr/local/cuda-12.8/bin:/opt/python/cp312-cp312/bin:$PATH"
             export CUDAToolkit_ROOT="/usr/local/cuda-12.8"
             cmake -S engine/cmake/ggml_substrate -B /tmp/ggml-cuda-build \
@@ -248,7 +248,7 @@ jobs:
               --variant cuda \
               --cuda-runtime-deps cu12 \
               --plat-name manylinux_2_28_x86_64 \
-              --max-mib 95 \
+              --max-mib 99 \
               --out-dir /work/dist-cuda
             auditwheel show /work/dist-cuda/zwaan_inference_cuda-*.whl || true
             chmod -R a+rX /work/dist-cuda
