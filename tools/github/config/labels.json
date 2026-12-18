@@ -41,6 +41,12 @@
 
     { "name": "good first issue", "color": "7057FF", "description": "Well-scoped starter task suitable for first-time contributors" },
     { "name": "help wanted", "color": "008672", "description": "Community contributions or hardware verification welcome" },
-    { "name": "hardware-verification-needed", "color": "A8BDF0", "description": "Needs verification on physical hardware unavailable to maintainers" }
+    { "name": "hardware-verification-needed", "color": "A8BDF0", "description": "Needs verification on physical hardware unavailable to maintainers" },
+    { "name": "dependencies", "color": "0366D6", "description": "Dependency version bump; applied automatically to Dependabot PRs" },
+    { "name": "size: XS", "color": "3CBF00", "description": "PR changes up to 10 meaningful lines (lockfiles, patches, generated/binary excluded)" },
+    { "name": "size: S", "color": "5D9801", "description": "PR changes 11-100 meaningful lines" },
+    { "name": "size: M", "color": "7F7203", "description": "PR changes 101-500 meaningful lines" },
+    { "name": "size: L", "color": "A14C05", "description": "PR changes 501-1000 meaningful lines" },
+    { "name": "size: XL", "color": "C32607", "description": "PR changes more than 1000 meaningful lines; consider splitting" }
   ]
 }

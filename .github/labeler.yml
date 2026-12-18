@@ -1,0 +1,89 @@
+# Path-based PR labels (actions/labeler v7). Applied by .github/workflows/triage.yml.
+# Only existing `area:*` / `type: docs` labels are used. Priority and difficulty are never inferred.
+
+"area: c-abi":
+  - changed-files:
+      - any-glob-to-any-file:
+          - include/**
+          - engine/src/zwaan_abi_shim.cpp
+          - tests/cpp/test_zwaan_c99_abi.c
+
+"area: native-engine":
+  - changed-files:
+      - any-glob-to-any-file:
+          - engine/src/argus_native_*
+          - engine/src/argus_qwen2_*
+          - engine/src/argus_arch_desc.cpp
+          - engine/src/argus_weight_loader.cpp
+          - engine/include_internal/**
+
+"area: gguf-loader":
+  - changed-files:
+      - any-glob-to-any-file:
+          - engine/src/argus_gguf_*
+          - rust/crates/argus-core/src/gguf*.rs
+          - tests/cpp/test_argus_native_loader.cpp
+          - tests/cpp/test_argus_loader_diff.cpp
+
+"area: memory-planner":
+  - changed-files:
+      - any-glob-to-any-file:
+          - engine/src/argus_residency.cpp
+          - engine/src/argus_buffer_pool.cpp
+          - rust/crates/argus-core/src/planner/**
+          - rust/crates/argus-core/src/vram_planner.rs
+
+"area: kv-cache":
+  - changed-files:
+      - any-glob-to-any-file:
+          - engine/src/argus_kv_cache.cpp
+
+"area: tokenizer":
+  - changed-files:
+      - any-glob-to-any-file:
+          - engine/src/argus_tokenizer.cpp
+          - engine/src/argus_unicode_tables.h
+          - tests/cpp/test_argus_g3_m5_tokenizer.cpp
+
+"area: reference-adapter":
+  - changed-files:
+      - any-glob-to-any-file:
+          - engine/src/llama_ref_*
+          - integrations/llama.cpp/**
+          - argus_cache/csrc/**
+
+"area: rust-control-plane":
+  - changed-files:
+      - any-glob-to-any-file:
+          - rust/**
+
+"area: python-sdk":
+  - changed-files:
+      - any-glob-to-any-file:
+          - zwaan/**
+          - pyproject.toml
+          - tests/test_python_client.py
+
+"area: build-ci":
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/workflows/**
+          - .github/dependabot.yml
+          - engine/CMakeLists.txt
+          - engine/cmake/**
+          - tools/packaging/**
+          - docker/**
+
+"area: benchmarks":
+  - changed-files:
+      - any-glob-to-any-file:
+          - benchmarks/**
+          - tools/bench/**
+          - docs/measurements/**
+
+# Docs-only changes: every changed file must match the single brace glob
+# (`any-glob-to-all-files` requires one glob to cover all files).
+"type: docs":
+  - changed-files:
+      - any-glob-to-all-files:
+          - "{**/*.md,docs/**,assets/**}"

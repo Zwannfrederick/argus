@@ -25,7 +25,7 @@ python3 tools/github/configure_organization.py --apply
 # 4. Repository metadata, topics, merge policy, private vulnerability reporting, Dependabot fixes
 python3 tools/github/apply_settings.py --repo zwaan-labs/zwaan-inference --apply
 
-# 5. Synchronize curated 37-label taxonomy (preserves existing defaults)
+# 5. Synchronize curated label taxonomy (preserves existing defaults)
 python3 tools/github/sync_labels.py --repo zwaan-labs/zwaan-inference --apply
 
 # 6. After merging oss/zwaan-foundation into main and observing green ci-gate:
@@ -41,3 +41,22 @@ python3 tools/github/configure_rulesets.py --repo zwaan-labs/zwaan-inference --a
 5. Configure **PyPI Trusted Publishing** (OIDC) with distinct GitHub Environments before publishing `v0.1.0-alpha.1` (`0.1.0a1`):
    - `zwaan-inference` -> workflow `publish-pypi.yml`, environment `pypi`
    - `zwaan-inference-cuda` -> workflow `publish-pypi.yml`, environment `pypi-cuda`
+
+## PR and Issue Triage Automation
+
+All triage runs on GitHub-hosted Actions with the default `GITHUB_TOKEN`; no paid services or external APIs.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Path labels | `.github/labeler.yml` + `triage.yml` (`actions/labeler`) | Adds existing `area:*` labels from changed paths, and `type: docs` for docs-only PRs. Never removes labels. |
+| Size labels | `tools/github/triage.py pr` | One `size: XS/S/M/L/XL` label from the same meaningful-line count as `pr_policy_check.py` (lockfiles, patches, generated and binary files excluded). Replaces a stale size label. |
+| Issue Form areas | `tools/github/triage.py issue` | Maps dropdown answers (hardware backend, bug execution mode, model-support backend) to `area:*`. Form `type:*` and `status: needs-triage` labels still come from the form itself. |
+| First-time welcome | `triage.py` | One comment per PR/issue for `FIRST_TIME_CONTRIBUTOR` / `FIRST_TIMER`, guarded by a marker. Bots are skipped. |
+| Dependabot | `.github/dependabot.yml` | Native `labels:`: `dependencies` + ecosystem area + `type: maintenance`. No extra workflow. |
+| Release notes | `release-drafter.yml` | Keeps one draft release up to date on pushes to `main`. Placeholder tag `unreleased-draft` cannot pass the `publish-pypi.yml` tag check. |
+
+Security model: GitHub blocks `pull_request_target` on public repositories by default, so PR triage chains off the `ci` workflow with `workflow_run` (`types: [requested]`). That event always runs the default-branch workflow and scripts; PR head code is never checked out. The PR number is resolved from head owner, branch, and exact head SHA, which also works for forks. Event strings reach scripts only through `env:`.
+
+Never automated: merging, closing, assigning, `priority:*`, `good first issue`, `help wanted`, and Project #2 Priority/Difficulty fields. Project #2 picks items up through its own built-in auto-add workflow; nothing here writes to the project.
+
+Projects filter for dependency PRs: `label:dependencies` (or `author:app/dependabot`).
