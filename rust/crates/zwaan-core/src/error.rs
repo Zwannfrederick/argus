@@ -1,9 +1,9 @@
 use thiserror::Error;
 
-pub type Result<T> = std::result::Result<T, ArgusError>;
+pub type Result<T> = std::result::Result<T, ZwaanError>;
 
 #[derive(Debug, Error)]
-pub enum ArgusError {
+pub enum ZwaanError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

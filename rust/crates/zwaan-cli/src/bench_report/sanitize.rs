@@ -1,14 +1,14 @@
 //! Strict allow-list anonymization and GitHub Discussions Markdown rendering for
-//! `argus bench --share` (`argus.hardware_report.v1`).
+//! `zwaan bench --share` (`zwaan.hardware_report.v1`).
 
 use std::path::Path;
 
-use argus_core::command::LaunchPlan;
-use argus_core::gguf::GgufLayout;
-use argus_core::hw_discovery::HardwareProfile;
 use serde_json::{json, Map, Value};
+use zwaan_core::command::LaunchPlan;
+use zwaan_core::gguf::GgufLayout;
+use zwaan_core::hw_discovery::HardwareProfile;
 
-pub const REPORT_SCHEMA: &str = "argus.hardware_report.v1";
+pub const REPORT_SCHEMA: &str = "zwaan.hardware_report.v1";
 pub const DISCUSSIONS_URL: &str =
     "https://github.com/zwaan-labs/zwaan-inference/discussions/categories/hardware-reports";
 
@@ -234,14 +234,14 @@ pub fn sanitize_plan(
                 "total_moe_layers": p.total_moe_layers,
                 "load_mode": lp.load_mode.as_deref().or(p.load_mode.as_deref()),
                 "p3_buffers": p.p3_buffers,
-                "has_libargus": lp.has_libargus,
+                "has_ref_extensions": lp.has_ref_extensions,
             });
         }
         return json!({
             "allocated_ctx": eff_ctx,
             "kv_cache_type": eff_kv,
             "load_mode": lp.load_mode,
-            "has_libargus": lp.has_libargus,
+            "has_ref_extensions": lp.has_ref_extensions,
         });
     }
     if allocated_ctx.is_some() || kv_cache_type.is_some() {
@@ -255,8 +255,8 @@ pub fn sanitize_plan(
 }
 
 /// Strict allow-list sanitizer for `/props` -> `argus` runtime + Level-1 decode profile metrics.
-pub fn sanitize_argus_runtime(argus_val: &Value) -> Value {
-    let Some(obj) = argus_val.as_object() else {
+pub fn sanitize_zwaan_runtime(zwaan_val: &Value) -> Value {
+    let Some(obj) = zwaan_val.as_object() else {
         return Value::Null;
     };
     let mut out = Map::new();
@@ -347,9 +347,9 @@ pub fn sanitize_argus_runtime(argus_val: &Value) -> Value {
 /// Render a ready-to-paste GitHub Discussions Markdown card with summary table + collapsible JSON.
 pub fn render_discussion_markdown(report: &Value) -> String {
     let ver = report
-        .get("argus_version")
+        .get("zwaan_version")
         .and_then(Value::as_str)
-        .unwrap_or(argus_core::VERSION);
+        .unwrap_or(zwaan_core::VERSION);
     let date = report
         .get("date_utc")
         .and_then(Value::as_str)
@@ -485,11 +485,11 @@ pub fn render_discussion_markdown(report: &Value) -> String {
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
                     let hea_mode = entry
-                        .pointer("/argus_runtime/hea_mode")
+                        .pointer("/zwaan_runtime/hea_mode")
                         .and_then(Value::as_str)
                         .unwrap_or("—");
                     let s1_split = entry
-                        .pointer("/argus_runtime/s1_split_calls")
+                        .pointer("/zwaan_runtime/s1_split_calls")
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
                     md.push_str(&format!(
@@ -501,7 +501,7 @@ pub fn render_discussion_markdown(report: &Value) -> String {
     }
 
     let pretty = serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".into());
-    md.push_str("\n<details>\n<summary>Anonymous JSON Report (<code>argus.hardware_report.v1</code>)</summary>\n\n```json\n");
+    md.push_str("\n<details>\n<summary>Anonymous JSON Report (<code>zwaan.hardware_report.v1</code>)</summary>\n\n```json\n");
     md.push_str(&pretty);
     md.push_str("\n```\n\n</details>\n");
     md
@@ -511,7 +511,7 @@ pub fn render_discussion_markdown(report: &Value) -> String {
 mod tests {
     use super::*;
     use crate::bench::summarize_stats;
-    use argus_core::hw_discovery::{
+    use zwaan_core::hw_discovery::{
         CpuCacheHierarchy, CpuIsaCapabilities, CpuTopology, GpuBackendKind, GpuProfile,
         SystemHealth,
     };
@@ -664,7 +664,7 @@ mod tests {
             true,
             false,
         );
-        let raw_argus = json!({
+        let raw_zwaan = json!({
             "enabled": true,
             "backend": "cuda",
             "model_path": "/home/alice/secret/qwen4-35b.gguf",
@@ -685,10 +685,10 @@ mod tests {
                 "d2h_kib_per_tok": 491.9
             }
         });
-        let argus_sanitized = sanitize_argus_runtime(&raw_argus);
+        let zwaan_sanitized = sanitize_zwaan_runtime(&raw_zwaan);
         let report = json!({
             "schema": REPORT_SCHEMA,
-            "argus_version": "2.6.0",
+            "zwaan_version": "2.6.0",
             "build_profile": "release",
             "date_utc": "2026-12-06",
             "anonymized": true,
@@ -706,7 +706,7 @@ mod tests {
                         "prompt_tok_s": summarize_stats(&[450.0, 460.0, 455.0]),
                         "ttft_ms": summarize_stats(&[720.0, 730.0, 725.0]),
                         "measured_prompt_tokens": 512,
-                        "argus_runtime": argus_sanitized,
+                        "zwaan_runtime": zwaan_sanitized,
                     }
                 }
             }
@@ -735,13 +735,13 @@ mod tests {
         );
         assert_eq!(
             report
-                .pointer("/benchmark/profiles/K8/argus_runtime/hea_mode")
+                .pointer("/benchmark/profiles/K8/zwaan_runtime/hea_mode")
                 .and_then(Value::as_str),
             Some("parallel_hea")
         );
         assert_eq!(
             report
-                .pointer("/benchmark/profiles/K8/argus_runtime/decode_profile/hea_merge_hw_ms")
+                .pointer("/benchmark/profiles/K8/zwaan_runtime/decode_profile/hea_merge_hw_ms")
                 .and_then(Value::as_f64),
             Some(0.14)
         );
@@ -757,6 +757,6 @@ mod tests {
         assert!(md.contains("qwen4-35b.gguf"));
         assert!(md.contains("parallel_hea"));
         assert!(md.contains("<details>"));
-        assert!(md.contains("argus.hardware_report.v1"));
+        assert!(md.contains("zwaan.hardware_report.v1"));
     }
 }

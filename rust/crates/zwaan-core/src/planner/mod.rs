@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::capabilities::{DetectionConfidence, ModelCapabilities, ModelKind};
 use crate::config::VRAM_PROFILES;
-use crate::error::{ArgusError, Result};
+use crate::error::{Result, ZwaanError};
 use crate::gguf::GgufLayout;
 use crate::hw_discovery::{detect_cpu_isa, GpuBackendKind};
 use crate::telemetry::read_available_ram_mib;
@@ -79,13 +79,17 @@ pub struct BackendExecutionCaps {
 }
 
 impl BackendExecutionCaps {
-    pub fn resolve(backend: GpuBackendKind, has_libargus: bool, is_unified_memory: bool) -> Self {
+    pub fn resolve(
+        backend: GpuBackendKind,
+        has_ref_extensions: bool,
+        is_unified_memory: bool,
+    ) -> Self {
         let discrete_gpu = !is_unified_memory && backend != GpuBackendKind::CpuOnly;
         Self {
             backend,
             is_unified_memory,
-            supports_s1_kv_tier: has_libargus && discrete_gpu,
-            supports_p3_async_dma: has_libargus
+            supports_s1_kv_tier: has_ref_extensions && discrete_gpu,
+            supports_p3_async_dma: has_ref_extensions
                 && discrete_gpu
                 && matches!(backend, GpuBackendKind::Cuda | GpuBackendKind::Rocm),
         }
@@ -187,7 +191,7 @@ pub struct PlacementPlan {
     pub p3_buffers: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p3_chunk_mib: Option<u32>,
-    pub use_libargus_auto: bool,
+    pub use_libauto_policy: bool,
     pub embeddings_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pooling: Option<String>,
@@ -230,7 +234,7 @@ pub struct UniversalPlanRequest<'a> {
     pub profile: &'a str,
     pub vram_reserve_mib: Option<f64>,
     pub kv_offload: Option<bool>,
-    pub has_libargus: bool,
+    pub has_ref_extensions: bool,
     pub prefer_p3_prefill: bool,
     pub mmproj_size_mib: f64,
     pub vision_enabled: bool,
@@ -269,7 +273,7 @@ impl<'a> Default for UniversalPlanRequest<'a> {
             profile: "balanced",
             vram_reserve_mib: None,
             kv_offload: None,
-            has_libargus: false,
+            has_ref_extensions: false,
             prefer_p3_prefill: true,
             mmproj_size_mib: 0.0,
             vision_enabled: true,
@@ -382,7 +386,7 @@ pub(crate) fn resolve_p3_chunk_mib(pcie_max_bw_gbs: Option<f64>) -> Option<u32> 
 }
 
 /// Dynamic OS safety reserve scaling proportionally with host/cgroup RAM (6% clamped [256, 2048] MiB),
-/// matching native `ArgusHostMemorySnapshot::dynamic_os_reserve_bytes()` identically.
+/// matching native `ZwaanHostMemorySnapshot::dynamic_os_reserve_bytes()` identically.
 pub fn dynamic_os_ram_reserve_mib(total_ram_mib: Option<f64>, resident_mib: f64) -> f64 {
     if let Some(total) = total_ram_mib.filter(|&t| t > 0.0) {
         return (total * 0.06).clamp(256.0, 2048.0);
@@ -523,7 +527,7 @@ pub fn validate_host_ram_admission_with_total(
         total_ram_mib,
     );
     if required > avail_ram_mib {
-        return Err(ArgusError::MemoryBudget(format!(
+        return Err(ZwaanError::MemoryBudget(format!(
             "Memory admission rejected (Host RAM OOM guard): need ~{required:.1} MiB host RAM \
              (weights={host_weights_mib:.1} MiB, host_kv={host_kv_mib:.1} MiB, uma_gpu={uma_vram_mib:.1} MiB + runtime/OS margin), \
              but only {avail_ram_mib:.1} MiB available. Reduce --n-cpu-moe / context length, enable --lazy-mode on, or use a smaller quant."
@@ -545,7 +549,7 @@ pub fn validate_memory_admission(
         && req.free_vram_mib > 0.0
         && plan.estimated_peak_prefill_vram_mib > req.free_vram_mib
     {
-        return Err(ArgusError::MemoryBudget(format!(
+        return Err(ZwaanError::MemoryBudget(format!(
             "Memory admission rejected (VRAM OOM guard): estimated peak {:.1} MiB exceeds free VRAM {:.1} MiB \
              (mode={}, regime={}). Lower --num-ctx, use --kv-cache-type q4_0, disable --adaptive-mtp, or switch to --device cpu.",
             plan.estimated_peak_prefill_vram_mib,
@@ -602,7 +606,7 @@ pub fn plan_universal_placement(
     req: &UniversalPlanRequest<'_>,
 ) -> Result<PlacementPlan> {
     if !VRAM_PROFILES.contains(&req.profile) {
-        return Err(ArgusError::InvalidConfig(format!(
+        return Err(ZwaanError::InvalidConfig(format!(
             "vram_profile must be one of {}; got {:?}",
             VRAM_PROFILES.join(", "),
             req.profile
@@ -610,7 +614,7 @@ pub fn plan_universal_placement(
     }
     if let Some(b) = req.explicit_p3_buffers {
         if b != 1 && b != 2 {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "explicit_p3_buffers must be 1 or 2; got {b}"
             )));
         }

@@ -1,22 +1,22 @@
 //! End-to-end HTTP/SSE integration tests for `argusd --engine inprocess`.
 //!
 //! Run live GPU tests with:
-//!   ARGUS_LIVE_MODEL="scratch/models/gemma-4-E4B-it-Q4_K_M.gguf" \
+//!   ZWAAN_LIVE_MODEL="scratch/models/gemma-4-E4B-it-Q4_K_M.gguf" \
 //!     LD_LIBRARY_PATH="/opt/cuda/lib64" \
 //!     cargo test --manifest-path rust/Cargo.toml -p argusd --test inprocess_integration -- --nocapture
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use argus_core::config::ArgusConfig;
-use argus_core::telemetry::collect_host_telemetry;
-use argusd::{build_router, AppState, DaemonOptions};
 use serde_json::{json, Value};
+use zwaan_core::config::ZwaanConfig;
+use zwaan_core::telemetry::collect_host_telemetry;
+use zwaand::{build_router, AppState, DaemonOptions};
 
 #[tokio::test]
 async fn inprocess_mode_never_enables_subprocess_supervisor() {
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         engine_mode: "inprocess".into(),
         ..Default::default()
     };
@@ -36,20 +36,20 @@ async fn inprocess_mode_never_enables_subprocess_supervisor() {
 
 #[tokio::test]
 async fn live_inprocess_http_sse_stop_and_disconnect_cancel_recovery() {
-    let Some(model_path) = std::env::var_os("ARGUS_LIVE_MODEL").map(PathBuf::from) else {
-        eprintln!("skipping live inprocess_integration test (set ARGUS_LIVE_MODEL to run)");
+    let Some(model_path) = std::env::var_os("ZWAAN_LIVE_MODEL").map(PathBuf::from) else {
+        eprintln!("skipping live inprocess_integration test (set ZWAAN_LIVE_MODEL to run)");
         return;
     };
-    let ngl: i32 = std::env::var("ARGUS_LIVE_NGL")
+    let ngl: i32 = std::env::var("ZWAAN_LIVE_NGL")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(20);
-    let ncmoe: Option<usize> = std::env::var("ARGUS_LIVE_NCMOE")
+    let ncmoe: Option<usize> = std::env::var("ZWAAN_LIVE_NCMOE")
         .ok()
         .and_then(|v| v.parse().ok());
 
     let tmp = tempfile::tempdir().unwrap();
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         engine_mode: "inprocess".into(),
         llama_server_model: Some(model_path.to_string_lossy().into_owned()),
         num_ctx: 2048,

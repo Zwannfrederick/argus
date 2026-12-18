@@ -1,6 +1,6 @@
-//! G1.5 Arm D Benchmark Driver: Rust bindings (`argus_core::engine`) over `libargus_engine.so`.
+//! G1.5 Arm D Benchmark Driver: Rust bindings (`zwaan_core::engine`) over `libargus_engine.so`.
 //! Build & run in release mode:
-//!   cargo build --release --manifest-path rust/Cargo.toml -p argus-core --example g1_fourway_rust
+//!   cargo build --release --manifest-path rust/Cargo.toml -p zwaan-core --example g1_fourway_rust
 
 use std::env;
 use std::fs;
@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use argus_core::engine::{
+use serde_json::json;
+use zwaan_core::engine::{
     ContextParams, EngineParams, KvDtype, LazyMode, LoadMode, ModelParams, NativeEngine,
     PrefillMode, SamplingParams,
 };
-use serde_json::json;
 
 fn read_vmhwm_mib() -> f64 {
     if let Ok(text) = fs::read_to_string("/proc/self/status") {
@@ -161,7 +161,7 @@ fn main() {
             kv_type_v: kv,
             prefill_mode,
             p3_buffers,
-            argus_auto: true,
+            auto_policy: true,
             ..ContextParams::default()
         })
         .expect("create context");

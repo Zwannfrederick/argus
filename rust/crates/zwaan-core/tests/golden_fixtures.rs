@@ -5,11 +5,11 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use argus_core::command::{build_llama_server_command, ServerCommandParams};
-use argus_core::gguf::inspect_gguf_layout;
-use argus_core::lora::{plan_multi_lora_scales, verify_lora_compatibility, MultiLoraPlanRequest};
-use argus_core::vram_planner::{plan_vram_budget, VramPlanRequest};
 use tempfile::TempDir;
+use zwaan_core::command::{build_llama_server_command, ServerCommandParams};
+use zwaan_core::gguf::inspect_gguf_layout;
+use zwaan_core::lora::{plan_multi_lora_scales, verify_lora_compatibility, MultiLoraPlanRequest};
+use zwaan_core::vram_planner::{plan_vram_budget, VramPlanRequest};
 
 enum KvVal<'a> {
     Str(&'a str),
@@ -425,7 +425,7 @@ fn golden_llama_server_argv_builder() {
 
 #[test]
 fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_gate() {
-    use argus_core::planner::{
+    use zwaan_core::planner::{
         plan_universal_placement, MmprojPlacement, PlacementMode, UniversalPlanRequest,
     };
     let tmp = TempDir::new().unwrap();
@@ -478,7 +478,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
             free_ram_mib: Some(24_000.0),
             num_ctx: 16_384,
             kv_cache_type: "q4_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             mmproj_size_mib: 946.0,
             vision_enabled: true,
             ..Default::default()
@@ -505,7 +505,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
             free_ram_mib: Some(25_000.0),
             num_ctx: 32_768,
             kv_cache_type: "q4_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             mmproj_size_mib: 614.0,
             vision_enabled: true,
@@ -535,7 +535,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     .unwrap();
     assert_eq!(cpu_plan.mode, PlacementMode::CpuOnly);
     assert_eq!(cpu_plan.n_gpu_layers, 0);
-    assert!(!cpu_plan.use_libargus_auto);
+    assert!(!cpu_plan.use_libauto_policy);
     assert!(!cpu_plan.p3_enabled);
 
     // 4. Unknown architecture -> UnknownUpstreamFit (--fit on, never errors)
@@ -558,7 +558,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     .unwrap();
     assert_eq!(uplan.mode, PlacementMode::UnknownUpstreamFit);
     assert!(uplan.use_upstream_fit);
-    assert!(!uplan.use_libargus_auto);
+    assert!(!uplan.use_libauto_policy);
     assert!(!uplan.p3_enabled);
 
     // 5. Partial-GPU Dense VRAM opportunity cost: large f16 KV (>=256 MiB) trades KV VRAM
@@ -571,7 +571,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
             free_ram_mib: Some(24_000.0),
             num_ctx: 65_536,
             kv_cache_type: "f16",
-            has_libargus: true,
+            has_ref_extensions: true,
             vision_enabled: false,
             ..Default::default()
         },
@@ -586,7 +586,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
             num_ctx: 65_536,
             kv_cache_type: "f16",
             kv_offload: Some(true),
-            has_libargus: true,
+            has_ref_extensions: true,
             vision_enabled: false,
             ..Default::default()
         },
@@ -595,10 +595,10 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     assert_eq!(dense_large_kv.mode, PlacementMode::PartialGpu);
     assert_eq!(
         dense_large_kv.kv_placement,
-        argus_core::planner::KvPlacement::TieredHostMirror
+        zwaan_core::planner::KvPlacement::TieredHostMirror
     );
     assert!(!dense_large_kv.kv_offload);
-    assert!(dense_large_kv.use_libargus_auto);
+    assert!(dense_large_kv.use_libauto_policy);
     assert!(
         dense_large_kv.n_gpu_layers >= dense_forced_gpukv.n_gpu_layers + 2,
         "expected tiered KV to unlock >=2 extra GPU dense layers ({} vs {})",
@@ -615,7 +615,7 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
             free_ram_mib: Some(24_000.0),
             num_ctx: 65_536,
             kv_cache_type: "f16",
-            has_libargus: true,
+            has_ref_extensions: true,
             vision_enabled: false,
             ..Default::default()
         },
@@ -624,17 +624,17 @@ fn golden_universal_planner_dense_partial_hybrid_embedding_unknown_and_mmproj_ga
     assert_eq!(dense_full.mode, PlacementMode::FullGpu);
     assert_eq!(
         dense_full.kv_placement,
-        argus_core::planner::KvPlacement::Gpu
+        zwaan_core::planner::KvPlacement::Gpu
     );
     assert!(dense_full.kv_offload);
 }
 
 #[test]
 fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_ram() {
-    use argus_core::command::plan_llama_server_launch;
-    use argus_core::config::{ArgusConfig, AUTO_NUM_CTX};
-    use argus_core::error::ArgusError;
-    use argus_core::telemetry::GpuTelemetry;
+    use zwaan_core::command::plan_llama_server_launch;
+    use zwaan_core::config::{ZwaanConfig, AUTO_NUM_CTX};
+    use zwaan_core::error::ZwaanError;
+    use zwaan_core::telemetry::GpuTelemetry;
 
     let dir = TempDir::new().unwrap();
     let model = dir.path().join("tiny-context.gguf");
@@ -660,7 +660,7 @@ fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_r
     };
     write_model(128);
 
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_model: Some(model.to_string_lossy().into_owned()),
         num_ctx: AUTO_NUM_CTX,
         kv_cache_type: "auto".into(),
@@ -687,18 +687,18 @@ fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_r
     assert!(e.attempted_contexts.windows(2).all(|w| w[0] > w[1]));
     assert!(matches!(
         plan_llama_server_launch(&cfg, &gpu, Some(256.0), None),
-        Err(ArgusError::MemoryBudget(_))
+        Err(ZwaanError::MemoryBudget(_))
     ));
 
-    let explicit = ArgusConfig {
+    let explicit = ZwaanConfig {
         num_ctx: 32768,
         ..cfg.clone()
     };
     assert!(matches!(
         plan_llama_server_launch(&explicit, &gpu, Some(520.0), None),
-        Err(ArgusError::MemoryBudget(_))
+        Err(ZwaanError::MemoryBudget(_))
     ));
-    let legacy = ArgusConfig {
+    let legacy = ZwaanConfig {
         num_ctx: 128,
         kv_cache_type: "q4_0".into(),
         ..cfg
@@ -728,7 +728,7 @@ fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_r
         ],
         65_000_000_000,
     );
-    let huge_cfg = ArgusConfig {
+    let huge_cfg = ZwaanConfig {
         llama_server_model: Some(huge.to_string_lossy().into_owned()),
         num_ctx: AUTO_NUM_CTX,
         kv_cache_type: "auto".into(),
@@ -738,7 +738,7 @@ fn auto_memory_config_resolves_once_before_backend_argv_and_rejects_impossible_r
     };
     let huge_err = plan_llama_server_launch(&huge_cfg, &gpu, Some(24_576.0), None).unwrap_err();
     assert!(
-        matches!(huge_err, ArgusError::MemoryBudget(_)),
+        matches!(huge_err, ZwaanError::MemoryBudget(_)),
         "expected MemoryBudget refusal, got {huge_err:?}"
     );
 }

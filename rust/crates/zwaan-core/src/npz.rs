@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{ArgusError, Result};
+use crate::error::{Result, ZwaanError};
 
 const MAX_ZIP_ENTRIES: usize = 256;
 const MAX_ENTRY_NAME_LEN: usize = 512;
@@ -31,12 +31,12 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
     let mut f = File::open(path)?;
     let file_len = f.metadata()?.len();
     if file_len > MAX_NPZ_FILE_BYTES {
-        return Err(ArgusError::InvalidNpz(format!(
+        return Err(ZwaanError::InvalidNpz(format!(
             "file size {file_len} exceeds cap {MAX_NPZ_FILE_BYTES}"
         )));
     }
     if file_len < 30 {
-        return Err(ArgusError::InvalidNpz(
+        return Err(ZwaanError::InvalidNpz(
             "file too small to be a ZIP/NPZ".into(),
         ));
     }
@@ -54,17 +54,17 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
             break;
         }
         if &sig != b"PK\x03\x04" {
-            return Err(ArgusError::InvalidNpz(format!(
+            return Err(ZwaanError::InvalidNpz(format!(
                 "unexpected ZIP signature at offset {pos}"
             )));
         }
         if entries.len() >= MAX_ZIP_ENTRIES {
-            return Err(ArgusError::InvalidNpz(format!(
+            return Err(ZwaanError::InvalidNpz(format!(
                 "ZIP entry count exceeds cap {MAX_ZIP_ENTRIES}"
             )));
         }
         if pos + 30 > file_len {
-            return Err(ArgusError::InvalidNpz("truncated ZIP local header".into()));
+            return Err(ZwaanError::InvalidNpz("truncated ZIP local header".into()));
         }
         let mut hdr = [0u8; 26];
         f.read_exact(&mut hdr)?;
@@ -76,12 +76,12 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
         let extra_len = u16::from_le_bytes([hdr[24], hdr[25]]) as usize;
 
         if flags & 0x08 != 0 {
-            return Err(ArgusError::InvalidNpz(
+            return Err(ZwaanError::InvalidNpz(
                 "streaming data-descriptor ZIP entries are unsupported".into(),
             ));
         }
         if name_len == 0 || name_len > MAX_ENTRY_NAME_LEN {
-            return Err(ArgusError::InvalidNpz(format!(
+            return Err(ZwaanError::InvalidNpz(format!(
                 "invalid entry name length {name_len}"
             )));
         }
@@ -89,12 +89,12 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
             .checked_add(30)
             .and_then(|v| v.checked_add(name_len as u64))
             .and_then(|v| v.checked_add(extra_len as u64))
-            .ok_or_else(|| ArgusError::InvalidNpz("ZIP offset overflow".into()))?;
+            .ok_or_else(|| ZwaanError::InvalidNpz("ZIP offset overflow".into()))?;
         let data_end = data_start
             .checked_add(u64::from(comp_sz))
-            .ok_or_else(|| ArgusError::InvalidNpz("ZIP entry size overflow".into()))?;
+            .ok_or_else(|| ZwaanError::InvalidNpz("ZIP entry size overflow".into()))?;
         if data_end > file_len {
-            return Err(ArgusError::InvalidNpz(format!(
+            return Err(ZwaanError::InvalidNpz(format!(
                 "ZIP entry payload out of bounds ({data_end} > {file_len})"
             )));
         }
@@ -103,7 +103,7 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
         f.read_exact(&mut name_buf)?;
         let name = String::from_utf8_lossy(&name_buf).into_owned();
         if name.contains("..") || name.starts_with('/') {
-            return Err(ArgusError::InvalidNpz(format!(
+            return Err(ZwaanError::InvalidNpz(format!(
                 "unsafe ZIP entry path {name:?}"
             )));
         }
@@ -131,7 +131,7 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
     }
 
     if entries.is_empty() {
-        return Err(ArgusError::InvalidNpz("archive contains no entries".into()));
+        return Err(ZwaanError::InvalidNpz("archive contains no entries".into()));
     }
     Ok(entries)
 }
@@ -139,14 +139,14 @@ pub fn inspect_npz_metadata(path: &Path) -> Result<Vec<NpyArrayMeta>> {
 /// Parse an NPY v1/v2/v3 header slice safely, returning `(descr, shape)`.
 pub fn parse_npy_header(bytes: &[u8]) -> Result<(String, Vec<usize>)> {
     if bytes.len() < 10 || &bytes[0..6] != b"\x93NUMPY" {
-        return Err(ArgusError::InvalidNpz("missing NPY magic".into()));
+        return Err(ZwaanError::InvalidNpz("missing NPY magic".into()));
     }
     let major = bytes[6];
     let (hdr_len, hdr_start) = match major {
         1 => (u16::from_le_bytes([bytes[8], bytes[9]]) as usize, 10usize),
         2 | 3 => {
             if bytes.len() < 12 {
-                return Err(ArgusError::InvalidNpz("truncated NPY v2/v3 header".into()));
+                return Err(ZwaanError::InvalidNpz("truncated NPY v2/v3 header".into()));
             }
             (
                 u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize,
@@ -154,29 +154,29 @@ pub fn parse_npy_header(bytes: &[u8]) -> Result<(String, Vec<usize>)> {
             )
         }
         other => {
-            return Err(ArgusError::InvalidNpz(format!(
+            return Err(ZwaanError::InvalidNpz(format!(
                 "unsupported NPY version {other}"
             )))
         }
     };
     if hdr_len > MAX_NPY_HEADER_LEN {
-        return Err(ArgusError::InvalidNpz(format!(
+        return Err(ZwaanError::InvalidNpz(format!(
             "NPY header len {hdr_len} exceeds cap {MAX_NPY_HEADER_LEN}"
         )));
     }
     let hdr_end = hdr_start
         .checked_add(hdr_len)
-        .ok_or_else(|| ArgusError::InvalidNpz("NPY header offset overflow".into()))?;
+        .ok_or_else(|| ZwaanError::InvalidNpz("NPY header offset overflow".into()))?;
     if hdr_end > bytes.len() {
-        return Err(ArgusError::InvalidNpz("truncated NPY header dict".into()));
+        return Err(ZwaanError::InvalidNpz("truncated NPY header dict".into()));
     }
     let dict = std::str::from_utf8(&bytes[hdr_start..hdr_end])
-        .map_err(|_| ArgusError::InvalidNpz("non-UTF8 NPY header".into()))?;
+        .map_err(|_| ZwaanError::InvalidNpz("non-UTF8 NPY header".into()))?;
 
     let descr = extract_quoted_field(dict, "'descr'")
-        .ok_or_else(|| ArgusError::InvalidNpz("missing NPY 'descr'".into()))?;
+        .ok_or_else(|| ZwaanError::InvalidNpz("missing NPY 'descr'".into()))?;
     let shape = extract_shape_tuple(dict)
-        .ok_or_else(|| ArgusError::InvalidNpz("missing or invalid NPY 'shape'".into()))?;
+        .ok_or_else(|| ZwaanError::InvalidNpz("missing or invalid NPY 'shape'".into()))?;
     Ok((descr, shape))
 }
 

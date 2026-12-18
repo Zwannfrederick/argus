@@ -408,7 +408,7 @@ pub fn plan_multi_lora_scales(
             num_ctx: req.num_ctx,
             kv_cache_type: req.kv_cache_type,
             vram_reserve_mib: Some(req.vram_reserve_mib),
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             vision_enabled: false,
             ..Default::default()

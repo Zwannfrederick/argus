@@ -1,11 +1,11 @@
-//! Native `argus profile` command: fetches Level-1/Level-2 decode roofline counters,
-//! expert routing telemetry, and GPU/RAM metrics from `argusd` (or direct `llama-server`).
+//! Native `zwaan profile` command: fetches Level-1/Level-2 decode roofline counters,
+//! expert routing telemetry, and GPU/RAM metrics from `zwaand` (or direct `llama-server`).
 
 use std::time::Duration;
 
-use argus_core::telemetry::collect_host_telemetry;
 use reqwest::Client;
 use serde_json::{json, Value};
+use zwaan_core::telemetry::collect_host_telemetry;
 
 pub struct ProfileOptions {
     pub url: String,
@@ -22,7 +22,7 @@ fn with_auth(req: reqwest::RequestBuilder, api_token: Option<&str>) -> reqwest::
     }
 }
 
-/// Reset profiler/expert counters against either `argusd` (`/api/profile/reset`)
+/// Reset profiler/expert counters against either `zwaand` (`/api/profile/reset`)
 /// or direct `llama-server` (`/argus/reset`).
 pub async fn reset_remote_profile(
     client: &Client,
@@ -66,7 +66,7 @@ pub async fn reset_remote_profile(
         .map_err(|e| format!("/argus/reset JSON hatası: {e}"))
 }
 
-/// Fetch profiler + expert stats + host telemetry snapshot from `argusd` or direct `llama-server`.
+/// Fetch profiler + expert stats + host telemetry snapshot from `zwaand` or direct `llama-server`.
 pub async fn fetch_remote_profile(
     client: &Client,
     base_url: &str,

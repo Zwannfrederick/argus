@@ -15,18 +15,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use argus_core::calibration::{
+use reqwest::Client;
+use serde_json::{json, Value};
+use zwaan_core::calibration::{
     build_calibration_key_for_config, default_calibration_store_path, CalibrationEntry,
     CalibrationStore,
 };
-use argus_core::command::{plan_llama_server_launch, resolve_llama_server_binary, LaunchPlan};
-use argus_core::config::{ArgusConfig, AutoOrBool, P3BuffersSetting, QUALITY_MODES, TUNING_MODES};
-use argus_core::gguf::{inspect_gguf_layout, GgufLayout};
-use argus_core::hw_discovery::discover_hardware_profile;
-use argus_core::model_registry::match_mmproj_for_model;
-use argus_core::telemetry::{collect_host_telemetry, read_ram_metrics};
-use reqwest::Client;
-use serde_json::{json, Value};
+use zwaan_core::command::{plan_llama_server_launch, resolve_llama_server_binary, LaunchPlan};
+use zwaan_core::config::{AutoOrBool, P3BuffersSetting, ZwaanConfig, QUALITY_MODES, TUNING_MODES};
+use zwaan_core::gguf::{inspect_gguf_layout, GgufLayout};
+use zwaan_core::hw_discovery::discover_hardware_profile;
+use zwaan_core::model_registry::match_mmproj_for_model;
+use zwaan_core::telemetry::{collect_host_telemetry, read_ram_metrics};
 
 use crate::bench::{run_embedding_call, run_streaming_call, summarize_stats, StreamCallParams};
 use candidates::{
@@ -158,7 +158,7 @@ fn current_gpu_temp_c() -> Option<u32> {
 
 async fn evaluate_candidate(
     client: &Client,
-    base_cfg: &ArgusConfig,
+    base_cfg: &ZwaanConfig,
     cand: &TuneCandidate,
     layout: &GgufLayout,
     repo_root: Option<&Path>,
@@ -419,7 +419,7 @@ pub async fn run_tune(opts: TuneOptions) -> i32 {
         return 2;
     }
 
-    let mut cfg = match ArgusConfig::load_or_default(&opts.cfg_path) {
+    let mut cfg = match ZwaanConfig::load_or_default(&opts.cfg_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Config hatası: {e}");

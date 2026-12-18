@@ -146,7 +146,7 @@ pub fn plan_cpu_only(layout: Option<&GgufLayout>, req: &UniversalPlanRequest<'_>
         p3_enabled: false,
         p3_buffers: 0,
         p3_chunk_mib: None,
-        use_libargus_auto: false,
+        use_libauto_policy: false,
         embeddings_only: caps.map(|c| c.embedding.is_embedding_only).unwrap_or(false),
         default_pooling: caps
             .filter(|c| c.embedding.is_embedding_only)
@@ -210,7 +210,7 @@ pub fn plan_unknown_upstream(
         p3_enabled: false,
         p3_buffers: 0,
         p3_chunk_mib: None,
-        use_libargus_auto: false,
+        use_libauto_policy: false,
         embeddings_only: false,
         default_pooling: None,
         load_mode: Some("mmap".into()),
@@ -284,7 +284,7 @@ pub fn plan_embedding(
             p3_enabled: false,
             p3_buffers: 0,
             p3_chunk_mib: None,
-            use_libargus_auto: false,
+            use_libauto_policy: false,
             embeddings_only: true,
             default_pooling: Some(pooling),
             load_mode: Some("mmap".into()),
@@ -312,8 +312,11 @@ pub fn plan_embedding(
 /// Dense, Dense+SWA, Hybrid-Recurrent-Dense, and Pure-SSM placement (Full GPU or exact Partial `-ngl k`).
 pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>) -> PlacementPlan {
     let caps = &layout.capabilities;
-    let exec_caps =
-        BackendExecutionCaps::resolve(req.backend_kind, req.has_libargus, req.is_unified_memory);
+    let exec_caps = BackendExecutionCaps::resolve(
+        req.backend_kind,
+        req.has_ref_extensions,
+        req.is_unified_memory,
+    );
     let reserve = resolve_reserve_mib(req);
     let bpe = kv_bytes_per_elem(req.kv_cache_type);
     let has_attn = caps.has_attention();
@@ -402,7 +405,7 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
             p3_enabled: false,
             p3_buffers: 0,
             p3_chunk_mib: None,
-            use_libargus_auto: false,
+            use_libauto_policy: false,
             embeddings_only: false,
             default_pooling: None,
             load_mode: Some("mmap".into()),
@@ -566,7 +569,7 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
     } else {
         KvPlacement::Cpu
     };
-    let use_libargus_auto =
+    let use_libauto_policy =
         exec_caps.supports_s1_kv_tier && kv_placement == KvPlacement::TieredHostMirror;
     let regime = if req.is_unified_memory {
         MemoryRegime::R4UnifiedUma
@@ -610,7 +613,7 @@ pub fn plan_dense_or_hybrid(layout: &GgufLayout, req: &UniversalPlanRequest<'_>)
         p3_enabled: false,
         p3_buffers: 0,
         p3_chunk_mib: None,
-        use_libargus_auto,
+        use_libauto_policy,
         embeddings_only: false,
         default_pooling: None,
         load_mode,

@@ -88,8 +88,8 @@ pub struct BinaryBackendInfo {
     pub binary_path: String,
     pub compiled_backends: Vec<GpuBackendKind>,
     pub primary_backend: GpuBackendKind,
-    pub has_libargus: bool,
-    pub is_local_argus_build: bool,
+    pub has_ref_extensions: bool,
+    pub is_local_ref_build: bool,
     pub supports_lazy_mode: bool,
 }
 
@@ -140,7 +140,7 @@ fn build_dir_order(preferred: Option<GpuBackendKind>) -> Vec<&'static str> {
 }
 
 /// Locate the preferred local ARGUS `llama-server` binary across v2.4.0 and v2.3.0 build trees.
-pub fn default_argus_llama_server_for_backend(
+pub fn default_ref_llama_server_for_backend(
     preferred: Option<GpuBackendKind>,
     repo_root: Option<&Path>,
 ) -> Option<PathBuf> {
@@ -164,8 +164,8 @@ pub fn default_argus_llama_server_for_backend(
     None
 }
 
-pub fn default_argus_llama_server(repo_root: Option<&Path>) -> Option<PathBuf> {
-    default_argus_llama_server_for_backend(None, repo_root)
+pub fn default_ref_llama_server(repo_root: Option<&Path>) -> Option<PathBuf> {
+    default_ref_llama_server_for_backend(None, repo_root)
 }
 
 pub fn resolve_llama_server_binary_for_backend(
@@ -178,7 +178,7 @@ pub fn resolve_llama_server_binary_for_backend(
             return ex.to_string();
         }
     }
-    if let Some(local) = default_argus_llama_server_for_backend(preferred, repo_root) {
+    if let Some(local) = default_ref_llama_server_for_backend(preferred, repo_root) {
         if is_executable_file(&local) {
             return local.to_string_lossy().into_owned();
         }
@@ -238,7 +238,7 @@ pub fn inspect_binary_backends(
 ) -> BinaryBackendInfo {
     let mut compiled = Vec::new();
     let mut scan_targets = Vec::new();
-    let mut has_libargus = false;
+    let mut has_ref_extensions = false;
     let mut supports_lazy_mode = false;
 
     if binary_path.is_file() {
@@ -313,36 +313,36 @@ pub fn inspect_binary_backends(
                 .map(|e| fs::canonicalize(e).ok() == fs::canonicalize(binary_path).ok())
                 .unwrap_or(false)
             {
-                has_libargus = true;
+                has_ref_extensions = true;
             }
             continue;
         }
         let (a, l) = scan_binary_markers(&cand);
-        has_libargus |= a;
+        has_ref_extensions |= a;
         supports_lazy_mode |= l;
-        if has_libargus && supports_lazy_mode {
+        if has_ref_extensions && supports_lazy_mode {
             break;
         }
     }
 
-    let is_local_argus_build = expected_argus_bin
+    let is_local_ref_build = expected_argus_bin
         .map(|d| fs::canonicalize(d).ok() == fs::canonicalize(binary_path).ok() || d == binary_path)
         .unwrap_or(false)
-        || has_libargus;
+        || has_ref_extensions;
     let primary_backend = compiled.first().copied().unwrap_or(GpuBackendKind::CpuOnly);
 
     BinaryBackendInfo {
         binary_path: binary_path.to_string_lossy().into_owned(),
         compiled_backends: compiled,
         primary_backend,
-        has_libargus,
-        is_local_argus_build,
+        has_ref_extensions,
+        is_local_ref_build,
         supports_lazy_mode,
     }
 }
 
-pub fn binary_has_libargus(binary_path: &Path, expected_argus_bin: Option<&Path>) -> bool {
-    inspect_binary_backends(binary_path, expected_argus_bin).has_libargus
+pub fn binary_has_ref_extensions(binary_path: &Path, expected_argus_bin: Option<&Path>) -> bool {
+    inspect_binary_backends(binary_path, expected_argus_bin).has_ref_extensions
 }
 
 /// Build multi-distro `LD_LIBRARY_PATH` covering local `bin/`, CUDA (`/opt/cuda`, `/usr/local/cuda`),

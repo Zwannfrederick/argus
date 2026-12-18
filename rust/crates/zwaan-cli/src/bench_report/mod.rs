@@ -1,5 +1,5 @@
 //! One-command hardware benchmark and strictly anonymized, shareable JSON/Markdown report
-//! (`argus bench --share`) designed for zero-friction community hardware data collection
+//! (`zwaan bench --share`) designed for zero-friction community hardware data collection
 //! on GitHub Discussions (strictly local & offline: nothing is ever uploaded automatically).
 
 pub mod sanitize;
@@ -8,13 +8,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use argus_core::command::{plan_llama_server_launch, LaunchPlan};
-use argus_core::config::{ArgusConfig, AUTO_NUM_CTX};
-use argus_core::gguf::{inspect_gguf_layout, GgufLayout};
-use argus_core::hw_discovery::discover_hardware_profile;
-use argus_core::telemetry::{collect_host_telemetry, read_ram_metrics};
 use reqwest::Client;
 use serde_json::{json, Map, Value};
+use zwaan_core::command::{plan_llama_server_launch, LaunchPlan};
+use zwaan_core::config::{ZwaanConfig, AUTO_NUM_CTX};
+use zwaan_core::gguf::{inspect_gguf_layout, GgufLayout};
+use zwaan_core::hw_discovery::discover_hardware_profile;
+use zwaan_core::telemetry::{collect_host_telemetry, read_ram_metrics};
 
 use crate::bench::{
     build_synthetic_prompt, extract_pcie_kib_per_tok, gpu_temp_now, run_embedding_call,
@@ -25,8 +25,8 @@ use crate::tuner::candidates::measure_ddr_bandwidth_gbs;
 use crate::tuner::{pick_ephemeral_port, read_swap_used_mib, TempServerGuard};
 
 use sanitize::{
-    render_discussion_markdown, round1, sanitize_argus_runtime, sanitize_hardware, sanitize_model,
-    sanitize_plan, utc_date_from_unix, DISCUSSIONS_URL, REPORT_SCHEMA,
+    render_discussion_markdown, round1, sanitize_hardware, sanitize_model, sanitize_plan,
+    sanitize_zwaan_runtime, utc_date_from_unix, DISCUSSIONS_URL, REPORT_SCHEMA,
 };
 
 pub struct ShareBenchOptions {
@@ -146,7 +146,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
     let date_utc = utc_date_from_unix(ts_unix);
 
     let client = Client::new();
-    let cfg_loaded = ArgusConfig::load_or_default(&opts.cfg_path).unwrap_or_default();
+    let cfg_loaded = ZwaanConfig::load_or_default(&opts.cfg_path).unwrap_or_default();
 
     let live_server_reachable = !opts.hardware_only
         && (opts.url_explicit || opts.model_override.is_none())
@@ -233,7 +233,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
             };
 
             let log_path = std::env::temp_dir().join(format!(
-                "argus-share-bench-{}-{port}.log",
+                "zwaan-share-bench-{}-{port}.log",
                 std::process::id()
             ));
             let mut guard = match TempServerGuard::spawn(&plan, log_path.clone()) {
@@ -483,13 +483,13 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
                     }
                 }
 
-                let prof_argus =
+                let prof_zwaan =
                     fetch_remote_profile(&client, &active_url, active_token.as_deref())
                         .await
                         .ok()
-                        .and_then(|v| v.get("argus").cloned())
+                        .and_then(|v| v.get("zwaan").or_else(|| v.get("argus")).cloned())
                         .unwrap_or(Value::Null);
-                let pcie_kib_tok = extract_pcie_kib_per_tok(&prof_argus);
+                let pcie_kib_tok = extract_pcie_kib_per_tok(&prof_zwaan);
 
                 profiles_map.insert(
                     label.clone(),
@@ -503,7 +503,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
                         "cache_tokens": cache_n_last,
                         "predicted_tokens": pred_n_last,
                         "pcie_kib_per_tok": pcie_kib_tok,
-                        "argus_runtime": sanitize_argus_runtime(&prof_argus),
+                        "zwaan_runtime": sanitize_zwaan_runtime(&prof_zwaan),
                     }),
                 );
             }
@@ -581,7 +581,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
 
     let report = json!({
         "schema": REPORT_SCHEMA,
-        "argus_version": argus_core::VERSION,
+        "zwaan_version": zwaan_core::VERSION,
         "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "date_utc": date_utc,
         "anonymized": true,
@@ -618,7 +618,7 @@ pub async fn run_share_bench(opts: ShareBenchOptions) -> i32 {
         }
         Some(out_p.clone())
     } else if !opts.as_json && !opts.as_markdown {
-        let default_p = PathBuf::from(format!("argus-hardware-report-{date_utc}.json"));
+        let default_p = PathBuf::from(format!("zwaan-hardware-report-{date_utc}.json"));
         match fs::write(&default_p, &pretty_json) {
             Ok(()) => Some(default_p),
             Err(e) => {

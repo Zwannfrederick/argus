@@ -4,11 +4,11 @@ use std::fs;
 use std::hint::black_box;
 use std::time::Instant;
 
-use argus_core::command::LaunchPlan;
-use argus_core::gguf::GgufLayout;
-use argus_core::hw_discovery::HardwareProfile;
-use argus_core::planner::PlacementMode;
 use serde::{Deserialize, Serialize};
+use zwaan_core::command::LaunchPlan;
+use zwaan_core::gguf::GgufLayout;
+use zwaan_core::hw_discovery::HardwareProfile;
+use zwaan_core::planner::PlacementMode;
 
 use crate::bench::StatsSummary;
 

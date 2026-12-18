@@ -1,5 +1,5 @@
 [package]
-name = "argus-cli"
+name = "zwaan-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ name = "zwaan"
 path = "src/main.rs"
 
 [dependencies]
-argus-core.workspace = true
+zwaan-core.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 libc.workspace = true

@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use crate::error::{ArgusError, Result};
+use crate::error::{Result, ZwaanError};
 
 const MAX_KV_ENTRIES: u64 = 1_000_000;
 const MAX_TENSORS: u64 = 1_000_000;
@@ -139,9 +139,9 @@ impl BoundedReader {
         let cur = self.pos;
         let end = cur
             .checked_add(need)
-            .ok_or_else(|| ArgusError::InvalidGguf("offset overflow".into()))?;
+            .ok_or_else(|| ZwaanError::InvalidGguf("offset overflow".into()))?;
         if end > self.file_len {
-            return Err(ArgusError::InvalidGguf(format!(
+            return Err(ZwaanError::InvalidGguf(format!(
                 "unexpected EOF: need {need} bytes at {cur}, file size {}",
                 self.file_len
             )));
@@ -163,7 +163,7 @@ impl BoundedReader {
             return Ok(());
         }
         let off = i64::try_from(n)
-            .map_err(|_| ArgusError::InvalidGguf("skip offset exceeds i64".into()))?;
+            .map_err(|_| ZwaanError::InvalidGguf("skip offset exceeds i64".into()))?;
         self.inner.seek_relative(off)?;
         self.pos += n;
         Ok(())
@@ -180,7 +180,7 @@ impl BoundedReader {
     fn read_string(&mut self) -> Result<String> {
         let len = self.read_u64()?;
         if len > MAX_STRING_BYTES {
-            return Err(ArgusError::InvalidGguf(format!(
+            return Err(ZwaanError::InvalidGguf(format!(
                 "string length {len} exceeds cap {MAX_STRING_BYTES}"
             )));
         }
@@ -194,7 +194,7 @@ impl BoundedReader {
     fn skip_string(&mut self) -> Result<()> {
         let len = self.read_u64()?;
         if len > MAX_STRING_BYTES {
-            return Err(ArgusError::InvalidGguf(format!(
+            return Err(ZwaanError::InvalidGguf(format!(
                 "string length {len} exceeds cap {MAX_STRING_BYTES}"
             )));
         }
@@ -216,7 +216,7 @@ impl BoundedReader {
             }
             11 => i64::from_le_bytes(self.read_exact_bytes::<8>()?),
             other => {
-                return Err(ArgusError::InvalidGguf(format!(
+                return Err(ZwaanError::InvalidGguf(format!(
                     "expected integer GGUF type, got {other}"
                 )))
             }
@@ -231,21 +231,21 @@ impl BoundedReader {
             self.skip_string()
         } else if vtype == 9 {
             if depth >= MAX_NESTED_ARRAY_DEPTH {
-                return Err(ArgusError::InvalidGguf(
+                return Err(ZwaanError::InvalidGguf(
                     "nested GGUF array depth exceeded".into(),
                 ));
             }
             let et = self.read_u32()?;
             let cnt = self.read_u64()?;
             if cnt > MAX_ARRAY_LEN {
-                return Err(ArgusError::InvalidGguf(format!(
+                return Err(ZwaanError::InvalidGguf(format!(
                     "array length {cnt} exceeds cap {MAX_ARRAY_LEN}"
                 )));
             }
             if let Some(esz) = scalar_size(et) {
                 let total = esz
                     .checked_mul(cnt)
-                    .ok_or_else(|| ArgusError::InvalidGguf("array byte size overflow".into()))?;
+                    .ok_or_else(|| ZwaanError::InvalidGguf("array byte size overflow".into()))?;
                 self.skip_bytes(total)
             } else {
                 for _ in 0..cnt {
@@ -254,7 +254,7 @@ impl BoundedReader {
                 Ok(())
             }
         } else {
-            Err(ArgusError::InvalidGguf(format!(
+            Err(ZwaanError::InvalidGguf(format!(
                 "unknown GGUF metadata value type {vtype}"
             )))
         }
@@ -268,32 +268,32 @@ pub(crate) fn parse_gguf_header(
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
     if file_len < 24 {
-        return Err(ArgusError::InvalidGguf(format!(
+        return Err(ZwaanError::InvalidGguf(format!(
             "file too small ({file_len} bytes)"
         )));
     }
     let mut r = BoundedReader::new(file, file_len);
     let magic = r.read_exact_bytes::<4>()?;
     if &magic != b"GGUF" {
-        return Err(ArgusError::InvalidGguf(
+        return Err(ZwaanError::InvalidGguf(
             "invalid magic (expected GGUF)".into(),
         ));
     }
     let version = r.read_u32()?;
     if version != 2 && version != 3 {
-        return Err(ArgusError::InvalidGguf(format!(
+        return Err(ZwaanError::InvalidGguf(format!(
             "unsupported GGUF version {version}"
         )));
     }
     let n_tensors = r.read_u64()?;
     let n_kv = r.read_u64()?;
     if n_kv > MAX_KV_ENTRIES {
-        return Err(ArgusError::InvalidGguf(format!(
+        return Err(ZwaanError::InvalidGguf(format!(
             "n_kv {n_kv} exceeds cap {MAX_KV_ENTRIES}"
         )));
     }
     if n_tensors > MAX_TENSORS {
-        return Err(ArgusError::InvalidGguf(format!(
+        return Err(ZwaanError::InvalidGguf(format!(
             "n_tensors {n_tensors} exceeds cap {MAX_TENSORS}"
         )));
     }
@@ -312,7 +312,7 @@ pub(crate) fn parse_gguf_header(
             let et = r.read_u32()?;
             let cnt = r.read_u64()?;
             if cnt > MAX_ARRAY_LEN {
-                return Err(ArgusError::InvalidGguf(format!(
+                return Err(ZwaanError::InvalidGguf(format!(
                     "array length {cnt} exceeds cap {MAX_ARRAY_LEN}"
                 )));
             }
@@ -325,7 +325,7 @@ pub(crate) fn parse_gguf_header(
             } else if let Some(esz) = scalar_size(et) {
                 let total = esz
                     .checked_mul(cnt)
-                    .ok_or_else(|| ArgusError::InvalidGguf("array byte size overflow".into()))?;
+                    .ok_or_else(|| ZwaanError::InvalidGguf("array byte size overflow".into()))?;
                 r.skip_bytes(total)?;
             } else {
                 for _ in 0..cnt {
@@ -345,7 +345,7 @@ pub(crate) fn parse_gguf_header(
         let tname = r.read_string()?;
         let nd = r.read_u32()?;
         if nd > MAX_TENSOR_DIMS {
-            return Err(ArgusError::InvalidGguf(format!(
+            return Err(ZwaanError::InvalidGguf(format!(
                 "tensor {tname:?} has {nd} dims (max {MAX_TENSOR_DIMS})"
             )));
         }
@@ -358,7 +358,7 @@ pub(crate) fn parse_gguf_header(
         } else {
             let skip = u64::from(nd)
                 .checked_mul(8)
-                .ok_or_else(|| ArgusError::InvalidGguf("dim byte skip overflow".into()))?;
+                .ok_or_else(|| ZwaanError::InvalidGguf("dim byte skip overflow".into()))?;
             r.skip_bytes(skip)?;
         }
         let ttype = r.read_u32()?;
@@ -369,7 +369,7 @@ pub(crate) fn parse_gguf_header(
     let header_end = r.pos();
     let data_start = header_end
         .checked_add(31)
-        .ok_or_else(|| ArgusError::InvalidGguf("data_start overflow".into()))?
+        .ok_or_else(|| ZwaanError::InvalidGguf("data_start overflow".into()))?
         & !31u64;
 
     Ok(ParsedGgufHeader {

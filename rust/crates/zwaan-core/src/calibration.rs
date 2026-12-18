@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::command::{read_binary_build_fingerprint, PINNED_UPSTREAM_LLAMA_REV};
-use crate::config::{runtime_dir, ArgusConfig};
+use crate::config::{runtime_dir, ZwaanConfig};
 use crate::error::Result;
 use crate::gguf::GgufLayout;
 use crate::hw_discovery::{discover_hardware_profile, HardwareProfile};
@@ -169,9 +169,9 @@ pub fn build_calibration_key(inp: &CalibrationKeyInputs<'_>) -> CalibrationKey {
     }
 }
 
-/// Build the canonical `CalibrationKey` for a given `ArgusConfig` and inspected GGUF layout.
+/// Build the canonical `CalibrationKey` for a given `ZwaanConfig` and inspected GGUF layout.
 pub fn build_calibration_key_for_config(
-    cfg: &ArgusConfig,
+    cfg: &ZwaanConfig,
     hw: &HardwareProfile,
     model_path: &Path,
     layout: &GgufLayout,
@@ -207,7 +207,7 @@ pub fn build_calibration_key_for_config(
 }
 
 /// Resolve the active `CalibrationStore` path for `cfg`, returning `None` if explicitly disabled (`"none"`).
-pub fn resolve_calibration_store_path(cfg: &ArgusConfig) -> Option<PathBuf> {
+pub fn resolve_calibration_store_path(cfg: &ZwaanConfig) -> Option<PathBuf> {
     match cfg.calibration_store_path.as_deref().map(str::trim) {
         Some(s) if s.eq_ignore_ascii_case("none") => None,
         Some(s) if !s.is_empty() => Some(PathBuf::from(s)),
@@ -217,7 +217,7 @@ pub fn resolve_calibration_store_path(cfg: &ArgusConfig) -> Option<PathBuf> {
 
 /// Look up a usable (non-noise-limited) calibration entry matching `cfg` + `layout`.
 pub fn lookup_calibration_for_config(
-    cfg: &ArgusConfig,
+    cfg: &ZwaanConfig,
     model_path: &Path,
     layout: &GgufLayout,
     binary_path: &Path,

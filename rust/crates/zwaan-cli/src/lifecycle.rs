@@ -1,4 +1,4 @@
-//! Daemon lifecycle helpers for `argus start --wait`:
+//! Daemon lifecycle helpers for `zwaan start --wait`:
 //! readiness polling, early-crash detection, timeout handling, and clean config/process rollback.
 
 use std::fs::{self, OpenOptions};

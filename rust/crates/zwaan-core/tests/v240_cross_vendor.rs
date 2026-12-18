@@ -5,18 +5,18 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use argus_core::command::{
+use tempfile::TempDir;
+use zwaan_core::command::{
     build_llama_server_command, plan_llama_server_launch, ServerCommandParams,
 };
-use argus_core::config::ArgusConfig;
-use argus_core::gguf::inspect_gguf_layout;
-use argus_core::hw_discovery::GpuBackendKind;
-use argus_core::model_registry::{is_secondary_gguf_shard, match_mtp_for_model};
-use argus_core::planner::{
+use zwaan_core::config::ZwaanConfig;
+use zwaan_core::gguf::inspect_gguf_layout;
+use zwaan_core::hw_discovery::GpuBackendKind;
+use zwaan_core::model_registry::{is_secondary_gguf_shard, match_mtp_for_model};
+use zwaan_core::planner::{
     plan_universal_placement, MemoryRegime, MtpPlacement, PlacementMode, UniversalPlanRequest,
 };
-use argus_core::telemetry::GpuTelemetry;
-use tempfile::TempDir;
+use zwaan_core::telemetry::GpuTelemetry;
 
 enum KvVal<'a> {
     Str(&'a str),
@@ -322,7 +322,7 @@ fn golden_qwen4_multishard_ple_qsa_mtp_and_all_five_umm_regimes() {
             free_ram_mib: Some(25_000.0),
             num_ctx: 32_768,
             kv_cache_type: "q4_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             mtp_requested: true,
             cpu_supports_repack: Some(true),
@@ -366,7 +366,7 @@ fn golden_qwen4_multishard_ple_qsa_mtp_and_all_five_umm_regimes() {
             free_ram_mib: Some(40_000.0),
             num_ctx: 32_768,
             kv_cache_type: "q4_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             cpu_supports_repack: Some(true),
             is_neon_only: Some(false),
@@ -398,7 +398,7 @@ fn golden_qwen4_multishard_ple_qsa_mtp_and_all_five_umm_regimes() {
             free_ram_mib: Some(256_000.0),
             num_ctx: 65_536,
             kv_cache_type: "q8_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             mtp_requested: true,
             cpu_supports_repack: Some(true),
@@ -415,7 +415,7 @@ fn golden_qwen4_multishard_ple_qsa_mtp_and_all_five_umm_regimes() {
     assert!(!r3.p3_enabled);
     assert_eq!(r3.p3_buffers, 0);
     assert!(
-        !r3.use_libargus_auto,
+        !r3.use_libauto_policy,
         "R3 full-fit must not force ARGUS_AUTO host-spill"
     );
     assert_eq!(r3.mtp_placement, MtpPlacement::FullGpu);
@@ -431,7 +431,7 @@ fn golden_qwen4_multishard_ple_qsa_mtp_and_all_five_umm_regimes() {
             free_ram_mib: Some(24_000.0),
             num_ctx: 16_384,
             kv_cache_type: "q4_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             cpu_supports_repack: Some(true),
             is_neon_only: Some(false),
@@ -442,7 +442,7 @@ fn golden_qwen4_multishard_ple_qsa_mtp_and_all_five_umm_regimes() {
     assert_eq!(r4.memory_regime, MemoryRegime::R4UnifiedUma);
     assert!(!r4.p3_enabled, "R4 UMA must never run P3 RAM->RAM copies");
     assert!(r4.kv_offload, "R4 UMA must never enable S1 RAM->RAM mirror");
-    assert!(!r4.use_libargus_auto);
+    assert!(!r4.use_libauto_policy);
     assert!(!r4.no_host);
 
     // 6. Regime R0 — CPU-only
@@ -497,7 +497,7 @@ fn golden_cross_vendor_argv_and_mtp_sidecar_matching() {
 
     // End-to-end launch plan with simulated ROCm MI300X + Adaptive MTP opt-in
     let qwen_real = build_qwen4_sharded_fixture(&d.join("real"));
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_model: Some(qwen_real.to_string_lossy().into_owned()),
         device_mode: "rocm".into(),
         gpu_device: Some("ROCm0".into()),
@@ -622,7 +622,7 @@ fn calibrated_r2_gpu_moe_first_and_sidecar_mtp_vram_accounting() {
             free_ram_mib: Some(11_526.0),
             num_ctx: 16_384,
             kv_cache_type: "q4_0",
-            has_libargus: true,
+            has_ref_extensions: true,
             prefer_p3_prefill: true,
             ..Default::default()
         },
@@ -662,7 +662,7 @@ fn calibrated_r2_gpu_moe_first_and_sidecar_mtp_vram_accounting() {
         free_ram_mib: Some(40_000.0),
         num_ctx: 16_384,
         kv_cache_type: "q4_0",
-        has_libargus: true,
+        has_ref_extensions: true,
         prefer_p3_prefill: true,
         ..Default::default()
     };
@@ -686,7 +686,7 @@ fn calibrated_r2_gpu_moe_first_and_sidecar_mtp_vram_accounting() {
 
     // 2. Sidecar MTP auto-discovery & VRAM accounting on L4 24 GB at 32K ctx (default OFF vs opt-in ON)
     let l4_gpu = GpuTelemetry::simulated(22_564.0, GpuBackendKind::Cuda, false);
-    let cfg_off = ArgusConfig {
+    let cfg_off = ZwaanConfig {
         llama_server_model: Some(base_model.to_string_lossy().into_owned()),
         device_mode: "cuda".into(),
         num_ctx: 32_768,
@@ -698,7 +698,7 @@ fn calibrated_r2_gpu_moe_first_and_sidecar_mtp_vram_accounting() {
     assert_eq!(pl_off.mtp_placement, MtpPlacement::Disabled);
     assert!(!lp_off.argv.contains(&"--spec-draft-model".to_string()));
 
-    let cfg_on = ArgusConfig {
+    let cfg_on = ZwaanConfig {
         adaptive_mtp: true,
         ..cfg_off.clone()
     };
@@ -731,12 +731,12 @@ fn calibrated_r2_gpu_moe_first_and_sidecar_mtp_vram_accounting() {
 
 #[test]
 fn p0_hard_memory_admission_and_binary_cache_fingerprint_guards() {
-    use argus_core::calibration::compute_runtime_fingerprint;
-    use argus_core::command::{
+    use zwaan_core::calibration::compute_runtime_fingerprint;
+    use zwaan_core::command::{
         binary_build_fingerprint_matches_host, read_binary_build_fingerprint,
         BinaryBuildFingerprint,
     };
-    use argus_core::hw_discovery::CpuIsaCapabilities;
+    use zwaan_core::hw_discovery::CpuIsaCapabilities;
 
     let tmp = TempDir::new().unwrap();
     let d = tmp.path();
@@ -746,7 +746,7 @@ fn p0_hard_memory_admission_and_binary_cache_fingerprint_guards() {
     // 1. Joint Host RAM + VRAM Hard Admission Guard (calibrated to T4 12 GiB / Swap=0 OOM findings):
     //    - T4 16 GB with 11,526 MiB free RAM admits auto placement (~15 CPU MoE layers)
     let t4_gpu = GpuTelemetry::simulated(14_913.0, GpuBackendKind::Cuda, false);
-    let t4_cfg_auto = ArgusConfig {
+    let t4_cfg_auto = ZwaanConfig {
         llama_server_model: Some(qwen4.to_string_lossy().into_owned()),
         device_mode: "cuda".into(),
         num_ctx: 16_384,
@@ -756,7 +756,7 @@ fn p0_hard_memory_admission_and_binary_cache_fingerprint_guards() {
 
     //    - Explicit `-ncmoe 22` on T4 12 GiB RAM (~9.9 GiB host weights + 2.5 GiB runtime/OS margin > 11.5 GiB)
     //      MUST be hard-rejected BEFORE spawning llama-server!
-    let t4_cfg_oom = ArgusConfig {
+    let t4_cfg_oom = ZwaanConfig {
         n_cpu_moe: Some(22),
         ..t4_cfg_auto.clone()
     };
@@ -941,7 +941,7 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
     let big = make_fixture("2_4t_class.gguf", 1_200_000_000_000);
     let small = make_fixture("small.gguf", 128 * 1024 * 1024);
     let gpu = GpuTelemetry::simulated(4096.0, GpuBackendKind::Cuda, false);
-    let cfg = ArgusConfig {
+    let cfg = ZwaanConfig {
         llama_server_model: Some(big.to_string_lossy().into_owned()),
         device_mode: "cuda".into(),
         num_ctx: 4096,
@@ -955,7 +955,7 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
             .unwrap()
             .use_upstream_fit
     );
-    let safe_cfg = ArgusConfig {
+    let safe_cfg = ZwaanConfig {
         memory_fit_preflight: true,
         ..cfg
     };
@@ -966,7 +966,7 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
     assert!(rejected.contains("32768 MiB available"), "{rejected}");
     assert!(rejected.contains("smaller GGUF"), "{rejected}");
 
-    let small_cfg = ArgusConfig {
+    let small_cfg = ZwaanConfig {
         llama_server_model: Some(small.to_string_lossy().into_owned()),
         ..safe_cfg
     };
@@ -981,7 +981,7 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
 
     let medium = make_fixture("uma_shared_budget.gguf", 14 * 1024 * 1024 * 1024);
     let uma_gpu = GpuTelemetry::simulated(8192.0, GpuBackendKind::Vulkan, true);
-    let uma_cfg = ArgusConfig {
+    let uma_cfg = ZwaanConfig {
         llama_server_model: Some(medium.to_string_lossy().into_owned()),
         device_mode: "vulkan".into(),
         ..small_cfg.clone()
@@ -993,7 +993,7 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
             .contains("0 MiB usable discrete VRAM")
     );
 
-    let broken_cfg = ArgusConfig {
+    let broken_cfg = ZwaanConfig {
         llama_server_model: Some(
             tmp.path()
                 .join("missing.gguf")
@@ -1012,8 +1012,8 @@ fn memory_fit_preflight_stops_oversized_unknown_gguf_before_backend_plan() {
 
 #[test]
 fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
-    use argus_core::config::AUTO_NUM_CTX;
-    use argus_core::telemetry::GpuDeviceMetrics;
+    use zwaan_core::config::AUTO_NUM_CTX;
+    use zwaan_core::telemetry::GpuDeviceMetrics;
 
     let tmp = TempDir::new().unwrap();
     let qwen4 = build_qwen4_sharded_fixture(tmp.path());
@@ -1063,7 +1063,7 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
         utilization_pct: 50.0,
         gpu_name: "Intel iGPU".into(),
     };
-    let cuda_cfg = ArgusConfig {
+    let cuda_cfg = ZwaanConfig {
         llama_server_model: Some(qwen4.to_string_lossy().into_owned()),
         device_mode: "cuda".into(),
         num_ctx: 16_384,
@@ -1096,7 +1096,7 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
         + 512.0
         + 32.0;
     let rtx_tight = GpuTelemetry::simulated(tight_vram, GpuBackendKind::Cuda, false);
-    let qwen4_auto_q8 = ArgusConfig {
+    let qwen4_auto_q8 = ZwaanConfig {
         llama_server_bin: Some(fake_bin.to_string_lossy().into_owned()),
         llama_server_model: Some(qwen4.to_string_lossy().into_owned()),
         device_mode: "cuda".into(),
@@ -1107,7 +1107,7 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
     let plan_q8 = plan_llama_server_launch(&qwen4_auto_q8, &rtx_tight, Some(18_000.0), None)
         .expect("17.3 GiB mmap Qwen4 must boot on 18 GiB available desktop RAM");
     assert!(
-        plan_q8.has_libargus,
+        plan_q8.has_ref_extensions,
         "fake libargus binary must enable S1 tier path"
     );
     let pl_q8 = plan_q8.placement.as_ref().unwrap();
@@ -1121,7 +1121,7 @@ fn phase0_p0_fixes_d3cold_isolation_mmap_desktop_ram_and_qwen4_auto_gpu_kv() {
         16_384
     );
 
-    let qwen4_auto_f16 = ArgusConfig {
+    let qwen4_auto_f16 = ZwaanConfig {
         kv_cache_type: "auto".into(),
         ..qwen4_auto_q8
     };

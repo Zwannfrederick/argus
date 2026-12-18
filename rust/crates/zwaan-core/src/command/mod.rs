@@ -9,9 +9,9 @@ pub use memory_config::EffectiveMemoryConfig;
 
 pub use argv::{build_llama_server_command, sanitize_spec_type, ServerCommandParams};
 pub use binary::{
-    binary_build_fingerprint_matches_host, binary_has_libargus, build_runtime_ld_library_path,
-    default_argus_llama_server, default_argus_llama_server_for_backend, inspect_binary_backends,
-    read_binary_build_fingerprint, resolve_llama_server_binary,
+    binary_build_fingerprint_matches_host, binary_has_ref_extensions,
+    build_runtime_ld_library_path, default_ref_llama_server, default_ref_llama_server_for_backend,
+    inspect_binary_backends, read_binary_build_fingerprint, resolve_llama_server_binary,
     resolve_llama_server_binary_for_backend, BinaryBackendInfo, BinaryBuildFingerprint,
     PINNED_UPSTREAM_LLAMA_REV,
 };
@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::calibration::lookup_calibration_for_config;
 use crate::capabilities::ModelCapabilities;
-use crate::config::{runtime_dir, ArgusConfig, AUTO_NUM_CTX};
-use crate::error::{ArgusError, Result};
+use crate::config::{runtime_dir, ZwaanConfig, AUTO_NUM_CTX};
+use crate::error::{Result, ZwaanError};
 use crate::gguf::{inspect_gguf_layout, GgufLayout};
 use crate::hw_discovery::{discover_cpu_topology, GpuBackendKind};
 use crate::lora::{estimate_lora_vram_mib, plan_multi_lora_scales, MultiLoraPlanRequest};
@@ -64,7 +64,7 @@ pub struct LaunchPlan {
     pub env: BTreeMap<String, String>,
     pub load_mode: Option<String>,
     pub summary: String,
-    pub has_libargus: bool,
+    pub has_ref_extensions: bool,
     pub budget_plan: Option<VramBudgetPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<PlacementPlan>,
@@ -95,14 +95,14 @@ fn preflight_upstream_weight_budget(
     is_uma: bool,
 ) -> Result<()> {
     let Some(ram) = free_ram_mib.filter(|v| v.is_finite() && *v > 0.0) else {
-        return Err(ArgusError::InvalidConfig(
+        return Err(ZwaanError::InvalidConfig(
             "Memory Fit preflight: available RAM is unknown; cannot verify a safe upstream fit. \
              Refresh host telemetry or use a supported model with a measured fit."
                 .into(),
         ));
     };
     if !weight_mib.is_finite() || weight_mib <= 0.0 {
-        return Err(ArgusError::InvalidConfig(
+        return Err(ZwaanError::InvalidConfig(
             "Memory Fit preflight: model tensor size is unknown; cannot verify a safe upstream fit. \
              Check that all GGUF shards are present.".into(),
         ));
@@ -116,7 +116,7 @@ fn preflight_upstream_weight_budget(
     let host_weight_floor = (weight_mib - gpu_for_weights).max(0.0);
     let host_required = estimate_required_host_ram_mib(host_weight_floor, 0.0, 0.0);
     if host_required > ram {
-        return Err(ArgusError::InvalidConfig(format!(
+        return Err(ZwaanError::InvalidConfig(format!(
             "Memory Fit preflight rejected before launch: {weight_mib:.0} MiB of model weights, \
              {gpu_for_weights:.0} MiB usable discrete VRAM, and at least {host_required:.0} MiB \
              required RAM (including runtime/OS reserve) versus {ram:.0} MiB available. \
@@ -128,14 +128,14 @@ fn preflight_upstream_weight_budget(
 
 /// Produce the full architecture- and backend-aware launch plan (argv + env + PlacementPlan).
 pub fn plan_llama_server_launch(
-    cfg: &ArgusConfig,
+    cfg: &ZwaanConfig,
     gpu: &GpuTelemetry,
     free_ram_mib: Option<f64>,
     repo_root: Option<&Path>,
 ) -> Result<LaunchPlan> {
     cfg.validate()?;
     let model_path = cfg.llama_server_model.as_deref().ok_or_else(|| {
-        ArgusError::InvalidConfig("llama_server_model must be configured before launch".into())
+        ZwaanError::InvalidConfig("llama_server_model must be configured before launch".into())
     })?;
     let model_p = Path::new(model_path);
     let layout = model_p
@@ -152,7 +152,7 @@ pub fn plan_llama_server_launch(
             layout.as_ref(),
         );
     }
-    let layout = layout.as_ref().ok_or_else(|| ArgusError::InvalidConfig(
+    let layout = layout.as_ref().ok_or_else(|| ZwaanError::InvalidConfig(
         "Auto Memory Config could not read the selected GGUF layout; no backend was started. Check the file and its shards.".into(),
     ))?;
     let (mut effective, candidates) =
@@ -175,7 +175,7 @@ pub fn plan_llama_server_launch(
                 Some(layout),
             )?;
             if plan.placement.as_ref().is_none_or(|p| p.use_upstream_fit) {
-                return Err(ArgusError::InvalidConfig(
+                return Err(ZwaanError::InvalidConfig(
                     "Auto Memory Config could not establish a validated placement. Choose explicit context and KV settings.".into()
                 ));
             }
@@ -189,7 +189,7 @@ pub fn plan_llama_server_launch(
                     p.mode == PlacementMode::HeteroMoe && !p.p3_enabled && !p.kv_offload
                 })
             {
-                return Err(ArgusError::MemoryBudget(format!(
+                return Err(ZwaanError::MemoryBudget(format!(
                     "Non-P3 MoE spilled KV to host (-nkvo) at ctx={ctx}; reducing context to preserve GPU KV prefill speed."
                 )));
             }
@@ -224,7 +224,7 @@ pub fn plan_llama_server_launch(
 }
 
 fn plan_launch_once(
-    cfg: &ArgusConfig,
+    cfg: &ZwaanConfig,
     gpu: &GpuTelemetry,
     free_ram_mib: Option<f64>,
     repo_root: Option<&Path>,
@@ -256,7 +256,7 @@ fn plan_launch_once(
             .iter()
             .any(|g| g.backend == active_backend && g.runtime_status == "suspended")
         {
-            return Err(ArgusError::InvalidConfig(format!(
+            return Err(ZwaanError::InvalidConfig(format!(
                 "Requested backend '{}' GPU is suspended (D3cold) with no live VRAM telemetry; wake the GPU or pass --free-vram-mib.",
                 active_backend.as_str()
             )));
@@ -270,7 +270,7 @@ fn plan_launch_once(
     let effective_gpu_usable =
         active_backend != GpuBackendKind::CpuOnly && effective_free_vram_mib > 0.0;
 
-    let argus_default_bin = default_argus_llama_server_for_backend(Some(active_backend), repo_root);
+    let argus_default_bin = default_ref_llama_server_for_backend(Some(active_backend), repo_root);
     let binary = resolve_llama_server_binary_for_backend(
         cfg.llama_server_bin.as_deref(),
         Some(active_backend),
@@ -278,11 +278,11 @@ fn plan_launch_once(
     );
     let bin_p = Path::new(&binary);
     let bin_info = inspect_binary_backends(bin_p, argus_default_bin.as_deref());
-    let has_libargus = bin_info.has_libargus;
-    let is_local_argus_bin = bin_info.is_local_argus_build;
+    let has_ref_extensions = bin_info.has_ref_extensions;
+    let is_local_argus_bin = bin_info.is_local_ref_build;
 
     if cfg.memory_fit_preflight && layout.is_none() {
-        return Err(ArgusError::InvalidConfig(
+        return Err(ZwaanError::InvalidConfig(
             "Memory Fit preflight: GGUF layout could not be read; backend was not started. \
              Check the selected GGUF and its shards."
                 .into(),
@@ -468,8 +468,8 @@ fn plan_launch_once(
             profile: &cfg.vram_profile,
             vram_reserve_mib: cfg.vram_reserve_mib,
             kv_offload: eff_kv_override,
-            has_libargus,
-            prefer_p3_prefill: has_libargus && !is_looped_conservative,
+            has_ref_extensions,
+            prefer_p3_prefill: has_ref_extensions && !is_looped_conservative,
             mmproj_size_mib,
             vision_enabled: cfg.vision_enabled && mmproj_eff.is_some(),
             explicit_no_mmproj_offload: eff_no_mmproj_override,
@@ -564,13 +564,13 @@ fn plan_launch_once(
     // Reject CPU-ISA-incompatible prebuilt binary (e.g., AVX-512 binary copied onto an AVX2 T4 host).
     if let Some(bfp) = read_binary_build_fingerprint(bin_p) {
         if let Err(msg) = binary_build_fingerprint_matches_host(&bfp, &cpu_topo.isa) {
-            return Err(ArgusError::InvalidConfig(msg));
+            return Err(ZwaanError::InvalidConfig(msg));
         }
     }
 
     let kv_offload = if let Some(ex) = eff_kv_override {
         ex
-    } else if has_libargus || placement.mode == PlacementMode::CpuOnly {
+    } else if has_ref_extensions || placement.mode == PlacementMode::CpuOnly {
         placement.kv_offload
     } else {
         true
@@ -690,7 +690,7 @@ fn plan_launch_once(
             env.insert("LD_LIBRARY_PATH".into(), ld_path);
         }
     }
-    if has_libargus {
+    if has_ref_extensions {
         if let Some(dev) = selected_gpu {
             if !dev.bus_id.is_empty() && dev.bus_id != "0000:00:00.0" && dev.bus_id != "unknown" {
                 env.insert("ARGUS_DEVICE_PCI_BUS_ID".into(), dev.bus_id.clone());
@@ -701,7 +701,7 @@ fn plan_launch_once(
                 }
             }
         }
-        if placement.use_libargus_auto {
+        if placement.use_libauto_policy {
             env.insert("ARGUS_AUTO".into(), "1".into());
             if let Some(explicit_reserve_mib) = cfg.vram_reserve_mib {
                 let bytes = (explicit_reserve_mib.max(32.0) * 1_048_576.0).round() as u64;
@@ -863,7 +863,7 @@ fn plan_launch_once(
         .as_deref()
         .map(|lz| format!(", lazy={lz}"))
         .unwrap_or_default();
-    let p3_desc = if has_libargus && placement.p3_enabled {
+    let p3_desc = if has_ref_extensions && placement.p3_enabled {
         let mut s = effective_p3_bufs
             .map(|b| format!(", p3buf={b}"))
             .unwrap_or_default();
@@ -886,7 +886,7 @@ fn plan_launch_once(
     } else {
         active_backend
     };
-    let engine_label = if has_libargus {
+    let engine_label = if has_ref_extensions {
         format!("Zwaan {}+libargus", label_backend.display_label())
     } else if is_local_argus_bin {
         format!("Zwaan {}", label_backend.display_label())
@@ -912,7 +912,7 @@ fn plan_launch_once(
         env,
         load_mode,
         summary,
-        has_libargus,
+        has_ref_extensions,
         budget_plan,
         placement: Some(placement),
         capabilities,

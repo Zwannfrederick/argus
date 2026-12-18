@@ -3,18 +3,18 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use argus_core::config::{default_config_path, runtime_dir, ArgusConfig, DEFAULT_GATEWAY_PORT};
-use argus_core::telemetry::collect_host_telemetry;
-use argusd::lock::InstanceLock;
-use argusd::supervisor::detect_repo_root;
-use argusd::{build_router, AppState, DaemonOptions};
 use clap::Parser;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
+use zwaan_core::config::{default_config_path, runtime_dir, ZwaanConfig, DEFAULT_GATEWAY_PORT};
+use zwaan_core::telemetry::collect_host_telemetry;
+use zwaand::lock::InstanceLock;
+use zwaand::supervisor::detect_repo_root;
+use zwaand::{build_router, AppState, DaemonOptions};
 
 #[derive(Debug, Parser)]
-#[command(name = "zwaand", version = argus_core::VERSION, about = "Zwaan Inference daemon and OpenAI-compatible gateway")]
+#[command(name = "zwaand", version = zwaan_core::VERSION, about = "Zwaan Inference daemon and OpenAI-compatible gateway")]
 struct Cli {
     #[arg(long)]
     host: Option<String>,
@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     fs::create_dir_all(&rt_dir)?;
-    let _instance_lock = match InstanceLock::acquire(&rt_dir.join("argusd.lock")) {
+    let _instance_lock = match InstanceLock::acquire(&rt_dir.join("zwaand.lock")) {
         Ok(lock) => lock,
         Err(msg) => {
             error!("{msg}");
@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let mut cfg = ArgusConfig::load_or_default(&cfg_path)?;
+    let mut cfg = ZwaanConfig::load_or_default(&cfg_path)?;
     cfg.apply_env_overrides()?;
     if let Some(h) = cli.host {
         cfg.host = h;
@@ -155,10 +155,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let initial_tel = tokio::task::spawn_blocking(|| collect_host_telemetry(true))
                     .await
-                    .unwrap_or_else(|_| argus_core::telemetry::HostTelemetry {
-                        gpu: argus_core::telemetry::GpuTelemetry::cpu_only(),
-                        ram: argus_core::telemetry::read_ram_metrics(),
-                        cpu: argus_core::telemetry::detect_cpu_features(),
+                    .unwrap_or_else(|_| zwaan_core::telemetry::HostTelemetry {
+                        gpu: zwaan_core::telemetry::GpuTelemetry::cpu_only(),
+                        ram: zwaan_core::telemetry::read_ram_metrics(),
+                        cpu: zwaan_core::telemetry::detect_cpu_features(),
                     });
                 *boot_state.telemetry.write().await = initial_tel.clone();
                 match boot_rt
@@ -187,10 +187,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let initial_tel = tokio::task::spawn_blocking(|| collect_host_telemetry(true))
                 .await
-                .unwrap_or_else(|_| argus_core::telemetry::HostTelemetry {
-                    gpu: argus_core::telemetry::GpuTelemetry::cpu_only(),
-                    ram: argus_core::telemetry::read_ram_metrics(),
-                    cpu: argus_core::telemetry::detect_cpu_features(),
+                .unwrap_or_else(|_| zwaan_core::telemetry::HostTelemetry {
+                    gpu: zwaan_core::telemetry::GpuTelemetry::cpu_only(),
+                    ram: zwaan_core::telemetry::read_ram_metrics(),
+                    cpu: zwaan_core::telemetry::detect_cpu_features(),
                 });
             *boot_state.telemetry.write().await = initial_tel.clone();
             match boot_state
@@ -220,7 +220,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    info!(%addr, version = argus_core::VERSION, managed = cli.manage_backend, "zwaand listening");
+    info!(%addr, version = zwaan_core::VERSION, managed = cli.manage_backend, "zwaand listening");
 
     let app = build_router(state.clone());
     let shutdown_state = state.clone();

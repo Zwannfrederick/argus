@@ -1,17 +1,17 @@
-//! HTTP / OpenAI SSE & JSON handlers backed directly by `InProcessRuntime` (`libargus_engine`).
+//! HTTP / OpenAI SSE & JSON handlers backed directly by `InProcessRuntime` (`libzwaan_engine`).
 
 use std::convert::Infallible;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use argus_core::engine::{ChatMessage, SamplingParams};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
+use zwaan_core::engine::{ChatMessage, SamplingParams};
 
 use crate::api::AppState;
 use crate::chat_proxy::{ActiveRequestGuard, ChatReq};
@@ -143,7 +143,7 @@ pub async fn handle_openai_inprocess(
     };
 
     let req_id = format!(
-        "{}-argus-{}",
+        "{}-zwaan-{}",
         if is_chat { "chatcmpl" } else { "cmpl" },
         now_unix_secs()
     );
