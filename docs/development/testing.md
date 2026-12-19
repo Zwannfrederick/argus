@@ -71,7 +71,7 @@ ZWAAN_BACKEND_DIR="$GGML_LIB_DIR" LD_LIBRARY_PATH="$NATIVE_OUT:$GGML_LIB_DIR" \
 
 # Candidate CPU wheel and pinned public CUDA installation.
 python tools/validation/run.py --wheel dist-wheel/zwaan_inference-*.whl --out wheel.json
-python tools/validation/run.py --pypi 0.1.0a3 --backend cuda --plugin-cycle \
+python tools/validation/run.py --pypi 0.1.0a4 --backend cuda --plugin-cycle \
   --artifact-revision <main-commit-sha> --out cuda.json
 ```
 
