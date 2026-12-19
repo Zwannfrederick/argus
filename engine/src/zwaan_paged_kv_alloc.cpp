@@ -14,12 +14,22 @@ namespace zwaan::native {
 
 namespace {
 
-inline size_t align_up_sz(size_t val, size_t alignment) {
-    if (alignment <= 1) { return val; }
+inline bool checked_align_up_sz(size_t val, size_t alignment, size_t & out) {
+    if (alignment <= 1) {
+        out = val;
+        return true;
+    }
     const size_t rem = val % alignment;
-    if (rem == 0) { return val; }
+    if (rem == 0) {
+        out = val;
+        return true;
+    }
     const size_t pad = alignment - rem;
-    return val > (std::numeric_limits<size_t>::max() - pad) ? val : val + pad;
+    if (val > std::numeric_limits<size_t>::max() - pad) {
+        return false;
+    }
+    out = val + pad;
+    return true;
 }
 
 inline bool checked_mul_u64(uint64_t a, uint64_t b, uint64_t & out) {
@@ -336,18 +346,18 @@ PagedKvStatus PagedKvCache::allocate(
 
             const size_t ksz = ggml_backend_buft_get_alloc_size(buft, tk);
             const size_t vsz = ggml_backend_buft_get_alloc_size(buft, tv);
-            k_offs[i] = align_up_sz(k_total, align);
-            if (ksz > std::numeric_limits<size_t>::max() - k_offs[i]) {
+            if (!checked_align_up_sz(k_total, align, k_offs[i]) ||
+                ksz > std::numeric_limits<size_t>::max() - k_offs[i] ||
+                !checked_align_up_sz(k_offs[i] + ksz, align, k_total)) {
                 set_err(err_out, "paged KV K slab size overflow");
                 return PagedKvStatus::IntegerOverflow;
             }
-            k_total = align_up_sz(k_offs[i] + ksz, align);
-            v_offs[i] = align_up_sz(v_total, align);
-            if (vsz > std::numeric_limits<size_t>::max() - v_offs[i]) {
+            if (!checked_align_up_sz(v_total, align, v_offs[i]) ||
+                vsz > std::numeric_limits<size_t>::max() - v_offs[i] ||
+                !checked_align_up_sz(v_offs[i] + vsz, align, v_total)) {
                 set_err(err_out, "paged KV V slab size overflow");
                 return PagedKvStatus::IntegerOverflow;
             }
-            v_total = align_up_sz(v_offs[i] + vsz, align);
         }
 
         std::vector<BatchAllocSpec> specs(2);
@@ -435,7 +445,11 @@ PagedKvStatus PagedKvCache::allocate(
             k_rot_ = ggml_new_tensor_2d(ggml_ctx_, GGML_TYPE_F32, n_rot_k_, n_rot_k_);
             ggml_set_name(k_rot_, "zwaan_pkv_rot_k");
             k_rot_off = 0;
-            rot_total = align_up_sz(ggml_backend_buft_get_alloc_size(rot_buft, k_rot_), align_rot);
+            if (!checked_align_up_sz(ggml_backend_buft_get_alloc_size(rot_buft, k_rot_), align_rot, rot_total)) {
+                destroy_locked();
+                set_err(err_out, "paged KV rotation tensor size overflow");
+                return PagedKvStatus::IntegerOverflow;
+            }
         }
         if (n_rot_v_ > 0) {
             if (k_rot_ && n_rot_v_ == n_rot_k_) {
@@ -443,8 +457,14 @@ PagedKvStatus PagedKvCache::allocate(
             } else {
                 v_rot_ = ggml_new_tensor_2d(ggml_ctx_, GGML_TYPE_F32, n_rot_v_, n_rot_v_);
                 ggml_set_name(v_rot_, "zwaan_pkv_rot_v");
-                v_rot_off = align_up_sz(rot_total, align_rot);
-                rot_total = align_up_sz(v_rot_off + ggml_backend_buft_get_alloc_size(rot_buft, v_rot_), align_rot);
+                const size_t v_rot_sz = ggml_backend_buft_get_alloc_size(rot_buft, v_rot_);
+                if (!checked_align_up_sz(rot_total, align_rot, v_rot_off) ||
+                    v_rot_sz > std::numeric_limits<size_t>::max() - v_rot_off ||
+                    !checked_align_up_sz(v_rot_off + v_rot_sz, align_rot, rot_total)) {
+                    destroy_locked();
+                    set_err(err_out, "paged KV V rotation tensor size overflow");
+                    return PagedKvStatus::IntegerOverflow;
+                }
             }
         }
         std::vector<BatchAllocSpec> rspec(1);
@@ -476,6 +496,9 @@ PagedKvStatus PagedKvCache::allocate(
             const auto h = make_sylvester_hadamard(n_rot_v_);
             ggml_backend_tensor_set(v_rot_, h.data(), 0, h.size() * sizeof(float));
         }
+        // Account for pooled Hadamard rotation tensor bytes in the backing tier total (matches NativeKvCache).
+        if (has_gpu_) { gpu_slab_.total_bytes += rot_handles_[0].capacity; }
+        else          { host_slab_.total_bytes += rot_handles_[0].capacity; }
     }
 
     const uint32_t total_blocks = cfg.gpu_blocks + cfg.host_blocks;

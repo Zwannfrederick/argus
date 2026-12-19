@@ -561,10 +561,10 @@ ZWAAN_API zwaan_status_t zwaan_context_create_paged(
         zwaan_context_t **              out_ctx) {
     clear_last_error_impl();
     try {
-        const zwaan_paged_kv_params_t eff = paged_params ? *paged_params : zwaan_paged_kv_default_params();
         if (paged_params && !validate_pod_in(paged_params, "zwaan_paged_kv_params_t")) {
             return ZWAAN_STATUS_ABI_MISMATCH;
         }
+        const zwaan_paged_kv_params_t eff = paged_params ? *paged_params : zwaan_paged_kv_default_params();
         return create_context_impl(model, params, &eff, out_ctx);
     } catch (const std::exception & e) {
         set_last_error(e.what());

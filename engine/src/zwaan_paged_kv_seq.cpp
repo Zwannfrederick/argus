@@ -160,7 +160,11 @@ PagedKvStatus PagedKvCache::release_block_locked(BlockHandle h, std::string * er
     if (b->ref_count == 0) {
         if (b->sealed_prefix && b->has_prefix_key && cfg_.enable_prefix_cache) {
             // Keep in bounded evictable LRU prefix cache until evicted/reclaimed.
-            b->state = BlockState::SharedImmutable;
+            // Preserve BlockState::Migrating while an async transfer is still pending so
+            // complete_migration_locked() finishes event sync and frees the duplicate slot.
+            if (!b->mig_pending) {
+                b->state = BlockState::SharedImmutable;
+            }
             if (cfg_.max_cached_blocks > 0) {
                 uint32_t cached = 0;
                 for (const auto & e : blocks_) {
@@ -309,9 +313,15 @@ PagedKvStatus PagedKvCache::destroy_seq(int32_t seq_id, std::string * err_out) {
     for (const auto & h : sq.blocks) {
         PagedKvStatus st = PagedKvStatus::Ok;
         const BlockEntry * b = lookup_block_locked(h, st);
-        if (b && b->ref_count == 1 && b->exec_pins > 0 && !(b->sealed_prefix && cfg_.enable_prefix_cache)) {
-            set_err(err_out, "cannot destroy sequence with pinned in-flight block");
-            return PagedKvStatus::BlockPinned;
+        if (b && b->ref_count == 1 && !(b->sealed_prefix && cfg_.enable_prefix_cache)) {
+            if (b->exec_pins > 0) {
+                set_err(err_out, "cannot destroy sequence with pinned in-flight block");
+                return PagedKvStatus::BlockPinned;
+            }
+            if (b->mig_pending) {
+                set_err(err_out, "cannot destroy sequence with in-flight migrating block");
+                return PagedKvStatus::TransferIncomplete;
+            }
         }
     }
     release_seq_blocks_locked(sq);
@@ -330,9 +340,15 @@ PagedKvStatus PagedKvCache::reset_seq(int32_t seq_id, std::string * err_out) {
     for (const auto & h : sq.blocks) {
         PagedKvStatus st = PagedKvStatus::Ok;
         const BlockEntry * b = lookup_block_locked(h, st);
-        if (b && b->ref_count == 1 && b->exec_pins > 0 && !(b->sealed_prefix && cfg_.enable_prefix_cache)) {
-            set_err(err_out, "cannot reset sequence with pinned in-flight block");
-            return PagedKvStatus::BlockPinned;
+        if (b && b->ref_count == 1 && !(b->sealed_prefix && cfg_.enable_prefix_cache)) {
+            if (b->exec_pins > 0) {
+                set_err(err_out, "cannot reset sequence with pinned in-flight block");
+                return PagedKvStatus::BlockPinned;
+            }
+            if (b->mig_pending) {
+                set_err(err_out, "cannot reset sequence with in-flight migrating block");
+                return PagedKvStatus::TransferIncomplete;
+            }
         }
     }
     release_seq_blocks_locked(sq);
@@ -344,6 +360,10 @@ PagedKvStatus PagedKvCache::set_seq_isolation_domain(int32_t seq_id, const std::
     if (!allocated_ || seq_id < 0 || seq_id >= cfg_.n_seq_max || !seqs_[static_cast<size_t>(seq_id)].active) {
         set_err(err_out, "invalid or inactive seq_id");
         return PagedKvStatus::InactiveSequence;
+    }
+    if (domain.rfind("__private_seq_", 0) == 0) {
+        set_err(err_out, "isolation_domain prefix '__private_seq_' is reserved");
+        return PagedKvStatus::InvalidArgument;
     }
     if (seqs_[static_cast<size_t>(seq_id)].n_used > 0 && seqs_[static_cast<size_t>(seq_id)].isolation_domain != domain) {
         set_err(err_out, "cannot change isolation_domain after sequence owns KV state");
@@ -580,6 +600,9 @@ bool PagedKvCache::check_invariants(std::string * err_out) const {
             return set_err(err_out, "duplicate or unmarked physical slab slot ownership");
         }
         seen[b.slot_index] = true;
+        if ((b.state == BlockState::Migrating) != b.mig_pending) {
+            return set_err(err_out, "block state/mig_pending inconsistency at id=" + std::to_string(id));
+        }
         if (b.mig_pending) {
             auto & dseen = (b.mig_dst_tier == KvTier::Gpu) ? gpu_seen : host_seen;
             if (b.mig_dst_slot >= dseen.size() || dseen[b.mig_dst_slot] || !slab(b.mig_dst_tier).slot_used[b.mig_dst_slot]) {

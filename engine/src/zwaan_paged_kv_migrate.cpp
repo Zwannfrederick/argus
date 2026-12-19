@@ -120,6 +120,22 @@ PagedKvStatus PagedKvCache::complete_migration_locked(BlockHandle h, std::string
     const KvTier new_tier = b->mig_dst_tier;
     const uint32_t new_slot = b->mig_dst_slot;
 
+    // Verify destination checksum BEFORE committing tier/slot switch or freeing old_slot.
+    if (cfg_.enable_checksums && b->checksum != 0) {
+        BlockEntry probe = *b;
+        probe.tier = new_tier;
+        probe.slot_index = new_slot;
+        const uint64_t actual = compute_checksum_locked(probe);
+        if (actual != b->checksum) {
+            free_tier_slot_locked(new_tier, new_slot);
+            b->state = b->mig_prev_state;
+            b->mig_pending = false;
+            counters_.mig_failures += 1;
+            set_err(err_out, "post-migration KV checksum mismatch; source block preserved");
+            return PagedKvStatus::IntegrityMismatch;
+        }
+    }
+
     b->tier        = new_tier;
     b->slot_index  = new_slot;
     b->state       = b->mig_prev_state;
@@ -133,14 +149,6 @@ PagedKvStatus PagedKvCache::complete_migration_locked(BlockHandle h, std::string
     if (new_tier == KvTier::Gpu) { counters_.mig_h2d_count += 1; }
     else                         { counters_.mig_d2h_count += 1; }
     counters_.mig_bytes += bytes;
-
-    if (cfg_.enable_checksums && b->checksum != 0) {
-        const uint64_t actual = compute_checksum_locked(*b);
-        if (actual != b->checksum) {
-            set_err(err_out, "post-migration KV checksum mismatch");
-            return PagedKvStatus::IntegrityMismatch;
-        }
-    }
     return PagedKvStatus::Ok;
 }
 
@@ -299,7 +307,8 @@ PagedKvStatus PagedKvCache::prepare_batch_write(
         batch_seqs.insert(sid);
     }
 
-    // Ensure every existing block of every sequence in this batch is migrated to exec_tier & pinned.
+    // Ensure every existing block of every sequence in this batch is pinned if already on exec_tier
+    // first, preventing promotion of one block from evicting/demoting another block in the same batch.
     for (int32_t sid : batch_seqs) {
         SeqState & sq = seqs_[static_cast<size_t>(sid)];
         for (size_t lb = 0; lb < sq.blocks.size(); ++lb) {
@@ -310,14 +319,26 @@ PagedKvStatus PagedKvCache::prepare_batch_write(
             if (b->state == BlockState::Migrating && b->mig_pending) {
                 return fail_plan(PagedKvStatus::TransferIncomplete, "cannot execute with incomplete migrating block");
             }
+            if (b->tier == exec_tier) {
+                pin_once(h);
+            }
+        }
+    }
+    for (int32_t sid : batch_seqs) {
+        SeqState & sq = seqs_[static_cast<size_t>(sid)];
+        for (size_t lb = 0; lb < sq.blocks.size(); ++lb) {
+            const BlockHandle h = sq.blocks[lb];
+            PagedKvStatus st = PagedKvStatus::Ok;
+            BlockEntry * b = lookup_block_locked(h, st);
+            if (!b) { return fail_plan(st, "sequence holds invalid block handle"); }
             if (b->tier != exec_tier) {
                 std::string merr;
                 st = migrate_block_locked(h, exec_tier, /*async=*/false, &merr);
                 if (st != PagedKvStatus::Ok) {
                     return fail_plan(st, "failed to promote block to exec_tier: " + merr);
                 }
+                pin_once(h);
             }
-            pin_once(h);
         }
     }
 
@@ -504,73 +525,74 @@ PagedKvStatus PagedKvCache::rollback_seq_range(int32_t seq_id, int32_t pos_min, 
         set_err(err_out, "paged KV cache not allocated");
         return PagedKvStatus::InvalidArgument;
     }
+    std::vector<int32_t> targets;
     if (seq_id == -1) {
         for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
-            if (!seqs_[static_cast<size_t>(s)].active) { continue; }
-            SeqState & sq = seqs_[static_cast<size_t>(s)];
-            const int32_t p0 = std::max<int32_t>(0, pos_min);
-            const int32_t p1 = (pos_max < 0) ? sq.n_used : pos_max;
-            if (p0 >= sq.n_used) { continue; }
-            if (p1 < sq.n_used) {
-                set_err(err_out, "interior deletion unsupported");
-                return PagedKvStatus::InvalidArgument;
-            }
-            const size_t keep_blks = p0 == 0 ? 0u : (static_cast<size_t>(p0) + cfg_.block_size - 1u) / cfg_.block_size;
-            for (size_t lb = keep_blks; lb < sq.blocks.size(); ++lb) {
-                release_block_locked(sq.blocks[lb], nullptr);
-            }
-            sq.blocks.resize(keep_blks);
-            sq.token_ids.resize(static_cast<size_t>(p0));
-            if (keep_blks > 0) {
-                const uint32_t rem = static_cast<uint32_t>(p0) % cfg_.block_size;
-                const uint32_t new_valid = (rem == 0) ? cfg_.block_size : rem;
-                const BlockHandle lh = sq.blocks.back();
-                if (blocks_[lh.id].state == BlockState::PrivateWritable) {
-                    blocks_[lh.id].valid_tokens = new_valid;
-                    if (cfg_.enable_checksums) {
-                        blocks_[lh.id].checksum = compute_checksum_locked(blocks_[lh.id]);
-                    }
-                }
-            }
-            sq.n_used = p0;
+            if (seqs_[static_cast<size_t>(s)].active) { targets.push_back(s); }
         }
-        return PagedKvStatus::Ok;
-    }
-
-    if (seq_id < 0 || seq_id >= cfg_.n_seq_max || !seqs_[static_cast<size_t>(seq_id)].active) {
+    } else if (seq_id < 0 || seq_id >= cfg_.n_seq_max || !seqs_[static_cast<size_t>(seq_id)].active) {
         set_err(err_out, "invalid or inactive seq_id");
         return PagedKvStatus::InactiveSequence;
+    } else {
+        targets.push_back(seq_id);
     }
-    SeqState & sq = seqs_[static_cast<size_t>(seq_id)];
-    const int32_t p0 = std::max<int32_t>(0, pos_min);
-    const int32_t p1 = (pos_max < 0) ? sq.n_used : pos_max;
-    if (p0 < 0 || p0 > p1) {
-        set_err(err_out, "invalid rollback range");
-        return PagedKvStatus::InvalidArgument;
-    }
-    if (p0 >= sq.n_used) { return PagedKvStatus::Ok; }
-    if (p1 < sq.n_used) {
-        set_err(err_out, "interior deletion unsupported in paged sequence table");
-        return PagedKvStatus::InvalidArgument;
-    }
-    const size_t keep_blks = p0 == 0 ? 0u : (static_cast<size_t>(p0) + cfg_.block_size - 1u) / cfg_.block_size;
-    for (size_t lb = keep_blks; lb < sq.blocks.size(); ++lb) {
-        release_block_locked(sq.blocks[lb], nullptr);
-    }
-    sq.blocks.resize(keep_blks);
-    sq.token_ids.resize(static_cast<size_t>(p0));
-    if (keep_blks > 0) {
-        const uint32_t rem = static_cast<uint32_t>(p0) % cfg_.block_size;
-        const uint32_t new_valid = (rem == 0) ? cfg_.block_size : rem;
-        const BlockHandle lh = sq.blocks.back();
-        if (blocks_[lh.id].state == BlockState::PrivateWritable) {
-            blocks_[lh.id].valid_tokens = new_valid;
-            if (cfg_.enable_checksums) {
-                blocks_[lh.id].checksum = compute_checksum_locked(blocks_[lh.id]);
+
+    // Pre-validate every target sequence before mutating any state (atomic across seq_id == -1).
+    for (int32_t s : targets) {
+        const SeqState & sq = seqs_[static_cast<size_t>(s)];
+        const int32_t p0 = std::max<int32_t>(0, pos_min);
+        const int32_t p1 = (pos_max < 0) ? sq.n_used : pos_max;
+        if (pos_max >= 0 && p0 > p1) {
+            set_err(err_out, "invalid rollback range");
+            return PagedKvStatus::InvalidArgument;
+        }
+        if (p0 >= sq.n_used) { continue; }
+        if (p1 < sq.n_used) {
+            set_err(err_out, "interior deletion unsupported in paged sequence table");
+            return PagedKvStatus::InvalidArgument;
+        }
+        const size_t keep_blks = p0 == 0 ? 0u : (static_cast<size_t>(p0) + cfg_.block_size - 1u) / cfg_.block_size;
+        for (size_t lb = keep_blks; lb < sq.blocks.size(); ++lb) {
+            PagedKvStatus st = PagedKvStatus::Ok;
+            const BlockEntry * b = lookup_block_locked(sq.blocks[lb], st);
+            if (b && b->ref_count == 1 && !(b->sealed_prefix && cfg_.enable_prefix_cache)) {
+                if (b->exec_pins > 0) {
+                    set_err(err_out, "cannot roll back pinned in-flight block");
+                    return PagedKvStatus::BlockPinned;
+                }
+                if (b->mig_pending) {
+                    set_err(err_out, "cannot roll back in-flight migrating block");
+                    return PagedKvStatus::TransferIncomplete;
+                }
             }
         }
     }
-    sq.n_used = p0;
+
+    for (int32_t s : targets) {
+        SeqState & sq = seqs_[static_cast<size_t>(s)];
+        const int32_t p0 = std::max<int32_t>(0, pos_min);
+        if (p0 >= sq.n_used) { continue; }
+        const size_t keep_blks = p0 == 0 ? 0u : (static_cast<size_t>(p0) + cfg_.block_size - 1u) / cfg_.block_size;
+        for (size_t lb = keep_blks; lb < sq.blocks.size(); ++lb) {
+            release_block_locked(sq.blocks[lb], nullptr);
+        }
+        sq.blocks.resize(keep_blks);
+        sq.token_ids.resize(static_cast<size_t>(p0));
+        if (keep_blks > 0) {
+            const uint32_t rem = static_cast<uint32_t>(p0) % cfg_.block_size;
+            const uint32_t new_valid = (rem == 0) ? cfg_.block_size : rem;
+            const BlockHandle lh = sq.blocks.back();
+            PagedKvStatus st = PagedKvStatus::Ok;
+            BlockEntry * lb_entry = lookup_block_locked(lh, st);
+            if (lb_entry && lb_entry->state == BlockState::PrivateWritable && !lb_entry->mig_pending) {
+                lb_entry->valid_tokens = new_valid;
+                if (cfg_.enable_checksums) {
+                    lb_entry->checksum = compute_checksum_locked(*lb_entry);
+                }
+            }
+        }
+        sq.n_used = p0;
+    }
     return PagedKvStatus::Ok;
 }
 
