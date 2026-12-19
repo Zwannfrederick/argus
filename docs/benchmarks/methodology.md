@@ -10,16 +10,18 @@ Zwaan applies strict evidence rules before citing any latency, throughput, or me
    - **Vanilla Upstream `llama.cpp`** (unpatched pinned revision)
    Never present a patched-internal A/B test as a vanilla upstream comparison.
 2. **Matched vs. Best-Supported Configurations:**
-   - *Matched:* identical model SHA256, prompt token IDs, KV dtype, context, `ngl`, threads, batch/ubatch, and sampling.
+   - *Matched:* identical model and prompt files (with recorded SHA256 hashes), token IDs, KV dtype, context, `ngl`, threads, batch/ubatch, and sampling.
    - *Best-supported:* each engine uses its strongest verified configuration under the same hardware and quality gate.
-3. **Cold vs. Warm Isolation:**
-   - Always measure cold page-cache (after file eviction) and warm RAM-resident runs separately.
+3. **Cold vs. Warm & Thermal/State Control:**
+   - Always measure reboot-cold / page-cache-dropped runs and warm RAM-resident runs strictly separately.
+   - Alternate engine execution order across paired trials under controlled thermal and machine state; record idle host RSS/PSS and device VRAM baselines before measuring peak deltas.
    - Never divide a cold baseline by a warm candidate.
 4. **Statistical Honesty:**
    - Run at least 3 paired or ABBA-balanced trials per arm.
-   - Report median, min, max, stdev/CV, and **disclose every outlier** (e.g., thermal throttling or desktop swap events).
+   - Report sustained decode throughput, median, min, max, stdev/CV, and **disclose every outlier** (e.g., thermal throttling or desktop swap events).
 5. **Correctness Gates Performance:**
-   - Logits parity, greedy output hash, KV state comparison, and tokenizer parity must pass before recording a speedup.
+   - Logits parity, token-level output comparison with exact first divergence, KV state comparison, tokenizer parity, and multi-chunk perplexity regression checks (where applicable) must pass before recording a speedup.
+   - Reproducible cross-engine protocols and independent hardware reproductions (e.g., pending external Nootxlm protocol/run sheet; [Hugging Face discussion](https://discuss.huggingface.co/t/zwaan-inference-building-a-native-llm-inference-engine-on-a-4-gb-vram-laptop/194039/6)) supplement local baselines before claiming cross-engine superiority.
 6. **Epistemic Tagging:**
    - Every reported result is tagged `VERIFIED` (measured directly with raw JSON/log artifact), `INFERRED`, `HYPOTHESIS`, or `NOT TESTED`.
 
