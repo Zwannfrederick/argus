@@ -28,6 +28,7 @@ static int check_static_abi(void) {
     zwaan_model_params_t mp;
     zwaan_context_params_t cp;
     zwaan_sampling_params_t sp;
+    zwaan_sampling_ex_params_t sep;
     zwaan_batch_view_t bv;
     zwaan_logits_view_t lv;
     zwaan_telemetry_t tel;
@@ -36,17 +37,20 @@ static int check_static_abi(void) {
     memset(&mp, 0, sizeof(mp));
     memset(&cp, 0, sizeof(cp));
     memset(&sp, 0, sizeof(sp));
+    memset(&sep, 0, sizeof(sep));
     memset(&bv, 0, sizeof(bv));
     memset(&lv, 0, sizeof(lv));
     memset(&tel, 0, sizeof(tel));
 
     ep.struct_size = (uint32_t) sizeof(ep);
     ep.abi_version = ZWAAN_ENGINE_ABI_VERSION;
-    if (ep.struct_size == 0 || ep.abi_version != 1u) {
+    sep.struct_size = (uint32_t) sizeof(sep);
+    sep.abi_version = ZWAAN_ENGINE_ABI_VERSION;
+    if (ep.struct_size == 0 || ep.abi_version != 1u || sep.struct_size <= sizeof(sp)) {
         fprintf(stderr, "FAIL: invalid engine_params ABI header\n");
         return 1;
     }
-    if (strcmp(ZWAAN_PRODUCT_VERSION, "0.1.0-alpha.2") != 0) {
+    if (strcmp(ZWAAN_PRODUCT_VERSION, "0.1.0-alpha.3") != 0) {
         fprintf(stderr, "FAIL: unexpected ZWAAN_PRODUCT_VERSION: %s\n", ZWAAN_PRODUCT_VERSION);
         return 1;
     }
@@ -71,8 +75,15 @@ static int check_runtime_dlopen(const char * lib_path) {
     fn_engine_free p_free = (fn_engine_free) dlsym(h, "zwaan_engine_free");
     fn_engine_get_caps p_caps = (fn_engine_get_caps) dlsym(h, "zwaan_engine_get_capabilities");
     fn_discover_devices p_disc = (fn_discover_devices) dlsym(h, "zwaan_engine_discover_devices");
+    void * p_sex_def = dlsym(h, "zwaan_sampling_ex_default_params");
+    void * p_sex_next = dlsym(h, "zwaan_sample_next_ex");
+    void * p_seq_create = dlsym(h, "zwaan_seq_create");
+    void * p_seq_destroy = dlsym(h, "zwaan_seq_destroy");
+    void * p_seq_reset = dlsym(h, "zwaan_seq_reset");
+    void * p_seq_seed = dlsym(h, "zwaan_seq_set_seed");
 
-    if (!p_abi || !p_name || !p_def || !p_create || !p_free || !p_caps || !p_disc) {
+    if (!p_abi || !p_name || !p_def || !p_create || !p_free || !p_caps || !p_disc ||
+        !p_sex_def || !p_sex_next || !p_seq_create || !p_seq_destroy || !p_seq_reset || !p_seq_seed) {
         fprintf(stderr, "FAIL: missing canonical zwaan_* ABI symbols in %s\n", lib_path);
         dlclose(h);
         return 1;

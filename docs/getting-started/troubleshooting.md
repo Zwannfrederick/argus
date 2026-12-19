@@ -12,7 +12,7 @@ export LD_LIBRARY_PATH=/path/to/dir-with-libggml:$LD_LIBRARY_PATH
 
 ## `ZWAAN_STATUS_UNSUPPORTED` on Native Backend
 
-The native runtime currently validates and executes **Qwen2 dense** GGUF models. For Gemma 4, Qwen4, or other architectures during the G4 transition, use the reference backend (`--engine-backend reference`).
+The native runtime currently validates and executes **Qwen2 dense** (`F16`, `Q4_0`, `Q4_K_M`) GGUF models (single-sequence and static single-graph batched multi-sequence execution; continuous batching and paged KV are not yet implemented). For Gemma 4, Qwen4, or other architectures prior to native G4 support, use the temporary reference backend (`--engine-backend reference`).
 
 ## Admission Rejected Before Model Load
 

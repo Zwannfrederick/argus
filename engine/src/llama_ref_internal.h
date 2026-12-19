@@ -180,7 +180,7 @@ inline bool valid_context(const zwaan_context_t * c) {
 
 inline bool is_ctx_invalid(const zwaan_context * ctx) {
     if (!valid_context(ctx) || !ctx->lctx) { return true; }
-    return ctx->invalidated_local || llama_zwaan_context_is_invalid(ctx->lctx);
+    return ctx->invalidated_local || llama_argus_context_is_invalid(ctx->lctx);
 }
 
 } // namespace zwaan_ref

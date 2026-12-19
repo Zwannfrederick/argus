@@ -17,7 +17,7 @@
 
 ---
 
-- **`libllama`'sız yerel motor:** Bağımsız GGUF yükleyici, bitişik KV önbellek, BPE tokenizer ve izole `libggml` üzerinde doğrudan yürütme (`35` `zwaan_*` C99 ABI sembolü).
+- **`libllama`'sız yerel motor:** Bağımsız GGUF yükleyici, bitişik KV önbellek, BPE tokenizer, tohumlu stokastik örnekleme ve izole `libggml` üzerinde tek-graf toplu çoklu dizi yürütme (`41` `zwaan_*` C99 ABI sembolü).
 - **`331.8 tok/s`'ye kadar (`+11.5%` daha hızlı decode — vanilla `llama.cpp` `1579b02`'ye karşı):** RTX 3050 Ti 4 GB üzerinde (`Qwen2.5-0.5B-Instruct`, `Q4_0`, `n=5`, `7/7` birebir greedy hash eşitliği).
 - **`~268 MiB` daha az tepe VRAM ve `1.30–1.55×` daha hızlı sıcak yükleme:** Test edilen `Q4` konfigürasyonlarında dinamik `n_outputs=1` logits alanı (bellek dökümü ve prefill kısıtları aşağıda açıkça paylaşılmıştır).
 - **Tek komutla Linux `x86_64` kurulumu:** `pip install --pre zwaan-inference` (`6.36 MiB`, sıfır Python bağımlılığı) veya `pip install --pre "zwaan-inference[cuda]"` (ayrık CUDA 12.8 eklentisi, gömülü NVIDIA ikilisi yok).
@@ -41,30 +41,30 @@ Tüketici sınıfı ekran kartları (4–8 GB VRAM), kolayca sığan küçük mo
 Ön derlenmiş Linux `x86_64` `zwaan-inference` wheel paketi (`manylinux_2_28_x86_64`); `libzwaan_native_{core,runtime,engine}` C++/GGML CPU çalışma zamanını (`ZERO libllama`), `zwaan` CLI'ını, `zwaand` daemon'ını ve sıfır dış bağımlılıklı `NativeEngine` / `ZwaanClient` Python API'lerini tek pakette sunar:
 
 ```bash
-pip install --pre zwaan-inference
+pip install --pre "zwaan-inference==0.1.0a3"
 zwaan --version
 zwaan plan --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf
 ```
 
-Python üzerinden doğrudan yerel (`libllama`'sız) Qwen2 çıkarımı:
+Python üzerinden doğrudan yerel (`libllama`'sız) Qwen2 çıkarımı (greedy argmax yanında tohumlu stokastik `SamplingParams` desteğiyle):
 
 ```python
-from zwaan import NativeEngine
+from zwaan import NativeEngine, SamplingParams
 
 with NativeEngine() as engine:
     with engine.load_model("/yol/qwen2.5-0.5b-instruct-q4_k_m.gguf") as model:
-        print(model.generate("KV önbellek sayfalama mantığını 3 cümlede açıkla:", max_tokens=64))
+        print(model.generate("KV önbellek sayfalama mantığını 3 cümlede açıkla:", max_tokens=64, sampling=SamplingParams(temperature=0.0)))
 ```
 
-Veya paketle gelen CLI üzerinden (`alpha.2` yerel motorunda yalnızca greedy örnekleme desteklendiği için `--temp 0` verin):
+Veya paketle gelen CLI üzerinden:
 
 ```bash
 zwaan chat --engine inprocess --engine-backend native --model /yol/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "KV önbellek sayfalama mantığını 3 cümlede açıkla."
 ```
 
-> **Platform ve CUDA kapsamı (`v0.1.0-alpha.2`):**
-> - **Linux `x86_64` CPU:** Varsayılan PyPI `manylinux_2_28_x86_64` wheel içinde gelir (yayımlandığında `pip install zwaan-inference==0.1.0a2`; `Apache-2.0` + GGML `MIT`, sıfır `libllama`).
-> - **Linux `x86_64` NVIDIA CUDA:** Dosya çakışması ve tekrar eden kütüphane olmadan ayrı CUDA backend eklenti paketi (`zwaan-inference-cuda`, yalnızca `zwaan_cuda/_lib/libggml-cuda.so`) olarak paketlenir. **`zwaan-inference-cuda` henüz PyPI üzerinde yayımlanmamıştır** — her iki paket yayımlanana kadar `pip install "zwaan-inference[cuda]"` PyPI üzerinden çalışmaz; yerel wheel derleyip (`tools/packaging/build_native_wheel.py --variant cuda`) `--find-links <wheel-dizini>` ile kurun. Özel mülk NVIDIA CUDA kütüphaneleri Apache-2.0 wheel içinde yeniden dağıtılmaz.
+> **Platform ve CUDA kapsamı (`v0.1.0-alpha.3`):**
+> - **Linux `x86_64` CPU:** Varsayılan PyPI `manylinux_2_28_x86_64` wheel içinde gelir (`pip install --pre "zwaan-inference==0.1.0a3"`; `Apache-2.0` + GGML `MIT`, sıfır `libllama`).
+> - **Linux `x86_64` NVIDIA CUDA:** Dosya çakışması ve tekrar eden kütüphane olmadan ayrı CUDA backend eklenti paketi (`zwaan-inference-cuda==0.1.0a3`, yalnızca `zwaan_cuda/_lib/libggml-cuda.so`) olarak yayımlanır: `pip install --pre "zwaan-inference[cuda]==0.1.0a3"`. Özel mülk NVIDIA CUDA kütüphaneleri Apache-2.0 wheel içinde yeniden dağıtılmaz (`nvidia-cuda-runtime-cu12` / `nvidia-cublas-cu12` veya sistem CUDA'sı kullanılır).
 > - **macOS, Windows, Linux ARM64, ROCm, Metal:** Ön derlenmiş yerel ikililer desteklenmez — sdist kurulumu yalnızca saf Python `ZwaanClient` HTTP/SSE istemci SDK'sını kurar.
 
 ### 2. Kaynaktan Derleme (CUDA, Referans Backend veya Geliştirme)
@@ -108,8 +108,9 @@ for ev in client.chat_stream([{"role": "user", "content": "KV önbellek sayfalam
 
 | Donanım / Backend | Durum | Doğrulama Kapsamı |
 | --- | --- | --- |
-| **NVIDIA CUDA (RTX 3050 Ti 4 GB, SM 8.6)** | **Destekleniyor (`VERIFIED`)** | Ana test GPU'su; yerel Qwen2 + referans Gemma-4 / Qwen4 |
-| **NVIDIA CUDA (T4 / L4 / A100)** | **Destekleniyor (`VERIFIED`)** | Referans backend ve Colab profilleme koşuları ile doğrulandı |
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, SM 8.6)** | **Destekleniyor (`VERIFIED`)** | Ana test GPU'su; yerel Qwen2 (Z0.2 + Z1.0/Z1.1 + PyPI wheel) + referans Gemma-4 / Qwen4 |
+| **NVIDIA CUDA (Tesla T4 SM 7.5)** | **Destekleniyor (`VERIFIED`)** | Colab `zwaan-t4`: PyPI CUDA wheel, Z0.2 27-hücre yerel matris, Z1.0/Z1.1 C++/Python/bench, referans koşular |
+| **NVIDIA CUDA (L4 SM 8.9 / A100 SM 8.0)** | **Çoklu mimari derlendi (`alpha.3` için `NOT TESTED`)** | CUDA 12.8 PTX/SASS hedeflerine dahil; fiziksel `alpha.3` yerel doğrulaması beklemede (`NOT TESTED`) |
 | **CPU x86_64 (Linux, AVX2)** | **Destekleniyor (`VERIFIED`)** | Yerel GGUF yükleyici, tokenizer, Qwen2 CPU yürütme, Rust CI |
 | **Intel Dahili GPU (Vulkan UMA)** | **Deneysel (keşif `VERIFIED`)** | UMA sınıflandırma ve PCI tekilleştirme doğrulandı; P3/S1 RAM->RAM kopyaları kapalı |
 | **AMD ROCm / HIP** | **Yalnızca derleme (donanımda `NOT TESTED`)** | HIP uyumluluk katmanı derleniyor; fiziksel donanım doğrulaması bekleniyor |
@@ -179,7 +180,7 @@ flowchart TD
     end
 
     subgraph NativeEngine["Zwaan Yerel Motoru (libllama YOK)"]
-        NABI["libzwaan_native_engine.so (35 C ABI sembolü)"]
+        NABI["libzwaan_native_engine.so (41 C ABI sembolü)"]
         NRT["libzwaan_native_runtime.so (Graf, KV, Tokenizer)"]
         NCORE["libzwaan_native_core.so (GGUF Yükleyici, BufferPool, Residency)"]
         NABI --> NRT --> NCORE
@@ -239,14 +240,15 @@ Yürütme **taşıma biçimi** (`--engine subprocess|inprocess`) ile motor **imp
 - [C99 ABI Referansı](docs/api/c-abi.md)
 - [Donanım Uyumluluğu](docs/hardware/compatibility.md)
 - [Benchmark Metodolojisi](docs/benchmarks/methodology.md)
-- [ARGUS'tan Geçiş](docs/development/migration-from-argus.md) · [v0.1.0-alpha.2 Sürüm Adayı Notları](docs/releases/v0.1.0-alpha.2.md) · [Sürüm Stratejisi](docs/roadmap/release-strategy-v3.md)
+- [ARGUS'tan Geçiş](docs/development/migration-from-argus.md) · [v0.1.0-alpha.3 Notları](docs/releases/v0.1.0-alpha.3.md) · [Z0.2–Z1 Raporu](docs/development/z02-z03-z1-validation.md) · [Sürüm Stratejisi](docs/roadmap/release-strategy-v3.md)
 - [AI Politikası](AI_POLICY.md) · [Ajan Rehberi](AGENTS.md) · [RFC Şablonu](docs/rfc/0000-template.md)
 
 ## Yol Haritası
 
 - **G0–G3 (Tamamlandı):** Doğruluk/güvenlik kapıları, backend-bağımsız C99 ABI, yerel GGUF yükleyici ve buffer pool, Qwen2 dense (`F16`/`Q4_0`/`Q4_K_M`) üzerinde ilk `libllama`-bağımsız yerel çıkarım.
 - **G3-P (Tamamlandı):** Tek-bölümlü saf-GPU decode, sabitlenmiş asenkron aktarım, GPU-tarafı greedy argmax + tembel logitler, Walsh-Hadamard kuantize KV rotasyonu ve basınç-kapılı page-cache yönetimi (`Qwen2.5-0.5B-Instruct` üzerinde ham `1579b02`'ye göre `+%4,3` – `+%11,5` decode, `19/19` eşlik; bkz. [`G3P_FINAL_REPORT.md`](docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md)).
-- **G4 (Planlandı):** Yerel MoE ve hibrit mimari desteği (Gemma 4, Qwen4), stokastik örnekleme ve yerel P3 katman öncelikli aktarım.
+- **Z0.2–Z1 (`v0.1.0-alpha.3`, Tamamlandı):** Çapraz donanım Z0.2 matrisi (SM 7.5 + SM 8.6 `54/54` bit-birebir), yerel stokastik örnekleme (`Z1.0`), gerçek tek-graf çoklu dizi `eval_batch` yürütmesi (`Z1.1`) ve kanonik `zwaan` ad alanı geçişi. Sürekli toplu işleme (continuous batching), sayfalı KV ve ek model mimarileri `alpha.3` kapsamında değildir.
+- **Z2+ / G4 (Planlandı):** Heterojen sayfalı KV, sürekli toplu işleme, parçalı prefill, yerel MoE ve hibrit mimari desteği (Gemma 4, Qwen4) ve yerel P3 katman öncelikli aktarım.
 - **G5 (Planlandı):** Üretim derlemelerinden `llama.cpp` bağımlılığının tamamen çıkarılması.
 
 *Gelecek Zwaan Labs ekosistem fikirleri* (henüz aktif repo değildir): `Feather` (quantization), `Wing` (donanım kernelleri), `Beak` (tokenization/sampling), `Nest` (model depolama), `Flock` (dağıtık çıkarım), `Pond` (benchmark), `Glide` (hafif sunum), `Cygnet` (uç cihazlar). Bileşenler yalnızca yeniden kullanım ve bakım maliyeti gerekçelendirdiğinde ayrılacaktır.

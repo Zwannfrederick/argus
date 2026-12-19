@@ -1,6 +1,6 @@
 # Public C99 ABI Reference (`include/zwaan_engine.h`)
 
-[`include/zwaan_engine.h`](../../include/zwaan_engine.h) is the single stable public native interface for Zwaan Inference (ABI v1).
+[`include/zwaan_engine.h`](../../include/zwaan_engine.h) is the single stable public native interface for Zwaan Inference (ABI v1, `41` `zwaan_*` symbols; decoupled from product release versions).
 
 ## Core Contracts
 

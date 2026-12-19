@@ -71,8 +71,8 @@ ZWAAN_BACKEND_DIR="$GGML_LIB_DIR" LD_LIBRARY_PATH="$NATIVE_OUT:$GGML_LIB_DIR" \
 
 # Candidate CPU wheel and pinned public CUDA installation.
 python tools/validation/run.py --wheel dist-wheel/zwaan_inference-*.whl --out wheel.json
-python tools/validation/run.py --pypi 0.1.0a2 --backend cuda --plugin-cycle \
-  --artifact-revision f1e949bcee8d662867618c3a8b98707dd58d69a6 --out cuda.json
+python tools/validation/run.py --pypi 0.1.0a3 --backend cuda --plugin-cycle \
+  --artifact-revision <main-commit-sha> --out cuda.json
 ```
 
 CUDA requires a visible NVIDIA device and the corresponding loaded GGML CUDA device. Supply `--pci` when multiple GPUs are visible. Candidate CUDA validation accepts `--wheel`, `--cuda-wheel`, and `--plugin-cycle`, with a compatible system CUDA runtime. PyPI CUDA validation installs the plugin dependencies and checks CPU recovery in a fresh process after uninstall. Hosted CI stores the source and candidate wheel smoke reports as job artifacts. Model scenarios there remain `NOT_TESTED` until a pinned fixture is supplied.
