@@ -333,11 +333,58 @@ typedef struct zwaan_telemetry {
     uint64_t vram_total_bytes;
 } zwaan_telemetry_t;
 
+/* Opt-in Z2 heterogeneous paged KV configuration (additive ABI v1). */
+typedef struct zwaan_paged_kv_params {
+    uint32_t     struct_size;
+    uint32_t     abi_version;
+    uint32_t     block_size;          /* logical tokens per KV block (default 16) */
+    uint32_t     gpu_blocks;          /* 0 = auto from n_ctx when GPU active */
+    uint32_t     host_blocks;         /* 0 = auto from n_ctx (host tier) */
+    bool         enable_prefix_cache;
+    bool         use_pinned_host;
+    bool         enable_checksums;
+    uint8_t      _pad;
+    uint32_t     max_cached_blocks;   /* 0 = bounded by physical slab capacity */
+    uint32_t     _pad2;
+    const char * model_revision;      /* optional */
+    const char * adapter_id;          /* optional */
+} zwaan_paged_kv_params_t;
+
+typedef struct zwaan_paged_kv_stats {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint32_t block_size;
+    uint32_t gpu_blocks_total;
+    uint32_t gpu_blocks_used;
+    uint32_t gpu_blocks_pinned;
+    uint32_t host_blocks_total;
+    uint32_t host_blocks_used;
+    uint32_t host_blocks_pinned;
+    uint32_t shared_blocks;
+    uint32_t cached_unreferenced;
+    uint32_t migrating_blocks;
+    uint32_t _pad;
+    uint64_t gpu_bytes_total;
+    uint64_t host_bytes_total;
+    uint64_t logical_kv_bytes;
+    uint64_t physical_kv_bytes_used;
+    uint64_t prefix_hits;
+    uint64_t prefix_misses;
+    uint64_t cow_copies;
+    uint64_t cow_bytes;
+    uint64_t mig_h2d_count;
+    uint64_t mig_d2h_count;
+    uint64_t mig_bytes;
+    uint64_t evictions;
+    uint64_t reclaims;
+} zwaan_paged_kv_stats_t;
+
 /* ---------- Default Initializers ---------- */
 
 ZWAAN_API zwaan_engine_params_t      zwaan_engine_default_params(void);
 ZWAAN_API zwaan_model_params_t       zwaan_model_default_params(void);
 ZWAAN_API zwaan_context_params_t     zwaan_context_default_params(void);
+ZWAAN_API zwaan_paged_kv_params_t    zwaan_paged_kv_default_params(void);
 ZWAAN_API zwaan_sampling_params_t    zwaan_sampling_default_params(void);
 ZWAAN_API zwaan_sampling_ex_params_t zwaan_sampling_ex_default_params(void);
 
@@ -481,6 +528,30 @@ ZWAAN_API zwaan_status_t zwaan_sample_next_ex(
 ZWAAN_API zwaan_status_t zwaan_context_get_telemetry(
     const zwaan_context_t * ctx,
     zwaan_telemetry_t *     out_telemetry);
+
+/* Opt-in Z2 heterogeneous paged KV APIs (additive ABI v1). */
+ZWAAN_API zwaan_status_t zwaan_context_create_paged(
+    zwaan_model_t *                 model,
+    const zwaan_context_params_t *  params,
+    const zwaan_paged_kv_params_t * paged_params,
+    zwaan_context_t **              out_ctx);
+
+ZWAAN_API zwaan_status_t zwaan_seq_fork_prefix(
+    zwaan_context_t * ctx,
+    zwaan_seq_id_t    src_seq_id,
+    zwaan_seq_id_t    dst_seq_id,
+    int32_t           prefix_len,
+    int32_t *         out_reused_tokens);
+
+ZWAAN_API zwaan_status_t zwaan_kv_get_paged_stats(
+    const zwaan_context_t *  ctx,
+    zwaan_paged_kv_stats_t * out_stats);
+
+/* target_tier: 0 = host, 1 = gpu */
+ZWAAN_API zwaan_status_t zwaan_kv_migrate_seq(
+    zwaan_context_t * ctx,
+    zwaan_seq_id_t    seq_id,
+    uint32_t          target_tier);
 
 /* ---------- Tokenizer & Chat Template ---------- */
 

@@ -153,33 +153,33 @@ bool Qwen2Runner::build_graph(
         set_indexed_name(Vcur, "Vcur", layer_idx);
 
         // 3c-rot. Native Walsh-Hadamard KV rotation for quantized K/V (spreads channel outliers before Q8_0/Q4_0).
-        if (ggml_tensor * k_rot = kv_.k_rot()) {
+        if (ggml_tensor * k_rot = kv_k_rot()) {
             Qcur = apply_hadamard_rot(ctx, Qcur, k_rot);
             Kcur = apply_hadamard_rot(ctx, Kcur, k_rot);
         }
-        if (ggml_tensor * v_rot = kv_.v_rot()) {
+        if (ggml_tensor * v_rot = kv_v_rot()) {
             Vcur = apply_hadamard_rot(ctx, Vcur, v_rot);
         }
 
         // 3d. Position-invariant KV cache write via ggml_set_rows (fuses ROPE + VIEW + SET_ROWS on F16 KV!)
         ggml_tensor * k_flat = ggml_view_2d(ctx, Kcur, arch.n_embd_k_gqa, n_tokens, Kcur->nb[2], 0);
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_.k_layer(layer_idx), k_flat, inp_kv_idxs));
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_.v_layer(layer_idx), Vcur,   inp_kv_idxs));
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_k_layer(layer_idx), k_flat, inp_kv_idxs));
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx, kv_v_layer(layer_idx), Vcur,   inp_kv_idxs));
 
         // 3e. Causal Grouped-Query Attention (FlashAttention or Standard)
         ggml_tensor * q4 = ggml_view_4d(
             ctx, Qcur, Qcur->ne[0], Qcur->ne[1], n_tokens, 1,
             Qcur->nb[1], Qcur->nb[2], Qcur->nb[2] * n_tokens, 0);
         ggml_tensor * q_perm = ggml_permute(ctx, q4, 0, 2, 1, 3);
-        ggml_tensor * k_perm = ggml_permute(ctx, kv_.build_k_read_view(ctx, layer_idx, n_kv), 0, 2, 1, 3);
-        ggml_tensor * v_perm = ggml_permute(ctx, kv_.build_v_read_view(ctx, layer_idx, n_kv), 0, 2, 1, 3);
+        ggml_tensor * k_perm = ggml_permute(ctx, kv_build_k_read_view(ctx, layer_idx, n_kv), 0, 2, 1, 3);
+        ggml_tensor * v_perm = ggml_permute(ctx, kv_build_v_read_view(ctx, layer_idx, n_kv), 0, 2, 1, 3);
 
         if (use_flash_attn_) {
             cur = ggml_flash_attn_ext(ctx, q_perm, k_perm, v_perm, inp_mask, kq_scale, 0.0f, 0.0f);
             ggml_flash_attn_ext_set_n_kv_max(cur, 0);
             ggml_prec_set_acc(cur, GGML_PREC_F32);
             set_indexed_name(cur, "__fattn__", layer_idx);
-            if (ggml_tensor * v_rot = kv_.v_rot()) {
+            if (ggml_tensor * v_rot = kv_v_rot()) {
                 cur = apply_hadamard_rot(ctx, cur, v_rot);
             }
             cur = ggml_reshape_2d(ctx, cur, arch.head_dim_v * arch.n_head, n_tokens);

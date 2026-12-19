@@ -54,6 +54,7 @@ Qwen2Runner::~Qwen2Runner() {
     pinned_out_ids_.release();
     pinned_mask_.release();
     pinned_scalars_.release();
+    pkv_.destroy();
     kv_.destroy();
     pool_.destroy_all();
     if (gpu_backend_) {
@@ -316,40 +317,83 @@ ExecResult Qwen2Runner::create(
     }
 
     const auto & arch = model.arch();
-    KvCacheConfig kv_cfg{};
-    kv_cfg.n_layers   = arch.n_layers;
-    kv_cfg.n_head_kv  = arch.n_head_kv;
-    kv_cfg.head_dim_k = arch.head_dim_k;
-    kv_cfg.head_dim_v = arch.head_dim_v;
-    kv_cfg.n_ctx      = cfg.n_ctx;
-    kv_cfg.n_seq_max  = cfg.n_seq_max;
-    kv_cfg.type_k     = cfg.kv_type_k;
-    kv_cfg.type_v     = cfg.kv_type_v;
-    kv_cfg.kv_offload = cfg.kv_offload && (gpu_dev != nullptr);
-    kv_cfg.flash_attn = r->use_flash_attn_;
-    {
-        const char * env_rd = getenv_zwaan_or_argus("ZWAAN_KV_ROT_DISABLE", "ARGUS_KV_ROT_DISABLE");
-        kv_cfg.enable_kv_rotation = !(env_rd && std::strcmp(env_rd, "1") == 0);
-    }
-
     std::string kv_err;
-    if (!r->kv_.allocate(r->pool_, gpu_dev, kv_cfg, &kv_err)) {
-        const ExecStatus st = (kv_err.find("unsupported") != std::string::npos ||
-                               kv_err.find("requires flash_attn") != std::string::npos)
-            ? ExecStatus::Unsupported
-            : ExecStatus::OutOfMemory;
-        return {st, kv_err};
+    if (cfg.paged_kv) {
+        const uint32_t bs = cfg.paged_block_size > 0 ? cfg.paged_block_size : 16u;
+        // Pad auto-sized slab capacity to a 256-row boundary so FlashAttention keeps its aligned fast tile path.
+        const int32_t padded_ctx = ((cfg.n_ctx + 255) / 256) * 256;
+        const uint32_t ctx_blks = static_cast<uint32_t>((padded_ctx + static_cast<int32_t>(bs) - 1) / static_cast<int32_t>(bs));
+        const bool use_gpu_kv = cfg.kv_offload && (gpu_dev != nullptr);
+        PagedKvConfig pcfg{};
+        pcfg.n_layers            = arch.n_layers;
+        pcfg.n_head_kv           = arch.n_head_kv;
+        pcfg.head_dim_k          = arch.head_dim_k;
+        pcfg.head_dim_v          = arch.head_dim_v;
+        pcfg.n_ctx               = cfg.n_ctx;
+        pcfg.n_seq_max           = cfg.n_seq_max;
+        pcfg.block_size          = bs;
+        pcfg.gpu_blocks          = use_gpu_kv ? (cfg.paged_gpu_blocks > 0 ? cfg.paged_gpu_blocks : std::max<uint32_t>(1u, ctx_blks)) : 0u;
+        pcfg.host_blocks         = use_gpu_kv ? cfg.paged_host_blocks : (cfg.paged_host_blocks > 0 ? cfg.paged_host_blocks : std::max<uint32_t>(1u, ctx_blks));
+        pcfg.type_k              = cfg.kv_type_k;
+        pcfg.type_v              = cfg.kv_type_v;
+        pcfg.kv_offload          = use_gpu_kv;
+        pcfg.flash_attn          = r->use_flash_attn_;
+        pcfg.use_pinned_host     = cfg.paged_pinned_host;
+        pcfg.enable_prefix_cache = cfg.paged_prefix_cache;
+        pcfg.enable_checksums    = cfg.paged_checksums;
+        pcfg.max_cached_blocks   = cfg.paged_max_cached_blocks;
+        pcfg.model_sha256        = !cfg.model_sha256.empty() ? cfg.model_sha256 : ("gguf_bytes:" + std::to_string(model.gguf().total_tensor_bytes()));
+        pcfg.model_revision      = cfg.model_revision;
+        pcfg.arch_kind           = arch.arch_name;
+        pcfg.rope_config         = "dim=" + std::to_string(arch.rope_dim) + ",base=" + std::to_string(arch.rope_freq_base) + ",scale=" + std::to_string(arch.rope_freq_scale);
+        pcfg.adapter_id          = cfg.adapter_id;
+        pcfg.exec_config         = std::string(ggml_type_name(cfg.kv_type_k)) + "/" + ggml_type_name(cfg.kv_type_v) + "/fa=" + (r->use_flash_attn_ ? "1" : "0");
+        {
+            const char * env_rd = std::getenv("ZWAAN_KV_ROT_DISABLE");
+            pcfg.enable_kv_rotation = !(env_rd && std::strcmp(env_rd, "1") == 0);
+        }
+        const PagedKvStatus pst = r->pkv_.allocate(r->pool_, gpu_dev, r->gpu_backend_, r->cpu_backend_, pcfg, &kv_err);
+        if (pst != PagedKvStatus::Ok) {
+            const ExecStatus st = (pst == PagedKvStatus::Unsupported) ? ExecStatus::Unsupported :
+                                  (pst == PagedKvStatus::OutOfMemory) ? ExecStatus::OutOfMemory :
+                                                                        ExecStatus::InvalidArgument;
+            return {st, kv_err.empty() ? paged_kv_status_name(pst) : kv_err};
+        }
+    } else {
+        KvCacheConfig kv_cfg{};
+        kv_cfg.n_layers   = arch.n_layers;
+        kv_cfg.n_head_kv  = arch.n_head_kv;
+        kv_cfg.head_dim_k = arch.head_dim_k;
+        kv_cfg.head_dim_v = arch.head_dim_v;
+        kv_cfg.n_ctx      = cfg.n_ctx;
+        kv_cfg.n_seq_max  = cfg.n_seq_max;
+        kv_cfg.type_k     = cfg.kv_type_k;
+        kv_cfg.type_v     = cfg.kv_type_v;
+        kv_cfg.kv_offload = cfg.kv_offload && (gpu_dev != nullptr);
+        kv_cfg.flash_attn = r->use_flash_attn_;
+        {
+            const char * env_rd = getenv_zwaan_or_argus("ZWAAN_KV_ROT_DISABLE", "ARGUS_KV_ROT_DISABLE");
+            kv_cfg.enable_kv_rotation = !(env_rd && std::strcmp(env_rd, "1") == 0);
+        }
+        if (!r->kv_.allocate(r->pool_, gpu_dev, kv_cfg, &kv_err)) {
+            const ExecStatus st = (kv_err.find("unsupported") != std::string::npos ||
+                                   kv_err.find("requires flash_attn") != std::string::npos)
+                ? ExecStatus::Unsupported
+                : ExecStatus::OutOfMemory;
+            return {st, kv_err};
+        }
     }
 
     // Determine whether single-GPU-split host embedding dequant is safe and beneficial:
     // true when GPU holds all transformer layers + output + KV, while token_embd stays on CPU mmap.
     const auto & ms = model.stats();
     const ggml_tensor * te = model.tok_embd();
+    const bool kv_on_gpu = cfg.paged_kv ? (r->pkv_.default_exec_tier() == KvTier::Gpu) : r->kv_.on_gpu();
     const bool te_dequant_ok = te && te->data &&
         (te->type == GGML_TYPE_F32 ||
          (ggml_get_type_traits(te->type) && ggml_get_type_traits(te->type)->to_float != nullptr));
     r->host_embd_cap_ = (r->gpu_backend_ != nullptr)
-                     && r->kv_.on_gpu()
+                     && kv_on_gpu
                      && !ms.tok_embd_on_gpu
                      && ms.output_on_gpu
                      && (ms.offloaded_layers == static_cast<uint32_t>(arch.n_layers))
@@ -393,7 +437,8 @@ ExecResult Qwen2Runner::create(
     r->pinned_kv_idxs_.ensure_bytes(ubatch_sz * sizeof(int64_t));
     r->pinned_out_ids_.ensure_bytes(ubatch_sz * sizeof(int32_t));
     const size_t mask_elem_bytes = r->use_flash_attn_ ? sizeof(uint16_t) : sizeof(float);
-    r->pinned_mask_.ensure_bytes(ubatch_sz * static_cast<size_t>(r->kv_.kv_size_padded()) * mask_elem_bytes);
+    const int32_t max_kv_rows = r->kv_tier_row_capacity();
+    r->pinned_mask_.ensure_bytes(ubatch_sz * static_cast<size_t>(max_kv_rows) * mask_elem_bytes);
     r->pinned_scalars_.ensure_bytes(16);
     r->stats_.using_pinned_host = r->pinned_logits_.is_pinned();
     r->stats_.using_gpu_argmax  = r->gpu_argmax_cap_;
@@ -420,10 +465,10 @@ ExecResult Qwen2Runner::create(
                             + 65536;
     r->graph_meta_buf_.resize(meta_bytes);
 
-    // Pre-reserve compute workspace from worst-case measure graph (n_ubatch tokens, full kv_size_padded).
+    // Pre-reserve compute workspace from worst-case measure graph (n_ubatch tokens, full KV row capacity).
     GraphHandles measure{};
     std::vector<int32_t> measure_out = { r->cfg_.n_ubatch - 1 };
-    if (!r->build_graph(r->cfg_.n_ubatch, r->kv_.kv_size_padded(), measure_out,
+    if (!r->build_graph(r->cfg_.n_ubatch, max_kv_rows, measure_out,
                         r->host_embd_cap_, r->gpu_argmax_cap_, measure)) {
         return {ExecStatus::InternalError, "failed to construct worst-case measure graph"};
     }
@@ -438,7 +483,12 @@ ExecResult Qwen2Runner::create(
         r->stats_.compute_workspace_gpu = ggml_backend_sched_get_buffer_size(r->sched_, r->gpu_backend_);
     }
     r->stats_.compute_workspace_cpu = ggml_backend_sched_get_buffer_size(r->sched_, r->cpu_backend_);
-    r->stats_.kv_cache_bytes        = r->kv_.total_bytes();
+    if (cfg.paged_kv) {
+        const auto pst = r->pkv_.stats();
+        r->stats_.kv_cache_bytes = pst.gpu_bytes_total + pst.host_bytes_total;
+    } else {
+        r->stats_.kv_cache_bytes = r->kv_.total_bytes();
+    }
     r->stats_.using_flash_attn      = r->use_flash_attn_;
     r->samplers_.resize(static_cast<size_t>(cfg.n_seq_max));
     for (int32_t s = 0; s < cfg.n_seq_max; ++s) {
@@ -466,25 +516,58 @@ ExecResult Qwen2Runner::eval_ubatch(
         }
     }
 
-    BatchKvPlan plan{};
-    if (!kv_.prepare_batch_write(seq_ids, positions, static_cast<size_t>(n_tokens), plan)) {
-        ExecStatus st = ExecStatus::InvalidArgument;
-        if (plan.overflow) {
-            st = (plan.error.find("KV pool capacity exhausted") != std::string::npos)
-                ? ExecStatus::OutOfMemory
-                : ExecStatus::ContextOverflow;
+    BatchKvPlan    plan{};
+    PagedBatchPlan pplan{};
+    std::vector<int32_t> zero_sids;
+    const int32_t * eff_seq_ids = seq_ids;
+    if (cfg_.paged_kv) {
+        if (!eff_seq_ids) {
+            zero_sids.assign(static_cast<size_t>(n_tokens), 0);
+            eff_seq_ids = zero_sids.data();
         }
-        return {st, plan.error};
+        const PagedKvStatus pst = pkv_.prepare_batch_write(
+            tokens, eff_seq_ids, positions, static_cast<size_t>(n_tokens), pkv_.default_exec_tier(), pplan);
+        if (pst != PagedKvStatus::Ok) {
+            ExecStatus st = ExecStatus::InvalidArgument;
+            if (pst == PagedKvStatus::OutOfMemory) { st = ExecStatus::OutOfMemory; }
+            else if (pst == PagedKvStatus::ContextOverflow) { st = ExecStatus::ContextOverflow; }
+            else if (pst == PagedKvStatus::Unsupported) { st = ExecStatus::Unsupported; }
+            else if (pst == PagedKvStatus::TransferFailed || pst == PagedKvStatus::TransferIncomplete) { st = ExecStatus::InternalError; }
+            return {st, pplan.error.empty() ? paged_kv_status_name(pst) : pplan.error};
+        }
+    } else {
+        if (!kv_.prepare_batch_write(seq_ids, positions, static_cast<size_t>(n_tokens), plan)) {
+            ExecStatus st = ExecStatus::InvalidArgument;
+            if (plan.overflow) {
+                st = (plan.error.find("KV pool capacity exhausted") != std::string::npos)
+                    ? ExecStatus::OutOfMemory
+                    : ExecStatus::ContextOverflow;
+            }
+            return {st, plan.error};
+        }
     }
+
+    auto abort_active_plan = [&]() {
+        if (cfg_.paged_kv) { pkv_.abort_batch_write(pplan); }
+        else               { kv_.abort_batch_write(plan); }
+    };
+    auto release_pins_only = [&]() {
+        if (cfg_.paged_kv) { pkv_.release_exec_pins(pplan); }
+    };
+    const bool plan_is_overwrite = cfg_.paged_kv ? pplan.is_overwrite : plan.is_overwrite;
+    const auto & plan_seq_ids    = cfg_.paged_kv ? pplan.seq_ids      : plan.seq_ids;
+    const auto & plan_positions  = cfg_.paged_kv ? pplan.positions    : plan.positions;
+    const auto & plan_kv_idxs    = cfg_.paged_kv ? pplan.kv_idxs      : plan.kv_idxs;
 
     const auto t_cancel_check = std::chrono::steady_clock::now();
     if (check_aborted()) {
-        if (plan.is_overwrite) {
+        if (plan_is_overwrite) {
+            release_pins_only();
             invalidated_.store(true, std::memory_order_release);
             stats_.context_invalid = true;
             return {ExecStatus::Cancelled, "execution aborted during KV overwrite; context invalidated for safety"};
         }
-        kv_.abort_batch_write(plan);
+        abort_active_plan();
         stats_.last_cancel_us = elapsed_us(t_cancel_check, std::chrono::steady_clock::now());
         return {ExecStatus::Cancelled, "execution cancelled before launch"};
     }
@@ -492,7 +575,9 @@ ExecResult Qwen2Runner::eval_ubatch(
     set_cpu_threads(n_tokens > 1 ? cfg_.n_threads_batch : cfg_.n_threads);
     eval_aborted_.store(false, std::memory_order_release);
 
-    const int32_t n_kv = plan.active_kv_pad;
+    const int32_t n_kv = cfg_.paged_kv
+        ? std::min(pkv_.tier_slot_capacity(pplan.exec_tier), ((pplan.active_kv_pad + 255) / 256) * 256)
+        : plan.active_kv_pad;
 
     const bool need_eval_cb = static_cast<bool>(node_observer_) || (abort_cb_ != nullptr);
     if (need_eval_cb != last_eval_cb_) {
@@ -529,6 +614,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         const auto t_build0 = std::chrono::steady_clock::now();
         GraphHandles & target = can_cache_decode ? cached_decode_ : local_gh;
         if (!build_graph(n_tokens, n_kv, out_ids, use_host_embd, use_gpu_argmax, target)) {
+            abort_active_plan();
             return {ExecStatus::InternalError, "failed to build Qwen2 compute graph"};
         }
         const auto t_build1 = std::chrono::steady_clock::now();
@@ -547,6 +633,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         if (!alloc_ok) {
             if (can_cache_decode) { invalidate_cached_graph(); }
             else { ggml_free(local_gh.gctx); }
+            abort_active_plan();
             return {ExecStatus::OutOfMemory, "ggml_backend_sched_alloc_graph failed"};
         }
         gh_ptr = &target;
@@ -577,6 +664,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         float * embd_dst = pinned_embd_.as<float>();
         if (!dequant_tokens_to_host(tokens, n_tokens, embd_dst)) {
             release_temp_graph_now();
+            abort_active_plan();
             return {ExecStatus::InternalError, "host token embedding dequantization failed"};
         }
         set_input_pinned(gh.inp_embd, embd_dst, 0, embd_bytes);
@@ -592,8 +680,8 @@ ExecResult Qwen2Runner::eval_ubatch(
     const size_t idx_bytes = static_cast<size_t>(n_tokens) * sizeof(int64_t);
     pinned_pos_.ensure_bytes(pos_bytes);
     pinned_kv_idxs_.ensure_bytes(idx_bytes);
-    std::memcpy(pinned_pos_.data(), plan.positions.data(), pos_bytes);
-    std::memcpy(pinned_kv_idxs_.data(), plan.kv_idxs.data(), idx_bytes);
+    std::memcpy(pinned_pos_.data(), plan_positions.data(), pos_bytes);
+    std::memcpy(pinned_kv_idxs_.data(), plan_kv_idxs.data(), idx_bytes);
     set_input_pinned(gh.inp_pos, pinned_pos_.data(), 0, pos_bytes);
     set_input_pinned(gh.inp_kv_idxs, pinned_kv_idxs_.data(), 0, idx_bytes);
 
@@ -605,9 +693,9 @@ ExecResult Qwen2Runner::eval_ubatch(
     }
 
     // 3. Upload unpadded causal mask (O(1) 2-byte delta update on contiguous single-seq cached decode;
-    //    per-(seq_id, pos) row isolation mask for multi-sequence batches!)
+    //    exact logical block-table interval mask in paged mode; per-(seq_id, pos) isolation for multi-seq!)
     const size_t mask_elems = static_cast<size_t>(n_kv) * static_cast<size_t>(n_tokens);
-    const bool single_seq_fast = kv_.is_contiguous_single_seq();
+    const bool single_seq_fast = !cfg_.paged_kv && kv_.is_contiguous_single_seq();
     if (use_flash_attn_) {
         const uint16_t h_zero = f32_to_f16_mask(0.0f);
         const uint16_t h_ninf = f32_to_f16_mask(-INFINITY);
@@ -615,16 +703,37 @@ ExecResult Qwen2Runner::eval_ubatch(
         uint16_t * mptr = pinned_mask_.as<uint16_t>();
 
         if (single_seq_fast && reusing_cached && n_tokens == 1 &&
-            cached_mask_nkv_ == n_kv && plan.positions[0] == cached_mask_pos_ + 1 &&
-            plan.positions[0] >= 0 && plan.positions[0] < n_kv) {
-            mptr[plan.positions[0]] = h_zero;
-            cached_mask_pos_ = plan.positions[0];
+            cached_mask_nkv_ == n_kv && plan_positions[0] == cached_mask_pos_ + 1 &&
+            plan_positions[0] >= 0 && plan_positions[0] < n_kv) {
+            mptr[plan_positions[0]] = h_zero;
+            cached_mask_pos_ = plan_positions[0];
             set_input_pinned(gh.inp_mask, mptr, 0, mask_elems * sizeof(uint16_t));
         } else {
-            if (single_seq_fast) {
+            if (cfg_.paged_kv) {
+                const uint32_t bs = pkv_.block_size();
                 for (int32_t i = 0; i < n_tokens; ++i) {
                     uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-                    const int32_t n_zero = std::min<int32_t>(plan.positions[static_cast<size_t>(i)] + 1, n_kv);
+                    std::fill_n(row, static_cast<size_t>(n_kv), h_ninf);
+                    const int32_t s_i = plan_seq_ids[static_cast<size_t>(i)];
+                    const int32_t p_i = plan_positions[static_cast<size_t>(i)];
+                    const auto blks = pkv_.seq_block_handles(s_i);
+                    const size_t max_lb = static_cast<size_t>(p_i) / bs;
+                    for (size_t lb = 0; lb <= max_lb && lb < blks.size(); ++lb) {
+                        PagedBlockInfo bi;
+                        if (pkv_.inspect_block(blks[lb], bi) != PagedKvStatus::Ok) { continue; }
+                        const int32_t base = static_cast<int32_t>(bi.slot_index * bs);
+                        const int32_t b_start = static_cast<int32_t>(lb * bs);
+                        const int32_t valid = std::min<int32_t>(static_cast<int32_t>(bs), p_i - b_start + 1);
+                        const int32_t end = std::min<int32_t>(base + valid, n_kv);
+                        if (base < end) {
+                            std::memset(row + base, 0, static_cast<size_t>(end - base) * sizeof(uint16_t));
+                        }
+                    }
+                }
+            } else if (single_seq_fast) {
+                for (int32_t i = 0; i < n_tokens; ++i) {
+                    uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
+                    const int32_t n_zero = std::min<int32_t>(plan_positions[static_cast<size_t>(i)] + 1, n_kv);
                     if (n_zero > 0) {
                         std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(uint16_t));
                     }
@@ -635,8 +744,8 @@ ExecResult Qwen2Runner::eval_ubatch(
             } else {
                 for (int32_t i = 0; i < n_tokens; ++i) {
                     uint16_t * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-                    const int32_t s_i = plan.seq_ids[static_cast<size_t>(i)];
-                    const int32_t p_i = plan.positions[static_cast<size_t>(i)];
+                    const int32_t s_i = plan_seq_ids[static_cast<size_t>(i)];
+                    const int32_t p_i = plan_positions[static_cast<size_t>(i)];
                     for (int32_t c = 0; c < n_kv; ++c) {
                         const int32_t cs = kv_.cell_seq_id(c);
                         const int32_t cp = kv_.cell_pos(c);
@@ -645,7 +754,7 @@ ExecResult Qwen2Runner::eval_ubatch(
                 }
             }
             if (single_seq_fast && can_cache_decode && n_tokens == 1) {
-                cached_mask_pos_ = plan.positions[0];
+                cached_mask_pos_ = plan_positions[0];
                 cached_mask_nkv_ = n_kv;
             } else {
                 cached_mask_pos_ = -2;
@@ -656,10 +765,31 @@ ExecResult Qwen2Runner::eval_ubatch(
     } else {
         pinned_mask_.ensure_bytes(mask_elems * sizeof(float));
         float * mptr = pinned_mask_.as<float>();
-        if (single_seq_fast) {
+        if (cfg_.paged_kv) {
+            const uint32_t bs = pkv_.block_size();
             for (int32_t i = 0; i < n_tokens; ++i) {
                 float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-                const int32_t n_zero = std::min<int32_t>(plan.positions[static_cast<size_t>(i)] + 1, n_kv);
+                std::fill_n(row, static_cast<size_t>(n_kv), -INFINITY);
+                const int32_t s_i = plan_seq_ids[static_cast<size_t>(i)];
+                const int32_t p_i = plan_positions[static_cast<size_t>(i)];
+                const auto blks = pkv_.seq_block_handles(s_i);
+                const size_t max_lb = static_cast<size_t>(p_i) / bs;
+                for (size_t lb = 0; lb <= max_lb && lb < blks.size(); ++lb) {
+                    PagedBlockInfo bi;
+                    if (pkv_.inspect_block(blks[lb], bi) != PagedKvStatus::Ok) { continue; }
+                    const int32_t base = static_cast<int32_t>(bi.slot_index * bs);
+                    const int32_t b_start = static_cast<int32_t>(lb * bs);
+                    const int32_t valid = std::min<int32_t>(static_cast<int32_t>(bs), p_i - b_start + 1);
+                    const int32_t end = std::min<int32_t>(base + valid, n_kv);
+                    if (base < end) {
+                        std::memset(row + base, 0, static_cast<size_t>(end - base) * sizeof(float));
+                    }
+                }
+            }
+        } else if (single_seq_fast) {
+            for (int32_t i = 0; i < n_tokens; ++i) {
+                float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
+                const int32_t n_zero = std::min<int32_t>(plan_positions[static_cast<size_t>(i)] + 1, n_kv);
                 if (n_zero > 0) {
                     std::memset(row, 0, static_cast<size_t>(n_zero) * sizeof(float));
                 }
@@ -670,8 +800,8 @@ ExecResult Qwen2Runner::eval_ubatch(
         } else {
             for (int32_t i = 0; i < n_tokens; ++i) {
                 float * row = mptr + static_cast<size_t>(i) * static_cast<size_t>(n_kv);
-                const int32_t s_i = plan.seq_ids[static_cast<size_t>(i)];
-                const int32_t p_i = plan.positions[static_cast<size_t>(i)];
+                const int32_t s_i = plan_seq_ids[static_cast<size_t>(i)];
+                const int32_t p_i = plan_positions[static_cast<size_t>(i)];
                 for (int32_t c = 0; c < n_kv; ++c) {
                     const int32_t cs = kv_.cell_seq_id(c);
                     const int32_t cp = kv_.cell_pos(c);
@@ -724,13 +854,14 @@ ExecResult Qwen2Runner::eval_ubatch(
         logits_generation_++;
         n_outputs_ = 0;
         output_seq_ids_.clear();
-        if (plan.is_overwrite) {
+        if (plan_is_overwrite) {
+            release_pins_only();
             invalidated_.store(true, std::memory_order_release);
             stats_.context_invalid = true;
             return {aborted ? ExecStatus::Cancelled : ExecStatus::InternalError,
                     "execution aborted/failed during KV overwrite; context invalidated for safety"};
         }
-        kv_.abort_batch_write(plan);
+        abort_active_plan();
         if (aborted) {
             stats_.last_cancel_us = elapsed_us(t_comp0, std::chrono::steady_clock::now());
             return {ExecStatus::Cancelled, "execution cancelled and KV watermark rolled back cleanly"};
@@ -773,7 +904,7 @@ ExecResult Qwen2Runner::eval_ubatch(
         output_seq_ids_.clear();
         output_seq_ids_.reserve(out_ids.size());
         for (int32_t oid : out_ids) {
-            output_seq_ids_.push_back(plan.seq_ids[static_cast<size_t>(oid)]);
+            output_seq_ids_.push_back(plan_seq_ids[static_cast<size_t>(oid)]);
         }
     } else {
         gpu_argmax_ready_   = false;
@@ -784,141 +915,13 @@ ExecResult Qwen2Runner::eval_ubatch(
         release_temp_graph_now();
     }
 
-    kv_.commit_batch_write(plan);
-    logits_generation_++;
-    return {ExecStatus::Ok, {}};
-}
-
-ExecResult Qwen2Runner::eval_tokens(
-        const int32_t * tokens,
-        size_t          n_tokens,
-        int32_t         pos_start,
-        bool            compute_last_logits) {
-    return eval_seq_tokens(0, tokens, n_tokens, pos_start, compute_last_logits);
-}
-
-ExecResult Qwen2Runner::eval_seq_tokens(
-        int32_t         seq_id,
-        const int32_t * tokens,
-        size_t          n_tokens,
-        int32_t         pos_start,
-        bool            compute_last_logits) {
-    if (!tokens || n_tokens == 0) {
-        return {ExecStatus::InvalidArgument, "tokens pointer null or n_tokens == 0"};
-    }
-    if (invalidated_.load(std::memory_order_acquire)) {
-        return {ExecStatus::ContextInvalid, "context is invalidated"};
-    }
-    std::vector<int32_t> positions(n_tokens);
-    std::vector<int32_t> seq_ids(n_tokens, seq_id);
-    std::vector<uint8_t> logits_mask(n_tokens, 0u);
-    for (size_t i = 0; i < n_tokens; ++i) {
-        positions[i] = pos_start + static_cast<int32_t>(i);
-    }
-    if (compute_last_logits) {
-        logits_mask[n_tokens - 1] = 1u;
-    }
-    return eval_batch(tokens, positions.data(), seq_ids.data(), logits_mask.data(), n_tokens);
-}
-
-ExecResult Qwen2Runner::eval_tokens_masked(
-        const int32_t * tokens,
-        size_t          n_tokens,
-        int32_t         pos_start,
-        const uint8_t * logits_mask) {
-    if (!tokens || n_tokens == 0) {
-        return {ExecStatus::InvalidArgument, "tokens pointer null or n_tokens == 0"};
-    }
-    std::vector<int32_t> positions(n_tokens);
-    for (size_t i = 0; i < n_tokens; ++i) {
-        positions[i] = pos_start + static_cast<int32_t>(i);
-    }
-    return eval_batch(tokens, positions.data(), nullptr, logits_mask, n_tokens);
-}
-
-ExecResult Qwen2Runner::eval_batch(
-        const int32_t * tokens,
-        const int32_t * positions,
-        const int32_t * seq_ids,
-        const uint8_t * logits_mask,
-        size_t          n_tokens) {
-    if (!tokens || !positions || n_tokens == 0) {
-        return {ExecStatus::InvalidArgument, "tokens/positions pointer null or n_tokens == 0"};
-    }
-    if (invalidated_.load(std::memory_order_acquire)) {
-        return {ExecStatus::ContextInvalid, "context is invalidated"};
-    }
-
-    // Track whole-batch overwrite check so a multi-ubatch failure rolls back cleanly across sequences.
-    std::vector<int32_t> saved_used(static_cast<size_t>(cfg_.n_seq_max), 0);
-    bool whole_is_overwrite = false;
-    for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
-        saved_used[static_cast<size_t>(s)] = kv_.seq_n_used(s);
-    }
-    for (size_t i = 0; i < n_tokens; ++i) {
-        const int32_t s = seq_ids ? seq_ids[i] : 0;
-        if (!kv_.is_seq_active(s)) {
-            return {ExecStatus::InvalidArgument, "invalid or inactive seq_id " + std::to_string(s)};
-        }
-        if (positions[i] < saved_used[static_cast<size_t>(s)]) {
-            whole_is_overwrite = true;
-        }
-    }
-
-    uint64_t sum_build = 0, sum_alloc = 0, sum_comp = 0, sum_d2h = 0;
-    size_t offset = 0;
-    while (offset < n_tokens) {
-        const int32_t chunk = static_cast<int32_t>(
-            std::min<size_t>(n_tokens - offset, static_cast<size_t>(cfg_.n_ubatch)));
-        std::vector<int32_t> out_ids;
-        for (int32_t i = 0; i < chunk; ++i) {
-            const bool want = logits_mask
-                ? (logits_mask[offset + static_cast<size_t>(i)] != 0)
-                : (offset + static_cast<size_t>(i) + 1 == n_tokens);
-            if (want) { out_ids.push_back(i); }
-        }
-        auto r = eval_ubatch(
-            tokens + offset,
-            positions + offset,
-            seq_ids ? (seq_ids + offset) : nullptr,
-            chunk,
-            out_ids);
-        if (!r.ok()) {
-            if (!whole_is_overwrite && !invalidated_.load(std::memory_order_acquire)) {
-                release_last_temp_graph();
-                invalidate_cached_graph();
-                logits_generation_++;
-                n_outputs_ = 0;
-                output_seq_ids_.clear();
-                for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
-                    if (kv_.is_seq_active(s)) {
-                        kv_.rollback_seq_range(s, saved_used[static_cast<size_t>(s)], -1);
-                    }
-                }
-            } else if (whole_is_overwrite) {
-                invalidated_.store(true, std::memory_order_release);
-                stats_.context_invalid = true;
-            }
-            return r;
-        }
-        sum_build += stats_.last_graph_build_us;
-        sum_alloc += stats_.last_graph_alloc_us;
-        sum_comp  += stats_.last_compute_us;
-        sum_d2h   += stats_.last_logits_d2h_us;
-        offset += static_cast<size_t>(chunk);
-    }
-    stats_.last_graph_build_us = sum_build;
-    stats_.last_graph_alloc_us = sum_alloc;
-    stats_.last_compute_us     = sum_comp;
-    stats_.last_logits_d2h_us  = sum_d2h;
-
-    if (n_tokens == 1) {
-        stats_.eval_decode_calls++;
-        stats_.tokens_decoded += 1;
+    if (cfg_.paged_kv) {
+        pkv_.commit_batch_write(pplan);
+        pkv_.release_exec_pins(pplan);
     } else {
-        stats_.eval_prefill_calls++;
-        stats_.tokens_prefilled += n_tokens;
+        kv_.commit_batch_write(plan);
     }
+    logits_generation_++;
     return {ExecStatus::Ok, {}};
 }
 
