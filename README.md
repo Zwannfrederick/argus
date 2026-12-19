@@ -17,7 +17,7 @@
 
 ---
 
-- **Zero `libllama` native engine:** Independent GGUF loader, contiguous KV cache, BPE tokenizer, and execution directly over isolated `libggml` (`35` `zwaan_*` C99 ABI symbols).
+- **Zero `libllama` native engine:** Independent GGUF loader, contiguous KV cache, BPE tokenizer, seeded stochastic sampling, and single-graph batched multi-sequence execution directly over isolated `libggml` (`41` `zwaan_*` C99 ABI symbols).
 - **Up to `331.8 tok/s` (`+11.5%` decode vs. vanilla `llama.cpp` `1579b02`):** Measured on RTX 3050 Ti 4 GB (`Qwen2.5-0.5B-Instruct`, `Q4_0`, `n=5`, `7/7` exact greedy hash parity).
 - **`~268 MiB` lower peak VRAM & `1.30–1.55×` faster warm load:** Dynamic `n_outputs=1` logits workspace on tested `Q4` configs (allocation breakdown and prefill trade-offs disclosed below).
 - **Single-command Linux `x86_64` wheels:** `pip install --pre zwaan-inference` (`6.36 MiB`, zero Python deps) or `pip install --pre "zwaan-inference[cuda]"` (disjoint CUDA 12.8 plugin, zero bundled NVIDIA binaries).
@@ -41,30 +41,30 @@ Consumer GPUs (4–8 GB VRAM) sit awkwardly between small models that fit easily
 The prebuilt Linux `x86_64` `zwaan-inference` wheel (`manylinux_2_28_x86_64`) bundles the `libzwaan_native_{core,runtime,engine}` C++/GGML CPU runtime (`ZERO libllama`), the `zwaan` CLI, the `zwaand` daemon, and both `NativeEngine` and `ZwaanClient` Python APIs with zero third-party Python dependencies:
 
 ```bash
-pip install --pre zwaan-inference
+pip install --pre "zwaan-inference==0.1.0a3"
 zwaan --version
 zwaan plan --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf
 ```
 
-Run native zero-`libllama` Qwen2 inference directly from Python:
+Run native zero-`libllama` Qwen2 inference directly from Python (supports greedy argmax as well as seeded stochastic `SamplingParams` with `temperature`, `top_k`, `top_p`, `min_p`, penalties, and `stop_tokens`/`stop_sequences`):
 
 ```python
-from zwaan import NativeEngine
+from zwaan import NativeEngine, SamplingParams
 
 with NativeEngine() as engine:
     with engine.load_model("/path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf") as model:
-        print(model.generate("Explain KV cache paging in 3 sentences:", max_tokens=64))
+        print(model.generate("Explain KV cache paging in 3 sentences:", max_tokens=64, sampling=SamplingParams(temperature=0.0)))
 ```
 
-Or from the bundled CLI (pass `--temp 0` for greedy sampling, the only mode supported natively in `alpha.2`):
+Or from the bundled CLI:
 
 ```bash
 zwaan chat --engine inprocess --engine-backend native --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf --temp 0 --max-tokens 64 "Explain KV cache paging in 3 sentences."
 ```
 
-> **Platform & CUDA scope (`v0.1.0-alpha.2`):**
-> - **Linux `x86_64` CPU:** ships in the default PyPI `manylinux_2_28_x86_64` wheel (`pip install zwaan-inference==0.1.0a2` once published; `Apache-2.0` + GGML `MIT`, zero `libllama`).
-> - **Linux `x86_64` NVIDIA CUDA:** packaged as a separate, disjoint CUDA backend plugin distribution (`zwaan-inference-cuda`, owning only `zwaan_cuda/_lib/libggml-cuda.so` with zero file overlap and zero duplicate libraries). **`zwaan-inference-cuda` is not yet published on PyPI** — until both distributions are published, `pip install "zwaan-inference[cuda]"` is not yet live from PyPI; build local wheels via `tools/packaging/build_native_wheel.py --variant cuda` and install with `--find-links <wheel-dir>`. Proprietary NVIDIA CUDA runtime libraries are never redistributed inside Apache-2.0 wheels.
+> **Platform & CUDA scope (`v0.1.0-alpha.3`):**
+> - **Linux `x86_64` CPU:** ships in the default PyPI `manylinux_2_28_x86_64` wheel (`pip install --pre "zwaan-inference==0.1.0a3"`; `Apache-2.0` + GGML `MIT`, zero `libllama`).
+> - **Linux `x86_64` NVIDIA CUDA:** packaged as a separate, disjoint CUDA backend plugin distribution (`zwaan-inference-cuda==0.1.0a3`, owning only `zwaan_cuda/_lib/libggml-cuda.so` with zero file overlap and zero duplicate libraries): `pip install --pre "zwaan-inference[cuda]==0.1.0a3"`. Proprietary NVIDIA CUDA runtime libraries are never redistributed inside Apache-2.0 wheels (`nvidia-cuda-runtime-cu12` / `nvidia-cublas-cu12` are resolved from PyPI or system CUDA).
 > - **macOS, Windows, Linux ARM64, ROCm, Metal:** unsupported for prebuilt native binaries — installing from sdist provides the pure-Python `ZwaanClient` HTTP/SSE client SDK only.
 
 ### 2. Build from Source (CUDA, Reference Backend, or Development)
@@ -108,8 +108,9 @@ for ev in client.chat_stream([{"role": "user", "content": "Explain KV cache pagi
 
 | Hardware / Backend | Status | Verification Scope |
 | --- | --- | --- |
-| **NVIDIA CUDA (RTX 3050 Ti 4 GB, SM 8.6)** | **Supported (`VERIFIED`)** | Primary dev/test GPU; native Qwen2 + reference Gemma-4 / Qwen4 |
-| **NVIDIA CUDA (T4 / L4 / A100)** | **Supported (`VERIFIED`)** | Verified via reference backend & Colab profiling runs |
+| **NVIDIA CUDA (RTX 3050 Ti 4 GB, SM 8.6)** | **Supported (`VERIFIED`)** | Primary dev/test GPU; native Qwen2 (Z0.2 + Z1.0/Z1.1 + PyPI wheels) + reference Gemma-4 / Qwen4 |
+| **NVIDIA CUDA (Tesla T4 SM 7.5)** | **Supported (`VERIFIED`)** | Colab `zwaan-t4`: PyPI CUDA wheel, Z0.2 27-cell native matrix, Z1.0/Z1.1 C++/Python/bench, reference runs |
+| **NVIDIA CUDA (L4 SM 8.9 / A100 SM 8.0)** | **Compiled multi-arch (`NOT TESTED` on `alpha.3`)** | Included in CUDA 12.8 PTX/SASS targets; physical `alpha.3` native matrix deferred (`NOT TESTED`) |
 | **CPU x86_64 (Linux, AVX2)** | **Supported (`VERIFIED`)** | Native GGUF loader, tokenizer, Qwen2 CPU execution, Rust CI |
 | **Intel Integrated GPU (Vulkan UMA)** | **Experimental (`VERIFIED` discovery)** | UMA classification & PCI dedup verified; P3/S1 RAM->RAM copies disabled |
 | **AMD ROCm / HIP** | **Compile-only (`NOT TESTED` on hardware)** | Compiles via HIP shim; physical MI300X/RDNA validation pending |
@@ -179,7 +180,7 @@ flowchart TD
     end
 
     subgraph NativeEngine["Zwaan Native Engine (ZERO libllama)"]
-        NABI["libzwaan_native_engine.so (35 C ABI symbols)"]
+        NABI["libzwaan_native_engine.so (41 C ABI symbols)"]
         NRT["libzwaan_native_runtime.so (Graph, KV, Tokenizer)"]
         NCORE["libzwaan_native_core.so (GGUF Loader, BufferPool, Residency)"]
         NABI --> NRT --> NCORE
@@ -239,14 +240,15 @@ See [Building from Source](docs/installation/building-from-source.md) for:
 - [Public C99 ABI Reference](docs/api/c-abi.md)
 - [Hardware Compatibility Matrix](docs/hardware/compatibility.md)
 - [Benchmark Methodology](docs/benchmarks/methodology.md)
-- [Migration from ARGUS](docs/development/migration-from-argus.md) · [v0.1.0-alpha.2 RC Notes](docs/releases/v0.1.0-alpha.2.md) · [Release Strategy](docs/roadmap/release-strategy-v3.md)
+- [Migration from ARGUS](docs/development/migration-from-argus.md) · [v0.1.0-alpha.3 Notes](docs/releases/v0.1.0-alpha.3.md) · [Z0.2–Z1 Report](docs/development/z02-z03-z1-validation.md) · [Release Strategy](docs/roadmap/release-strategy-v3.md)
 - [AI Policy](AI_POLICY.md) · [Coding Agent Guide](AGENTS.md) · [RFC Template](docs/rfc/0000-template.md)
 
 ## Roadmap
 
 - **G0–G3 (Completed):** Correctness/safety gates, backend-independent C99 ABI, native GGUF loader & buffer pool, first zero-`libllama` native inference on Qwen2 dense (`F16`/`Q4_0`/`Q4_K_M`).
 - **G3-P (Completed):** Single-split pure-GPU decode, pinned async staging, GPU-side greedy argmax + lazy logits, Walsh-Hadamard quantized KV rotation, and pressure-gated page-cache reclaim (`+4.3%` to `+11.5%` decode vs. vanilla `1579b02`, `19/19` parity on `Qwen2.5-0.5B-Instruct`; see [`G3P_FINAL_REPORT.md`](docs/measurements/g3p-perf-sprint/G3P_FINAL_REPORT.md)).
-- **G4 (Planned):** Native MoE & hybrid architecture support (Gemma 4, Qwen4), stochastic sampling, and native P3 layer-major streaming.
+- **Z0.2–Z1 (`v0.1.0-alpha.3`, Completed):** Cross-hardware Z0.2 matrix (SM 7.5 + SM 8.6 `54/54` matched-warm bit-exact), native stochastic sampling (`Z1.0`), genuine single-graph multi-sequence `eval_batch` execution (`Z1.1`), and canonical `zwaan` namespace migration. Continuous batching, paged KV, and additional architectures remain out of `alpha.3`.
+- **Z2+ / G4 (Planned):** Heterogeneous paged KV, continuous batching, chunked prefill, native MoE & hybrid architecture support (Gemma 4, Qwen4), and native P3 layer-major streaming.
 - **G5 (Planned):** Full removal of `llama.cpp` from production builds.
 
 *Future Zwaan Labs ecosystem concepts* (not active repositories yet): `Feather` (quantization), `Wing` (hardware kernels), `Beak` (tokenization/sampling), `Nest` (model storage), `Flock` (distributed), `Pond` (benchmarking), `Glide` (serving), `Cygnet` (edge). Components will only be extracted if reuse and maintenance justify separation.

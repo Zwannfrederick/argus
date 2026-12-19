@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-alpha.3] — Native Sampling & Multi-Sequence Execution (`2026-12-19`)
+
+- **Native Stochastic Sampling (`Z1.0`):** Added independent per-sequence `Pcg32Rng` (zero global mutable state), `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `frequency_penalty`, `presence_penalty`, explicit per-sequence seed protection (`zwaan_seq_set_seed`), `stop_tokens` + `out_stopped` (`zwaan_sample_next_ex`), NaN/Inf sanitization, deterministic lowest-token-ID tie-breaking, UTF-8/stop-sequence `StreamTextFilter`, and preserved zero-D2H GPU greedy argmax fast path when greedy without penalties.
+- **Genuine Multi-Sequence Execution (`Z1.1`):** Implemented single-graph `zwaan_eval_batch` over shared immutable weights (`NativeWeightModel`), explicit KV cell ownership (`(seq_id, pos)`), transactional rollback across microbatches, sequence lifecycle APIs (`zwaan_seq_create`, `zwaan_seq_destroy`, `zwaan_seq_reset`, `zwaan_seq_set_seed`), slot reuse, and cancellation-safe reclamation. Measured `B=4` aggregate batched decode throughput of `731.4 tok/s` vs `249.1 tok/s` serial on SM 8.6 RTX 3050 Ti and `794.6 tok/s` vs `243.3 tok/s` serial on SM 7.5 Tesla T4 (`Qwen2.5-0.5B-Instruct`).
+- **Canonical Namespace Migration & Legacy Retirement Policy:** Migrated Rust crates (`zwaan-core`, `zwaan-cli`, `zwaand`), FFI bindings, native libraries, CLI/env precedence, CI workflows, Dockerfiles, and docs to canonical `zwaan`; recorded the [Permanent Legacy Retirement Policy](docs/architecture/zwaan-legacy-retirement-policy.md).
+- **Z0.2 Cross-Hardware Matrix & Z0.3 Investigation:** Verified `54/54` matched-warm GPU controls bit-exact across SM 8.6 and SM 7.5 with `prefix_bytes_identical == True`; documented unresolved changed-shape CUDA logit drift and experimental `Q4_0` KV status; evaluated and rejected (`NO-GO`) the Z0.3 query-padding candidate after `-1.6%` to `-4.9%` decode regression without closing 24-layer drift.
+- **Version Alignment:** Product version bumped to `0.1.0-alpha.3` (PyPI `0.1.0a3`); C99 ABI (`ZWAAN_ENGINE_ABI_VERSION = 1u`, `41` exported symbols) and SONAME (`1.0.0`) remain backwards-compatible and decoupled. See [`docs/releases/v0.1.0-alpha.3.md`](docs/releases/v0.1.0-alpha.3.md) for capabilities, explicit unsupported scope (no continuous batching, no paged KV, no native Gemma 4/Qwen4 MoE), and hardware scope.
+
 ## [0.1.0-alpha.2] — First Public PyPI Alpha (`2026-12-18`)
 
 - Fixed `.github/workflows/publish-pypi.yml` missing `setuptools` on Python 3.12 host runners (`tests/test_import_hygiene.py`) so `zwaan-inference==0.1.0a2` and `zwaan-inference-cuda==0.1.0a2` publish cleanly via OIDC Trusted Publishing (`pypi` and `pypi-cuda` environments).
