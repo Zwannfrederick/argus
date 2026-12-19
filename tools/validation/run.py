@@ -497,6 +497,8 @@ def run_kv_probe(spec, report, scratch, env):
         lib_dir = str(Path(spec["library"]).parent)
         prev_ld = probe_env.get("LD_LIBRARY_PATH", "")
         probe_env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev_ld}" if prev_ld else lib_dir
+        if not probe_env.get("ZWAAN_BACKEND_DIR"):
+            probe_env["ZWAAN_BACKEND_DIR"] = lib_dir
     for kv_type in kv_list:
         stage = f"kv_probe_{kv_type}"
         cmd = [
@@ -597,6 +599,9 @@ def run(spec):
                 record(report, "plugin_install", "PASS")
 
         if spec["library"]:
+            lib_dir = Path(spec["library"]).parent
+            if not env.get("ZWAAN_BACKEND_DIR") and any(lib_dir.glob("libggml*.so*")):
+                env["ZWAAN_BACKEND_DIR"] = str(lib_dir)
             report["source_backend_dirs"] = env.get("ZWAAN_BACKEND_DIR")
             try:
                 report["native_library_sha256"] = sha256(spec["library"])
