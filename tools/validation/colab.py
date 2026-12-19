@@ -46,27 +46,34 @@ def main():
     parser.add_argument("--session", required=True)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--transport-timeout", type=int, default=1200)
+    parser.add_argument("--detached", action="store_true", help="Launch detached and poll status over REST download to survive WebSocket drops")
+    parser.add_argument("--poll-interval", type=int, default=10)
     parser.add_argument("runner_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.transport_timeout < 1:
-        parser.error("transport timeout must be positive")
+    if args.transport_timeout < 1 or args.poll_interval < 1:
+        parser.error("timeouts must be positive")
     runner_args = args.runner_args
     if runner_args[:1] == ["--"]:
         runner_args = runner_args[1:]
     if not runner_args:
         parser.error("supply run.py arguments after --; paths are on the remote runtime")
 
+    import time
+
     remote_stem = f"/tmp/zwaan-validation-{uuid4().hex}"
     remote_report = f"{remote_stem}.json"
     remote_log = f"{remote_stem}.log"
+    remote_done = f"{remote_stem}.done"
     runner = Path(__file__).with_name("run.py").read_text()
     matrix_mod = Path(__file__).with_name("z02_matrix.py").read_text()
     with tempfile.TemporaryDirectory(prefix="zwaan-colab-") as temp:
         launcher = Path(temp) / "launcher.py"
+        worker = Path(temp) / "worker.py"
         downloaded = Path(temp) / "report.json"
         downloaded_log = Path(temp) / "remote.log"
-        launcher.write_text(
-            "import os, pathlib, subprocess, sys, tempfile, time\n"
+        downloaded_done = Path(temp) / "done.json"
+        worker_src = (
+            "import json, os, pathlib, subprocess, sys, tempfile, time\n"
             "t0 = time.monotonic()\n"
             "with tempfile.TemporaryDirectory(prefix='zwaan-validation-') as directory:\n"
             "    runner = pathlib.Path(directory) / 'run.py'\n"
@@ -79,10 +86,34 @@ def main():
             "        lf.flush()\n"
             "        proc = subprocess.run([sys.executable, '-u', str(runner), *args], stdout=lf, stderr=subprocess.STDOUT,\n"
             "                              check=False, env=dict(os.environ, COLAB_RELEASE_TAG='cli', PYTHONUNBUFFERED='1'))\n"
-            "        lf.write(f'[end] rc={proc.returncode} elapsed_s={time.monotonic()-t0:.2f}\\n')\n"
+            "        elapsed = round(time.monotonic()-t0, 2)\n"
+            "        lf.write(f'[end] rc={proc.returncode} elapsed_s={elapsed}\\n')\n"
+            f"    pathlib.Path({remote_done!r}).write_text(json.dumps({{'rc': proc.returncode, 'elapsed_s': elapsed}}))\n"
         )
         try:
-            invoke(args.transport_timeout, "exec", "--timeout", str(args.transport_timeout), "-s", args.session, "-f", str(launcher))
+            if args.detached:
+                remote_worker = f"{remote_stem}.py"
+                worker.write_text(worker_src)
+                invoke(60, "upload", "-s", args.session, str(worker), remote_worker)
+                launcher.write_text(
+                    "import subprocess, sys\n"
+                    f"subprocess.Popen([sys.executable, '-u', {remote_worker!r}], stdin=subprocess.DEVNULL, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)\n"
+                )
+                invoke(60, "exec", "--timeout", "60", "-s", args.session, "-f", str(launcher))
+                deadline = time.monotonic() + args.transport_timeout
+                while True:
+                    if time.monotonic() > deadline:
+                        raise subprocess.TimeoutExpired("colab detached poll", args.transport_timeout)
+                    try:
+                        invoke(30, "download", "-s", args.session, remote_done, str(downloaded_done))
+                        if downloaded_done.exists():
+                            break
+                    except RuntimeError:
+                        time.sleep(args.poll_interval)
+            else:
+                launcher.write_text(worker_src)
+                invoke(args.transport_timeout, "exec", "--timeout", str(args.transport_timeout), "-s", args.session, "-f", str(launcher))
             invoke(60, "download", "-s", args.session, remote_report, str(downloaded))
             report = json.loads(downloaded.read_text())
             outcome = report["outcome"]

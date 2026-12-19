@@ -294,7 +294,11 @@ PagedKvStatus PagedKvCache::fork_seq_prefix(
         set_err(err_out, "dst sequence must be empty before fork_seq_prefix");
         return PagedKvStatus::InvalidArgument;
     }
-    const int32_t len = (prefix_len < 0) ? src.n_used : prefix_len;
+    if (prefix_len < -1) {
+        set_err(err_out, "prefix_len must be >= -1");
+        return PagedKvStatus::InvalidArgument;
+    }
+    const int32_t len = (prefix_len == -1) ? src.n_used : prefix_len;
     if (len < 0 || len > src.n_used) {
         set_err(err_out, "prefix_len out of source sequence bounds");
         return PagedKvStatus::InvalidArgument;
@@ -307,8 +311,6 @@ PagedKvStatus PagedKvCache::fork_seq_prefix(
         set_err(err_out, "isolation_domain mismatch between src and dst sequence");
         return PagedKvStatus::InvalidArgument;
     }
-    // Wait: if src has an explicit domain and dst is empty, require dst to match explicitly unless caller
-    // opted in with the same domain (or both are empty for explicit same-process fork).
     if (!src.isolation_domain.empty() && dst.isolation_domain.empty()) {
         set_err(err_out, "dst sequence lacks matching isolation_domain for cross-sequence fork");
         return PagedKvStatus::InvalidArgument;
@@ -318,8 +320,25 @@ PagedKvStatus PagedKvCache::fork_seq_prefix(
         return PagedKvStatus::InvalidArgument;
     }
 
+    auto matches_non_domain = [](const PrefixIdentity & a, const PrefixIdentity & b) -> bool {
+        return a.model_sha256   == b.model_sha256
+            && a.model_revision == b.model_revision
+            && a.arch_kind      == b.arch_kind
+            && a.rope_config    == b.rope_config
+            && a.adapter_id     == b.adapter_id
+            && a.exec_config    == b.exec_config
+            && a.type_k         == b.type_k
+            && a.type_v         == b.type_v
+            && a.block_size     == b.block_size
+            && a.pos_start      == b.pos_start
+            && a.token_ids      == b.token_ids;
+    };
+
     const uint32_t n_blocks = (static_cast<uint32_t>(len) + cfg_.block_size - 1u) / cfg_.block_size;
-    // Pre-validate all source blocks (ref_count overflow / migration / partial bounds) before mutating dst.
+    std::vector<PrefixIdentity> block_pids(n_blocks);
+    std::vector<bool> keep_existing_seal(n_blocks, false);
+    // Pre-validate all source blocks (ref_count overflow / migration / partial bounds / seal identity)
+    // before mutating any block or dst sequence.
     for (uint32_t lb = 0; lb < n_blocks; ++lb) {
         const uint32_t b_start = lb * cfg_.block_size;
         const uint32_t n_valid = std::min<uint32_t>(cfg_.block_size, static_cast<uint32_t>(len) - b_start);
@@ -338,20 +357,38 @@ PagedKvStatus PagedKvCache::fork_seq_prefix(
             set_err(err_out, "cannot fork strict sub-range inside a longer partial block");
             return PagedKvStatus::InvalidArgument;
         }
+        PrefixIdentity pid = make_block_prefix_id_locked(src_seq_id, lb, n_valid);
+        if (b->sealed_prefix && b->has_prefix_key) {
+            if (b->prefix_key == pid) {
+                keep_existing_seal[lb] = true;
+            } else if (src.isolation_domain.empty() && dst.isolation_domain.empty() &&
+                       b->prefix_key.isolation_domain.rfind("__private_seq_", 0) == 0 &&
+                       matches_non_domain(b->prefix_key, pid)) {
+                // Allow nested/multi-generation explicit forks among private (empty-domain) sequences
+                // while preserving the original private domain key (never publishing cross-tenant).
+                keep_existing_seal[lb] = true;
+            } else {
+                set_err(err_out, "block already sealed with different prefix identity");
+                return PagedKvStatus::InvalidArgument;
+            }
+        }
+        block_pids[lb] = std::move(pid);
     }
 
-    // Seal source blocks as immutable shared blocks and retain for dst.
+    // Seal source blocks as immutable shared blocks and retain for dst (with rollback on error).
     std::vector<BlockHandle> shared_handles;
     shared_handles.reserve(n_blocks);
     for (uint32_t lb = 0; lb < n_blocks; ++lb) {
-        const uint32_t b_start = lb * cfg_.block_size;
-        const uint32_t n_valid = std::min<uint32_t>(cfg_.block_size, static_cast<uint32_t>(len) - b_start);
         const BlockHandle h = src.blocks[lb];
-        PrefixIdentity pid = make_block_prefix_id_locked(src_seq_id, lb, n_valid);
-        // For private explicit fork (empty domain on both), use src's domain key if caching; do not
-        // publish across tenants because default_private_domain is unique per (seq_id, seq_gen).
-        PagedKvStatus st = seal_block_locked(h, pid, err_out);
-        if (st != PagedKvStatus::Ok) { return st; }
+        if (!keep_existing_seal[lb]) {
+            PagedKvStatus st = seal_block_locked(h, block_pids[lb], err_out);
+            if (st != PagedKvStatus::Ok) {
+                for (const auto & rh : shared_handles) {
+                    if (blocks_[rh.id].ref_count > 0) { blocks_[rh.id].ref_count -= 1; }
+                }
+                return st;
+            }
+        }
         BlockEntry & b = blocks_[h.id];
         b.ref_count += 1;
         b.last_access_tick = ++tick_;

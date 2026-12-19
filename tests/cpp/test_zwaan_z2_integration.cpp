@@ -178,7 +178,9 @@ void run_oracle_parity_suite(
     CHECK(paged->sample_next(-1, sc, prompt.data(), prompt.size(), tp).ok());
     CHECK(tc == tp);
 
-    // 4. Clean teardown invariant check.
+    // 4. Clean teardown invariant check & pool byte accounting (includes rotation tensor).
+    const auto pst_alloc = paged->paged_kv_cache().stats();
+    CHECK(pst_alloc.gpu_bytes_total + pst_alloc.host_bytes_total == paged->buffer_pool().stats().active_capacity_bytes);
     std::string err;
     CHECK(paged->reset().ok());
     CHECK(paged->paged_kv_cache().check_invariants(&err));
@@ -259,6 +261,7 @@ void run_fork_cow_batch_migration_suite(
     // B. Heterogeneous Host <-> Gpu migration + immediate decode parity (on GPU build).
     if (use_gpu) {
         CHECK(r->kv_migrate_seq(s1, KvTier::Host, false).ok());
+        CHECK(r->n_outputs() == 0);
         CHECK(r->paged_kv_cache().stats().mig_d2h_count >= 1);
         int32_t last_tok = got_b.back();
         // Immediate decode auto-promotes Host -> Gpu transparently without corrupting state!
@@ -266,6 +269,7 @@ void run_fork_cow_batch_migration_suite(
         CHECK(r->paged_kv_cache().stats().mig_h2d_count >= 1);
         int32_t nt_mig = -1;
         CHECK(r->sample_greedy(-1, nt_mig).ok());
+        std::vector<float> logits_mig(r->logits_data(-1), r->logits_data(-1) + r->vocab_size());
 
         // Compare against fresh contiguous run on same sequence tokens.
         int32_t s2 = -1;
@@ -275,13 +279,46 @@ void run_fork_cow_batch_migration_suite(
         CHECK(r->eval_seq_tokens(s2, full_b.data(), full_b.size(), 0, true).ok());
         int32_t nt_ref = -1;
         CHECK(r->sample_greedy(-1, nt_ref).ok());
-        std::printf("[MIGRATE] gpu=%d post_mig_tok=%d ref_tok=%d h2d=%llu d2h=%llu cow=%llu\n",
-                    use_gpu ? 1 : 0, nt_mig, nt_ref,
+        const auto mig_dm = compare_logits(logits_mig.data(), r->logits_data(-1), r->vocab_size());
+        std::printf("[MIGRATE] gpu=%d post_mig_tok=%d ref_tok=%d max_abs=%.3e rms=%.3e h2d=%llu d2h=%llu cow=%llu\n",
+                    use_gpu ? 1 : 0, nt_mig, nt_ref, mig_dm.max_abs, mig_dm.rms,
                     static_cast<unsigned long long>(r->paged_kv_cache().stats().mig_h2d_count),
                     static_cast<unsigned long long>(r->paged_kv_cache().stats().mig_d2h_count),
                     static_cast<unsigned long long>(r->paged_kv_cache().stats().cow_copies));
         CHECK(nt_mig == nt_ref);
     }
+
+    // B2. Nested private fork (0 -> 1 -> 2) with owner destruction order & overwrite prepare-failure safety.
+    CHECK(r->reset().ok());
+    if (r->is_seq_active(1)) { CHECK(r->seq_destroy(1).ok()); }
+    if (r->is_seq_active(2)) { CHECK(r->seq_destroy(2).ok()); }
+    int32_t ns0 = 0, ns1 = -1, ns2 = -1;
+    if (!r->is_seq_active(0)) { CHECK(r->seq_create(0, ns0).ok()); }
+    CHECK(r->seq_create(1, ns1).ok());
+    CHECK(r->seq_create(2, ns2).ok());
+    CHECK(r->eval_seq_tokens(ns0, prompt.data(), prompt.size(), 0, false).ok());
+    int32_t r_n1 = 0, r_n2 = 0;
+    CHECK(r->seq_fork_prefix(ns0, ns1, static_cast<int32_t>(prompt.size()), r_n1).ok() && r_n1 == static_cast<int32_t>(prompt.size()));
+    CHECK(r->seq_fork_prefix(ns1, ns2, static_cast<int32_t>(prompt.size()), r_n2).ok() && r_n2 == static_cast<int32_t>(prompt.size()));
+    CHECK(r->seq_destroy(ns0).ok());
+    CHECK(r->seq_destroy(ns1).ok());
+    CHECK(r->eval_seq_tokens(ns2, &prompt.back(), 1, static_cast<int32_t>(prompt.size()), true).ok());
+    int32_t t_nested = -1;
+    CHECK(r->sample_greedy(-1, t_nested).ok() && t_nested == ref_a[0]);
+    // Overwrite batch that fails during prepare_batch_write must NOT invalidate context.
+    const int32_t bad_toks[2] = { prompt[0], prompt[0] };
+    const int32_t bad_pos[2]  = { 0, 99999 };
+    const int32_t bad_sids[2] = { ns2, ns2 };
+    CHECK(!r->eval_batch(bad_toks, bad_pos, bad_sids, nullptr, 2).ok());
+    CHECK(!r->is_invalid());
+    CHECK(r->eval_seq_tokens(ns2, &t_nested, 1, static_cast<int32_t>(prompt.size()) + 1, true).ok());
+    int32_t t_after = -1;
+    CHECK(r->sample_greedy(-1, t_after).ok() && t_after == ref_a[1]);
+    // Pre-launch cancel on overwrite must roll back without invalidating context.
+    r->cancel();
+    CHECK(r->eval_seq_tokens(ns2, &prompt[0], 1, 0, false).status == ExecStatus::Cancelled);
+    CHECK(!r->is_invalid());
+    r->reset_cancel();
 
     // C. Clean rollback & zero leaks.
     CHECK(r->paged_kv_cache().check_invariants(nullptr));

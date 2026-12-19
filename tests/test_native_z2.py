@@ -37,7 +37,7 @@ def test_paged_kv_live_parity_fork_cow_and_migration() -> None:
     lib_path, model_path = _need_live()
     with NativeEngine(library_path=lib_path) as eng:
         devs = eng.devices()
-        has_gpu = any(d.device_kind.lower() in ("gpu", "igpu") for d in devs)
+        has_gpu = any(d.device_kind.lower() != "cpu" for d in devs)
         with eng.load_model(model_path, n_gpu_layers=999 if has_gpu else 0) as model:
             prompt = model.tokenize(
                 "Answer concisely: what is the capital of France, Germany, and Italy? The capital of France is",

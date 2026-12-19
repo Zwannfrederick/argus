@@ -829,17 +829,23 @@ class NativeContext:
         _check(self._lib, self._lib.zwaan_seq_set_seed(self._handle, int(seq_id), int(seed)), "zwaan_seq_set_seed")
 
     def seq_fork_prefix(self, src_seq_id: int, dst_seq_id: int, prefix_len: int = -1) -> int:
+        if not hasattr(self._lib, "zwaan_seq_fork_prefix"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_seq_fork_prefix")
         out = ctypes.c_int32(0)
         _check(self._lib, self._lib.zwaan_seq_fork_prefix(self._handle, int(src_seq_id), int(dst_seq_id), int(prefix_len), ctypes.byref(out)), "zwaan_seq_fork_prefix")
         return int(out.value)
 
     def kv_migrate_seq(self, seq_id: int, target_tier: Union[int, str]) -> None:
+        if not hasattr(self._lib, "zwaan_kv_migrate_seq"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_kv_migrate_seq")
         tier = {"host": 0, "gpu": 1}.get(target_tier.lower()) if isinstance(target_tier, str) else int(target_tier)
         if tier not in (0, 1):
             raise ValueError(f"Invalid target_tier {target_tier!r}; expected 'host'/0 or 'gpu'/1")
         _check(self._lib, self._lib.zwaan_kv_migrate_seq(self._handle, int(seq_id), tier), "zwaan_kv_migrate_seq")
 
     def paged_kv_stats(self) -> Dict[str, int]:
+        if not hasattr(self._lib, "zwaan_kv_get_paged_stats"):
+            raise NativeEngineError("Loaded engine library does not export zwaan_kv_get_paged_stats")
         st = _PagedKvStats(struct_size=ctypes.sizeof(_PagedKvStats), abi_version=ZWAAN_ENGINE_ABI_VERSION)
         _check(self._lib, self._lib.zwaan_kv_get_paged_stats(self._handle, ctypes.byref(st)), "zwaan_kv_get_paged_stats")
         return {k: int(getattr(st, k)) for k, _ in _PagedKvStats._fields_ if not k.startswith("_") and k not in ("struct_size", "abi_version")}

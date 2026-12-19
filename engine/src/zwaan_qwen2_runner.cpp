@@ -320,10 +320,13 @@ ExecResult Qwen2Runner::create(
     std::string kv_err;
     if (cfg.paged_kv) {
         const uint32_t bs = cfg.paged_block_size > 0 ? cfg.paged_block_size : 16u;
-        // Pad auto-sized slab capacity to a 256-row boundary so FlashAttention keeps its aligned fast tile path.
-        const int32_t padded_ctx = ((cfg.n_ctx + 255) / 256) * 256;
-        const uint32_t ctx_blks = static_cast<uint32_t>((padded_ctx + static_cast<int32_t>(bs) - 1) / static_cast<int32_t>(bs));
         const bool use_gpu_kv = cfg.kv_offload && (gpu_dev != nullptr);
+        // Pad auto-sized GPU FlashAttention slabs to GGML's FATTN_KQ_STRIDE (256 rows) so
+        // gqa_opt / KV_max fast paths stay enabled without inflating tiny CPU/Standard slabs.
+        const int32_t padded_ctx = (use_gpu_kv && r->use_flash_attn_)
+            ? (((cfg.n_ctx + 255) / 256) * 256)
+            : cfg.n_ctx;
+        const uint32_t ctx_blks = static_cast<uint32_t>((padded_ctx + static_cast<int32_t>(bs) - 1) / static_cast<int32_t>(bs));
         PagedKvConfig pcfg{};
         pcfg.n_layers            = arch.n_layers;
         pcfg.n_head_kv           = arch.n_head_kv;
@@ -547,13 +550,23 @@ ExecResult Qwen2Runner::eval_ubatch(
         }
     }
 
+    bool plan_settled = false;
     auto abort_active_plan = [&]() {
+        if (plan_settled) { return; }
+        plan_settled = true;
         if (cfg_.paged_kv) { pkv_.abort_batch_write(pplan); }
         else               { kv_.abort_batch_write(plan); }
     };
     auto release_pins_only = [&]() {
+        plan_settled = true;
         if (cfg_.paged_kv) { pkv_.release_exec_pins(pplan); }
     };
+    // RAII guard ensures exec_pins and staged sequence edits roll back if any allocation throws.
+    struct PlanGuard {
+        bool & settled;
+        const std::function<void()> on_abort;
+        ~PlanGuard() { if (!settled) { on_abort(); } }
+    } plan_guard{plan_settled, abort_active_plan};
     const bool plan_is_overwrite = cfg_.paged_kv ? pplan.is_overwrite : plan.is_overwrite;
     const auto & plan_seq_ids    = cfg_.paged_kv ? pplan.seq_ids      : plan.seq_ids;
     const auto & plan_positions  = cfg_.paged_kv ? pplan.positions    : plan.positions;
@@ -561,12 +574,7 @@ ExecResult Qwen2Runner::eval_ubatch(
 
     const auto t_cancel_check = std::chrono::steady_clock::now();
     if (check_aborted()) {
-        if (plan_is_overwrite) {
-            release_pins_only();
-            invalidated_.store(true, std::memory_order_release);
-            stats_.context_invalid = true;
-            return {ExecStatus::Cancelled, "execution aborted during KV overwrite; context invalidated for safety"};
-        }
+        // Nothing has been written to KV prior to graph launch, so rollback is safe even on overwrite.
         abort_active_plan();
         stats_.last_cancel_us = elapsed_us(t_cancel_check, std::chrono::steady_clock::now());
         return {ExecStatus::Cancelled, "execution cancelled before launch"};
@@ -575,8 +583,10 @@ ExecResult Qwen2Runner::eval_ubatch(
     set_cpu_threads(n_tokens > 1 ? cfg_.n_threads_batch : cfg_.n_threads);
     eval_aborted_.store(false, std::memory_order_release);
 
+    const bool use_gpu_fa = (pplan.exec_tier == KvTier::Gpu) && use_flash_attn_;
     const int32_t n_kv = cfg_.paged_kv
-        ? std::min(pkv_.tier_slot_capacity(pplan.exec_tier), ((pplan.active_kv_pad + 255) / 256) * 256)
+        ? (use_gpu_fa ? std::min(pkv_.tier_slot_capacity(pplan.exec_tier), ((pplan.active_kv_pad + 255) / 256) * 256)
+                      : pplan.active_kv_pad)
         : plan.active_kv_pad;
 
     const bool need_eval_cb = static_cast<bool>(node_observer_) || (abort_cb_ != nullptr);
@@ -921,6 +931,7 @@ ExecResult Qwen2Runner::eval_ubatch(
     } else {
         kv_.commit_batch_write(plan);
     }
+    plan_settled = true;
     logits_generation_++;
     return {ExecStatus::Ok, {}};
 }

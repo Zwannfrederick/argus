@@ -193,22 +193,29 @@ SweepRow eval_point(
     row.reused_toks = reused;
 
     if (fault_kind == "corrupt_kv_block" && !pre_handles.empty()) {
-        std::vector<uint8_t> bad;
-        warm_r->paged_kv_cache().copy_block_k_to_host(pre_handles[0], 0, bad);
-        // Flip bytes on a private COW copy on seq 1's view (or force integrity error check).
-        for (size_t j = 0; j < std::min<size_t>(16, bad.size()); ++j) { bad[j] ^= 0x5Au; }
-        PagedKvFaultConfig fc;
-        fc.corrupt_block_id = static_cast<int32_t>(pre_handles[0].id);
-        warm_r->paged_kv_cache().set_fault_config(fc);
+        // Flip an actual byte inside the physical KV slab tensor so checksum verification
+        // catches real memory corruption (not a synthetic fault-flag short-circuit).
+        PagedBlockInfo cinfo{};
+        if (warm_r->paged_kv_cache().inspect_block(pre_handles[0], cinfo) == PagedKvStatus::Ok) {
+            const size_t off = static_cast<size_t>(cinfo.slot_index) * block_size * warm_r->paged_kv_cache().k_row_bytes();
+            ggml_tensor * kt = warm_r->paged_kv_cache().k_layer(0, cinfo.tier);
+            uint8_t byte_val = 0;
+            if (cinfo.tier == KvTier::Host) {
+                byte_val = static_cast<const uint8_t *>(kt->data)[off] ^ 0x5Au;
+                static_cast<uint8_t *>(kt->data)[off] = byte_val;
+            } else {
+                ggml_backend_tensor_get(kt, &byte_val, off, 1);
+                byte_val ^= 0x5Au;
+                ggml_backend_tensor_set(kt, &byte_val, off, 1);
+            }
+        }
         std::string verr;
         if (warm_r->paged_kv_cache().verify_block_integrity(pre_handles[0], &verr) == PagedKvStatus::IntegrityMismatch) {
             row.kv_bytes_exact = false;
-            row.first_div_layer = "integrity_mismatch_detected";
+            row.first_div_layer = "real_byte_corruption_checksum_detected";
             row.max_abs = 999.0;
-            warm_r->paged_kv_cache().set_fault_config({});
             return row;
         }
-        warm_r->paged_kv_cache().set_fault_config({});
     }
 
     if (do_migrate && use_gpu) {

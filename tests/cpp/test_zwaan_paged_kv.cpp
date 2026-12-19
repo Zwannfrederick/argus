@@ -326,6 +326,128 @@ void test_prefix_sharing_cow_and_isolation(ggml_backend_dev_t gpu_dev, ggml_back
     CHECK(kv.check_invariants(&err));
 }
 
+void test_audit_regressions(ggml_backend_dev_t gpu_dev, ggml_backend_t gpu_be, ggml_backend_t cpu_be) {
+    std::string err;
+
+    // F4 & F5: Reserved private domain spoofing rejected; nested private forks succeed (0->1->2).
+    {
+        ZwaanBufferPool pool;
+        PagedKvCache kv;
+        CHECK(kv.allocate(pool, nullptr, nullptr, nullptr, make_cfg(4, 0u, 16u, 8, true), &err) == PagedKvStatus::Ok);
+        int32_t s1 = -1, s2 = -1, s3 = -1;
+        CHECK(kv.create_seq(1, s1, &err) == PagedKvStatus::Ok);
+        CHECK(kv.create_seq(2, s2, &err) == PagedKvStatus::Ok);
+        CHECK(kv.create_seq(3, s3, &err) == PagedKvStatus::Ok);
+        append_tokens(kv, 0, { 1, 2, 3, 4, 5, 6 }, KvTier::Host);
+        int32_t reused = 0;
+        CHECK(kv.fork_seq_prefix(0, s1, 6, reused, &err) == PagedKvStatus::Ok && reused == 6);
+        CHECK(kv.fork_seq_prefix(s1, s2, 6, reused, &err) == PagedKvStatus::Ok && reused == 6);
+        CHECK(kv.fork_seq_prefix(s1, s3, -2, reused, &err) == PagedKvStatus::InvalidArgument);
+
+        const std::string priv_dom = kv.seq_isolation_domain(0);
+        CHECK(priv_dom.rfind("__private_seq_", 0) == 0);
+        CHECK(kv.destroy_seq(0, &err) == PagedKvStatus::Ok);
+        CHECK(kv.destroy_seq(s1, &err) == PagedKvStatus::Ok);
+        CHECK(kv.destroy_seq(s2, &err) == PagedKvStatus::Ok);
+        CHECK(kv.set_seq_isolation_domain(s3, priv_dom, &err) == PagedKvStatus::InvalidArgument);
+        CHECK(kv.set_seq_isolation_domain(s3, "legit_tenant", &err) == PagedKvStatus::Ok);
+        CHECK(kv.attach_cached_prefix(s3, { 1, 2, 3, 4, 5, 6 }, reused, &err) == PagedKvStatus::Ok && reused == 0);
+        CHECK(kv.destroy_seq(s3, &err) == PagedKvStatus::Ok);
+        kv.reclaim_unused_blocks(KvTier::Host);
+        CHECK(kv.stats().host_blocks_used == 0);
+        CHECK(kv.check_invariants(&err));
+    }
+
+    // F3: rollback_seq_range rejects pinned blocks and is atomic across seq_id == -1.
+    {
+        ZwaanBufferPool pool;
+        PagedKvCache kv;
+        CHECK(kv.allocate(pool, nullptr, nullptr, nullptr, make_cfg(4, 0u, 16u, 4, false), &err) == PagedKvStatus::Ok);
+        int32_t s1 = -1;
+        CHECK(kv.create_seq(1, s1, &err) == PagedKvStatus::Ok);
+        append_tokens(kv, 0, { 1, 2, 3, 4 }, KvTier::Host);
+        append_tokens(kv, s1, { 1, 2, 3, 4, 5, 6, 7, 8 }, KvTier::Host);
+        CHECK(kv.rollback_seq_range(-1, 2, 5, &err) == PagedKvStatus::InvalidArgument);
+        CHECK(kv.seq_n_used(0) == 4 && kv.seq_n_used(s1) == 8); // atomic!
+        CHECK(kv.rollback_seq_range(0, 3, 1, &err) == PagedKvStatus::InvalidArgument);
+        const auto h0 = kv.seq_block_handles(0)[0];
+        CHECK(kv.pin_block(h0, &err) == PagedKvStatus::Ok);
+        CHECK(kv.rollback_seq_range(0, 0, -1, &err) == PagedKvStatus::BlockPinned);
+        CHECK(kv.seq_n_used(0) == 4);
+        CHECK(kv.unpin_block(h0, &err) == PagedKvStatus::Ok);
+        CHECK(kv.rollback_seq_range(0, 0, -1, &err) == PagedKvStatus::Ok);
+        CHECK(kv.seq_n_used(0) == 0);
+        CHECK(kv.check_invariants(&err));
+    }
+
+    if (gpu_dev && gpu_be) {
+        // F1, F3 (migrating), and F6 (real byte corruption preserves source slot on migration).
+        ZwaanBufferPool pool;
+        PagedKvCache kv;
+        CHECK(kv.allocate(pool, gpu_dev, gpu_be, cpu_be, make_cfg(4, 4u, 4u, 4, true), &err) == PagedKvStatus::Ok);
+        append_tokens(kv, 0, { 1, 2, 3, 4 }, KvTier::Gpu);
+        write_seq_block_pattern(kv, 0, 0, 77);
+        CHECK(kv.seal_seq_prefix(0, 4, &err) == PagedKvStatus::Ok);
+        const auto h = kv.seq_block_handles(0)[0];
+
+        PagedKvFaultConfig fc;
+        fc.skip_transfer_completion = true;
+        kv.set_fault_config(fc);
+        CHECK(kv.migrate_block(h, KvTier::Host, true, &err) == PagedKvStatus::Ok);
+        // Destroying last owner of sealed migrating block MUST preserve BlockState::Migrating!
+        CHECK(kv.destroy_seq(0, &err) == PagedKvStatus::Ok);
+        PagedBlockInfo bi{};
+        CHECK(kv.inspect_block(h, bi) == PagedKvStatus::Ok);
+        CHECK(bi.state == BlockState::Migrating && bi.migration_active && bi.ref_count == 0);
+        CHECK(kv.check_invariants(&err));
+        kv.set_fault_config({});
+        CHECK(kv.complete_migration(h, &err) == PagedKvStatus::Ok);
+        CHECK(kv.inspect_block(h, bi) == PagedKvStatus::Ok);
+        CHECK(bi.state == BlockState::SharedImmutable && !bi.migration_active && bi.tier == KvTier::Host);
+        CHECK(kv.reclaim_unused_blocks(KvTier::Host) == 1);
+        CHECK(kv.stats().gpu_blocks_used == 0 && kv.stats().host_blocks_used == 0);
+        CHECK(kv.check_invariants(&err));
+
+        // Unsealed migrating block blocks destroy_seq, reset_seq, and rollback_seq_range cleanly.
+        int32_t s0 = -1;
+        CHECK(kv.create_seq(0, s0, &err) == PagedKvStatus::Ok);
+        append_tokens(kv, 0, { 9, 8, 7, 6 }, KvTier::Gpu);
+        write_seq_block_pattern(kv, 0, 0, 88);
+        const auto hu = kv.seq_block_handles(0)[0];
+        fc = {}; fc.skip_transfer_completion = true;
+        kv.set_fault_config(fc);
+        CHECK(kv.migrate_block(hu, KvTier::Host, true, &err) == PagedKvStatus::Ok);
+        CHECK(kv.destroy_seq(0, &err) == PagedKvStatus::TransferIncomplete);
+        CHECK(kv.reset_seq(0, &err) == PagedKvStatus::TransferIncomplete);
+        CHECK(kv.rollback_seq_range(0, 0, -1, &err) == PagedKvStatus::TransferIncomplete);
+        CHECK(kv.seq_n_used(0) == 4);
+        kv.set_fault_config({});
+        CHECK(kv.complete_migration(hu, &err) == PagedKvStatus::Ok);
+        CHECK(kv.destroy_seq(0, &err) == PagedKvStatus::Ok);
+        CHECK(kv.check_invariants(&err));
+
+        // F6: REAL byte flip in slab tensor is detected before commit and preserves source slot.
+        CHECK(kv.create_seq(0, s0, &err) == PagedKvStatus::Ok);
+        append_tokens(kv, 0, { 3, 4, 5, 6 }, KvTier::Gpu);
+        write_seq_block_pattern(kv, 0, 0, 91);
+        CHECK(kv.seal_seq_prefix(0, 4, &err) == PagedKvStatus::Ok);
+        const auto hc = kv.seq_block_handles(0)[0];
+        CHECK(kv.inspect_block(hc, bi) == PagedKvStatus::Ok);
+        const size_t off = static_cast<size_t>(bi.slot_index) * kv.block_size() * kv.k_row_bytes();
+        uint8_t flipped = 0xAAu;
+        ggml_backend_tensor_set(kv.k_layer(0, KvTier::Gpu), &flipped, off, 1);
+        CHECK(kv.verify_block_integrity(hc, &err) == PagedKvStatus::IntegrityMismatch);
+        const uint64_t d2h_before = kv.stats().mig_d2h_count;
+        CHECK(kv.migrate_block(hc, KvTier::Host, false, &err) == PagedKvStatus::IntegrityMismatch);
+        CHECK(kv.inspect_block(hc, bi) == PagedKvStatus::Ok);
+        CHECK(bi.tier == KvTier::Gpu && !bi.migration_active);
+        CHECK(kv.stats().mig_d2h_count == d2h_before);
+        CHECK(kv.destroy_seq(0, &err) == PagedKvStatus::Ok);
+        kv.reclaim_unused_blocks(KvTier::Gpu);
+        CHECK(kv.check_invariants(&err));
+    }
+}
+
 void test_heterogeneous_migration_and_eviction(ggml_backend_dev_t gpu_dev, ggml_backend_t gpu_be, ggml_backend_t cpu_be) {
     if (!gpu_dev || !gpu_be) {
         std::printf("[SKIP] test_heterogeneous_migration_and_eviction (no GPU device)\n");
@@ -538,6 +660,7 @@ int main() {
     test_handle_lifecycle_and_safety(gpu_dev, gpu_be, cpu_be);
     test_prefix_sharing_cow_and_isolation(gpu_dev, gpu_be, cpu_be);
     test_heterogeneous_migration_and_eviction(gpu_dev, gpu_be, cpu_be);
+    test_audit_regressions(gpu_dev, gpu_be, cpu_be);
     test_randomized_lifecycle_and_concurrency();
 
     if (gpu_be) { ggml_backend_free(gpu_be); }

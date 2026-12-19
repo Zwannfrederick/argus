@@ -111,7 +111,13 @@ ExecResult Qwen2Runner::reset() {
     invalidate_cached_graph();
     if (cfg_.paged_kv) {
         for (int32_t s = 0; s < cfg_.n_seq_max; ++s) {
-            if (pkv_.is_seq_active(s)) { pkv_.reset_seq(s); }
+            if (pkv_.is_seq_active(s)) {
+                std::string rerr;
+                const PagedKvStatus rst = pkv_.reset_seq(s, &rerr);
+                if (rst != PagedKvStatus::Ok) {
+                    return {ExecStatus::InternalError, rerr.empty() ? paged_kv_status_name(rst) : rerr};
+                }
+            }
         }
         pkv_.reclaim_unused_blocks(KvTier::Gpu);
         pkv_.reclaim_unused_blocks(KvTier::Host);
@@ -292,14 +298,23 @@ ExecResult Qwen2Runner::kv_migrate_seq(int32_t seq_id, KvTier dst_tier, bool asy
     if (!cfg_.paged_kv) {
         return {ExecStatus::Unsupported, "kv_migrate_seq requires paged_kv=true"};
     }
-    release_last_temp_graph();
-    invalidate_cached_graph();
     std::string err;
     const PagedKvStatus st = pkv_.migrate_seq(seq_id, dst_tier, async_transfer, &err);
-    if (st == PagedKvStatus::Ok) { return {ExecStatus::Ok, {}}; }
-    if (st == PagedKvStatus::OutOfMemory) { return {ExecStatus::OutOfMemory, err}; }
-    if (st == PagedKvStatus::Unsupported) { return {ExecStatus::Unsupported, err}; }
-    return {ExecStatus::InvalidArgument, err};
+    if (st != PagedKvStatus::Ok) {
+        if (st == PagedKvStatus::OutOfMemory) { return {ExecStatus::OutOfMemory, err}; }
+        if (st == PagedKvStatus::Unsupported) { return {ExecStatus::Unsupported, err}; }
+        if (st == PagedKvStatus::TransferIncomplete || st == PagedKvStatus::TransferFailed ||
+            st == PagedKvStatus::IntegrityMismatch) {
+            return {ExecStatus::InternalError, err};
+        }
+        return {ExecStatus::InvalidArgument, err};
+    }
+    release_last_temp_graph();
+    invalidate_cached_graph();
+    n_outputs_ = 0;
+    output_seq_ids_.clear();
+    logits_generation_++;
+    return {ExecStatus::Ok, {}};
 }
 
 void Qwen2Runner::cancel() {
@@ -440,7 +455,8 @@ ExecResult Qwen2Runner::eval_batch(
                         else               { (void)kv_.rollback_seq_range(s, saved_used[static_cast<size_t>(s)], -1); }
                     }
                 }
-            } else if (whole_is_overwrite) {
+            } else if (whole_is_overwrite && offset > 0) {
+                // Earlier ubatches already mutated KV in place, so later failure cannot roll back cleanly.
                 invalidated_.store(true, std::memory_order_release);
                 stats_.context_invalid = true;
             }
