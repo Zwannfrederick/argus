@@ -154,6 +154,44 @@ class _ContextParams(ctypes.Structure):
     ]
 
 
+class _PagedKvParams(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32), ("abi_version", ctypes.c_uint32),
+        ("block_size", ctypes.c_uint32), ("gpu_blocks", ctypes.c_uint32), ("host_blocks", ctypes.c_uint32),
+        ("enable_prefix_cache", ctypes.c_bool), ("use_pinned_host", ctypes.c_bool), ("enable_checksums", ctypes.c_bool), ("_pad", ctypes.c_uint8),
+        ("max_cached_blocks", ctypes.c_uint32), ("_pad2", ctypes.c_uint32),
+        ("model_revision", ctypes.c_char_p), ("adapter_id", ctypes.c_char_p),
+    ]
+
+
+class _PagedKvStats(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32), ("abi_version", ctypes.c_uint32),
+        ("block_size", ctypes.c_uint32), ("gpu_blocks_total", ctypes.c_uint32), ("gpu_blocks_used", ctypes.c_uint32), ("gpu_blocks_pinned", ctypes.c_uint32),
+        ("host_blocks_total", ctypes.c_uint32), ("host_blocks_used", ctypes.c_uint32), ("host_blocks_pinned", ctypes.c_uint32),
+        ("shared_blocks", ctypes.c_uint32), ("cached_unreferenced", ctypes.c_uint32), ("migrating_blocks", ctypes.c_uint32), ("_pad", ctypes.c_uint32),
+        ("gpu_bytes_total", ctypes.c_uint64), ("host_bytes_total", ctypes.c_uint64),
+        ("logical_kv_bytes", ctypes.c_uint64), ("physical_kv_bytes_used", ctypes.c_uint64),
+        ("prefix_hits", ctypes.c_uint64), ("prefix_misses", ctypes.c_uint64),
+        ("cow_copies", ctypes.c_uint64), ("cow_bytes", ctypes.c_uint64),
+        ("mig_h2d_count", ctypes.c_uint64), ("mig_d2h_count", ctypes.c_uint64), ("mig_bytes", ctypes.c_uint64),
+        ("evictions", ctypes.c_uint64), ("reclaims", ctypes.c_uint64),
+    ]
+
+
+@dataclass(frozen=True)
+class PagedKvParams:
+    block_size: int = 16
+    gpu_blocks: int = 0
+    host_blocks: int = 0
+    enable_prefix_cache: bool = True
+    use_pinned_host: bool = True
+    enable_checksums: bool = False
+    max_cached_blocks: int = 0
+    model_revision: Optional[str] = None
+    adapter_id: Optional[str] = None
+
+
 class _BatchView(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -384,6 +422,16 @@ def _bind_api(lib: ctypes.CDLL) -> ctypes.CDLL:
     if hasattr(lib, "zwaan_seq_set_seed"):
         lib.zwaan_seq_set_seed.argtypes = [vp, i32, u32]
         lib.zwaan_seq_set_seed.restype = i32
+    if hasattr(lib, "zwaan_paged_kv_default_params"):
+        lib.zwaan_paged_kv_default_params.restype = _PagedKvParams
+        lib.zwaan_context_create_paged.argtypes = [vp, ctypes.POINTER(_ContextParams), ctypes.POINTER(_PagedKvParams), ctypes.POINTER(vp)]
+        lib.zwaan_context_create_paged.restype = i32
+        lib.zwaan_seq_fork_prefix.argtypes = [vp, i32, i32, i32, ctypes.POINTER(i32)]
+        lib.zwaan_seq_fork_prefix.restype = i32
+        lib.zwaan_kv_get_paged_stats.argtypes = [vp, ctypes.POINTER(_PagedKvStats)]
+        lib.zwaan_kv_get_paged_stats.restype = i32
+        lib.zwaan_kv_migrate_seq.argtypes = [vp, i32, u32]
+        lib.zwaan_kv_migrate_seq.restype = i32
     lib.zwaan_sample_next.argtypes = [vp, i32, ctypes.POINTER(_SamplingParams), ctypes.POINTER(i32), sz, ctypes.POINTER(i32)]
     lib.zwaan_sample_next.restype = i32
     if hasattr(lib, "zwaan_sample_next_ex"):
@@ -632,15 +680,9 @@ class NativeModel:
         return buf.raw[: int(need.value)].decode("utf-8", "replace")
 
     def create_context(
-        self,
-        *,
-        n_ctx: int = 2048,
-        n_ubatch: int = 512,
-        n_seq_max: int = 1,
-        n_threads: Optional[int] = None,
-        kv_type: str = "f16",
-        kv_offload: bool = True,
-        flash_attn: bool = True,
+        self, *, n_ctx: int = 2048, n_ubatch: int = 512, n_seq_max: int = 1,
+        n_threads: Optional[int] = None, kv_type: str = "f16", kv_offload: bool = True,
+        flash_attn: bool = True, paged_kv: Optional[PagedKvParams] = None,
     ) -> "NativeContext":
         kv_code = _KV_DTYPE_MAP.get(kv_type.lower())
         if kv_code is None:
@@ -658,7 +700,24 @@ class NativeModel:
         params.kv_type_k = kv_code
         params.kv_type_v = kv_code
         handle = ctypes.c_void_p()
-        _check(self._lib, self._lib.zwaan_context_create(self._handle, ctypes.byref(params), ctypes.byref(handle)), "zwaan_context_create")
+        if paged_kv is not None:
+            if not hasattr(self._lib, "zwaan_context_create_paged"):
+                raise NativeEngineError("Loaded engine library does not export zwaan_context_create_paged")
+            pk = self._lib.zwaan_paged_kv_default_params()
+            pk.block_size = int(paged_kv.block_size)
+            pk.gpu_blocks = int(paged_kv.gpu_blocks)
+            pk.host_blocks = int(paged_kv.host_blocks)
+            pk.enable_prefix_cache = bool(paged_kv.enable_prefix_cache)
+            pk.use_pinned_host = bool(paged_kv.use_pinned_host)
+            pk.enable_checksums = bool(paged_kv.enable_checksums)
+            pk.max_cached_blocks = int(paged_kv.max_cached_blocks)
+            rev_b = paged_kv.model_revision.encode("utf-8") if paged_kv.model_revision else None
+            ad_b = paged_kv.adapter_id.encode("utf-8") if paged_kv.adapter_id else None
+            pk.model_revision = rev_b
+            pk.adapter_id = ad_b
+            _check(self._lib, self._lib.zwaan_context_create_paged(self._handle, ctypes.byref(params), ctypes.byref(pk), ctypes.byref(handle)), "zwaan_context_create_paged")
+        else:
+            _check(self._lib, self._lib.zwaan_context_create(self._handle, ctypes.byref(params), ctypes.byref(handle)), "zwaan_context_create")
         return NativeContext(self, handle)
 
     def generate_stream(
@@ -768,6 +827,22 @@ class NativeContext:
         if not hasattr(self._lib, "zwaan_seq_set_seed"):
             raise NativeEngineError("Loaded engine library does not export zwaan_seq_set_seed")
         _check(self._lib, self._lib.zwaan_seq_set_seed(self._handle, int(seq_id), int(seed)), "zwaan_seq_set_seed")
+
+    def seq_fork_prefix(self, src_seq_id: int, dst_seq_id: int, prefix_len: int = -1) -> int:
+        out = ctypes.c_int32(0)
+        _check(self._lib, self._lib.zwaan_seq_fork_prefix(self._handle, int(src_seq_id), int(dst_seq_id), int(prefix_len), ctypes.byref(out)), "zwaan_seq_fork_prefix")
+        return int(out.value)
+
+    def kv_migrate_seq(self, seq_id: int, target_tier: Union[int, str]) -> None:
+        tier = {"host": 0, "gpu": 1}.get(target_tier.lower()) if isinstance(target_tier, str) else int(target_tier)
+        if tier not in (0, 1):
+            raise ValueError(f"Invalid target_tier {target_tier!r}; expected 'host'/0 or 'gpu'/1")
+        _check(self._lib, self._lib.zwaan_kv_migrate_seq(self._handle, int(seq_id), tier), "zwaan_kv_migrate_seq")
+
+    def paged_kv_stats(self) -> Dict[str, int]:
+        st = _PagedKvStats(struct_size=ctypes.sizeof(_PagedKvStats), abi_version=ZWAAN_ENGINE_ABI_VERSION)
+        _check(self._lib, self._lib.zwaan_kv_get_paged_stats(self._handle, ctypes.byref(st)), "zwaan_kv_get_paged_stats")
+        return {k: int(getattr(st, k)) for k, _ in _PagedKvStats._fields_ if not k.startswith("_") and k not in ("struct_size", "abi_version")}
 
     def kv_rollback(self, pos_min: int, pos_max: int = -1, *, seq_id: int = 0) -> None:
         _check(self._lib, self._lib.zwaan_kv_rollback(self._handle, int(seq_id), int(pos_min), int(pos_max)), "zwaan_kv_rollback")

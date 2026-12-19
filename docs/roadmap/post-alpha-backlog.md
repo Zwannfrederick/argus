@@ -4,7 +4,8 @@
 
 ## 1. Native Engine Expansion (Z1 Completed in `alpha.3`; Z2+ / G4 Deferred)
 - **Stochastic native sampling (`COMPLETED` in `v0.1.0-alpha.3` / Z1.0):** `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `frequency_penalty`, `presence_penalty`, independent per-sequence PCG32 RNG (`zwaan_seq_set_seed`), EOS/`stop_tokens` (`zwaan_sample_next_ex`), and streaming-safe UTF-8/`stop_sequences` filtering.
-- **Native multi-sequence batched execution (`COMPLETED` in `v0.1.0-alpha.3` / Z1.1):** single-graph `zwaan_eval_batch`, explicit `(seq_id, pos)` KV ownership, transactional rollback, and `zwaan_seq_{create,destroy,reset}`. Continuous batching and heterogeneous paged KV remain deferred to **Z2+**.
+- **Native multi-sequence batched execution (`COMPLETED` in `v0.1.0-alpha.3` / Z1.1):** single-graph `zwaan_eval_batch`, explicit `(seq_id, pos)` KV ownership, transactional rollback, and `zwaan_seq_{create,destroy,reset}`.
+- **Heterogeneous paged KV cache (`IMPLEMENTED & VALIDATED` on `sprint/z2-paged-kv` / Z2, awaiting review/merge):** opt-in block allocator with generation-safe `BlockHandle`, `exec_pins`, exact `PrefixIdentity`, default tenant isolation, full/partial-block COW, `Gpu<->Host` async event migration & pressure demotion, empirical Z2.4 boundary sweep, and additive C ABI v1 / SDK. Continuous batching remains deferred to **Z3**; contiguous `NativeKvCache` remains default.
 - **Multi-architecture native graphs (Z4+ / G4):** Gemma 4 dense/MoE (`26B`, `E4B`), Qwen4 hybrid (`35B-A3B` DeltaNet + QSA + PLE), Llama/Mistral dense families.
 - **Native P3 layer-major streaming & S1/K1 KV tiers:** port verified low-VRAM MoE streaming directly into `libzwaan_native_runtime` without `libllama`.
 - **First-call prefill latency:** reduce single-shot cuBLAS/VMM warmup (`~4–14 ms`) and evaluate optional `token_embd` pre-touch for cold-disk prefill.

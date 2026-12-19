@@ -56,22 +56,30 @@ def main():
     if not runner_args:
         parser.error("supply run.py arguments after --; paths are on the remote runtime")
 
-    remote_report = f"/tmp/zwaan-validation-{uuid4().hex}.json"
+    remote_stem = f"/tmp/zwaan-validation-{uuid4().hex}"
+    remote_report = f"{remote_stem}.json"
+    remote_log = f"{remote_stem}.log"
     runner = Path(__file__).with_name("run.py").read_text()
     matrix_mod = Path(__file__).with_name("z02_matrix.py").read_text()
     with tempfile.TemporaryDirectory(prefix="zwaan-colab-") as temp:
         launcher = Path(temp) / "launcher.py"
         downloaded = Path(temp) / "report.json"
+        downloaded_log = Path(temp) / "remote.log"
         launcher.write_text(
-            "import os, pathlib, subprocess, sys, tempfile\n"
+            "import os, pathlib, subprocess, sys, tempfile, time\n"
+            "t0 = time.monotonic()\n"
             "with tempfile.TemporaryDirectory(prefix='zwaan-validation-') as directory:\n"
             "    runner = pathlib.Path(directory) / 'run.py'\n"
             f"    runner.write_text({runner!r})\n"
             "    matrix = pathlib.Path(directory) / 'z02_matrix.py'\n"
             f"    matrix.write_text({matrix_mod!r})\n"
             f"    args = {[*runner_args, '--out', remote_report]!r}\n"
-            "    subprocess.run([sys.executable, str(runner), *args], check=False,\n"
-            "                   env=dict(os.environ, COLAB_RELEASE_TAG='cli'))\n"
+            f"    with open({remote_log!r}, 'w', encoding='utf-8', buffering=1) as lf:\n"
+            "        lf.write(f'[start] args={args!r}\\n')\n"
+            "        lf.flush()\n"
+            "        proc = subprocess.run([sys.executable, '-u', str(runner), *args], stdout=lf, stderr=subprocess.STDOUT,\n"
+            "                              check=False, env=dict(os.environ, COLAB_RELEASE_TAG='cli', PYTHONUNBUFFERED='1'))\n"
+            "        lf.write(f'[end] rc={proc.returncode} elapsed_s={time.monotonic()-t0:.2f}\\n')\n"
         )
         try:
             invoke(args.transport_timeout, "exec", "--timeout", str(args.transport_timeout), "-s", args.session, "-f", str(launcher))
@@ -82,9 +90,16 @@ def main():
                 raise ValueError("inconsistent remote report schema or outcome")
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
             outcome = "INFRASTRUCTURE_ERROR"
+            detail = {"outcome": outcome, "detail": str(exc)}
+            try:
+                invoke(20, "download", "-s", args.session, remote_log, str(downloaded_log))
+                tail = downloaded_log.read_text(encoding="utf-8", errors="replace")[-4096:]
+                detail["partial_log_tail"] = tail
+            except Exception:
+                pass
             report = {
                 "schema_version": 1, "outcome": outcome, "exit_code": EXIT_CODES[outcome],
-                "tests": {"colab_transport": {"outcome": outcome, "detail": str(exc)}},
+                "tests": {"colab_transport": detail},
             }
 
     report["transport"] = "colab_cli"

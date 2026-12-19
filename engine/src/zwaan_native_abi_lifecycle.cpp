@@ -453,63 +453,124 @@ ZWAAN_API zwaan_status_t zwaan_model_get_info(
     }
 }
 
+ZWAAN_API zwaan_paged_kv_params_t zwaan_paged_kv_default_params(void) {
+    zwaan_paged_kv_params_t p{};
+    p.struct_size         = sizeof(zwaan_paged_kv_params_t);
+    p.abi_version         = ZWAAN_ENGINE_ABI_VERSION;
+    p.block_size          = 16;
+    p.gpu_blocks          = 0;
+    p.host_blocks         = 0;
+    p.enable_prefix_cache = true;
+    p.use_pinned_host     = true;
+    p.enable_checksums    = false;
+    p.max_cached_blocks   = 0;
+    p.model_revision      = nullptr;
+    p.adapter_id          = nullptr;
+    return p;
+}
+
+static zwaan_status_t create_context_impl(
+        zwaan_model_t *                 model,
+        const zwaan_context_params_t *  params,
+        const zwaan_paged_kv_params_t * paged_params,
+        zwaan_context_t **              out_ctx) {
+    if (!model || !model->weights) { set_last_error("null model handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+    if (!out_ctx) { set_last_error("out_ctx is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
+    *out_ctx = nullptr;
+    if (!validate_pod_in(params, "zwaan_context_params_t")) { return ZWAAN_STATUS_ABI_MISMATCH; }
+    if (paged_params && !validate_pod_in(paged_params, "zwaan_paged_kv_params_t")) {
+        return ZWAAN_STATUS_ABI_MISMATCH;
+    }
+    const zwaan_context_params_t eff = params ? *params : zwaan_context_default_params();
+
+    if (eff.prefill_mode == ZWAAN_PREFILL_MODE_LAYER_MAJOR_P3) {
+        set_last_error("P3 layer-major MoE prefill is unsupported in G3 dense native runtime");
+        return ZWAAN_STATUS_UNSUPPORTED;
+    }
+    if (eff.adaptive_mtp) {
+        set_last_error("adaptive_mtp is unsupported in G3 native runtime");
+        return ZWAAN_STATUS_UNSUPPORTED;
+    }
+
+    ggml_type tk = GGML_TYPE_F16, tv = GGML_TYPE_F16;
+    std::string kverr;
+    if (!map_kv_dtype(eff.kv_type_k, tk, kverr) || !map_kv_dtype(eff.kv_type_v, tv, kverr)) {
+        set_last_error(kverr);
+        return ZWAAN_STATUS_UNSUPPORTED;
+    }
+
+    Qwen2ContextConfig cfg{};
+    cfg.n_ctx           = eff.n_ctx > 0 ? static_cast<int32_t>(eff.n_ctx) : 2048;
+    cfg.n_ubatch        = eff.n_ubatch > 0 ? static_cast<int32_t>(eff.n_ubatch) : 512;
+    cfg.n_seq_max       = eff.n_seq_max > 0 ? static_cast<int32_t>(eff.n_seq_max) : 1;
+    cfg.n_threads       = eff.n_threads > 0 ? eff.n_threads : 4;
+    cfg.n_threads_batch = eff.n_threads_batch > 0 ? eff.n_threads_batch : cfg.n_threads;
+    cfg.kv_type_k       = tk;
+    cfg.kv_type_v       = tv;
+    cfg.kv_offload      = eff.kv_offload;
+    cfg.attn_dispatch   = eff.flash_attn ? AttentionDispatch::FlashAttn : AttentionDispatch::Standard;
+
+    if (paged_params) {
+        cfg.paged_kv                = true;
+        cfg.paged_block_size        = paged_params->block_size > 0 ? paged_params->block_size : 16u;
+        cfg.paged_gpu_blocks        = paged_params->gpu_blocks;
+        cfg.paged_host_blocks       = paged_params->host_blocks;
+        cfg.paged_prefix_cache      = paged_params->enable_prefix_cache;
+        cfg.paged_pinned_host       = paged_params->use_pinned_host;
+        cfg.paged_checksums         = paged_params->enable_checksums;
+        cfg.paged_max_cached_blocks = paged_params->max_cached_blocks;
+        if (paged_params->model_revision) { cfg.model_revision = paged_params->model_revision; }
+        if (paged_params->adapter_id)     { cfg.adapter_id = paged_params->adapter_id; }
+    }
+
+    std::unique_ptr<Qwen2Runner> runner;
+    auto r = Qwen2Runner::create(*model->weights, cfg, runner);
+    if (!r.ok()) {
+        set_last_error(r.error);
+        return map_exec_status(r.status);
+    }
+
+    auto ctx = std::make_unique<zwaan_context>();
+    ctx->model         = model;
+    ctx->runner        = std::move(runner);
+    ctx->enable_timing = model->engine ? model->engine->enable_timing : false;
+    *out_ctx = ctx.release();
+    return ZWAAN_STATUS_OK;
+}
+
 ZWAAN_API zwaan_status_t zwaan_context_create(
         zwaan_model_t *                model,
         const zwaan_context_params_t * params,
         zwaan_context_t **             out_ctx) {
     clear_last_error_impl();
     try {
-        if (!model || !model->weights) { set_last_error("null model handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
-        if (!out_ctx) { set_last_error("out_ctx is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
-        *out_ctx = nullptr;
-        if (!validate_pod_in(params, "zwaan_context_params_t")) { return ZWAAN_STATUS_ABI_MISMATCH; }
-        const zwaan_context_params_t eff = params ? *params : zwaan_context_default_params();
-
-        if (eff.prefill_mode == ZWAAN_PREFILL_MODE_LAYER_MAJOR_P3) {
-            set_last_error("P3 layer-major MoE prefill is unsupported in G3 dense native runtime");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-        if (eff.adaptive_mtp) {
-            set_last_error("adaptive_mtp is unsupported in G3 native runtime");
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-
-        ggml_type tk = GGML_TYPE_F16, tv = GGML_TYPE_F16;
-        std::string kverr;
-        if (!map_kv_dtype(eff.kv_type_k, tk, kverr) || !map_kv_dtype(eff.kv_type_v, tv, kverr)) {
-            set_last_error(kverr);
-            return ZWAAN_STATUS_UNSUPPORTED;
-        }
-
-        Qwen2ContextConfig cfg{};
-        cfg.n_ctx           = eff.n_ctx > 0 ? static_cast<int32_t>(eff.n_ctx) : 2048;
-        cfg.n_ubatch        = eff.n_ubatch > 0 ? static_cast<int32_t>(eff.n_ubatch) : 512;
-        cfg.n_seq_max       = eff.n_seq_max > 0 ? static_cast<int32_t>(eff.n_seq_max) : 1;
-        cfg.n_threads       = eff.n_threads > 0 ? eff.n_threads : 4;
-        cfg.n_threads_batch = eff.n_threads_batch > 0 ? eff.n_threads_batch : cfg.n_threads;
-        cfg.kv_type_k       = tk;
-        cfg.kv_type_v       = tv;
-        cfg.kv_offload      = eff.kv_offload;
-        cfg.attn_dispatch   = eff.flash_attn ? AttentionDispatch::FlashAttn : AttentionDispatch::Standard;
-
-        std::unique_ptr<Qwen2Runner> runner;
-        auto r = Qwen2Runner::create(*model->weights, cfg, runner);
-        if (!r.ok()) {
-            set_last_error(r.error);
-            return map_exec_status(r.status);
-        }
-
-        auto ctx = std::make_unique<zwaan_context>();
-        ctx->model         = model;
-        ctx->runner        = std::move(runner);
-        ctx->enable_timing = model->engine ? model->engine->enable_timing : false;
-        *out_ctx = ctx.release();
-        return ZWAAN_STATUS_OK;
+        return create_context_impl(model, params, nullptr, out_ctx);
     } catch (const std::exception & e) {
         set_last_error(e.what());
         return ZWAAN_STATUS_INTERNAL_ERROR;
     } catch (...) {
         set_last_error("unknown exception in zwaan_context_create");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_context_create_paged(
+        zwaan_model_t *                 model,
+        const zwaan_context_params_t *  params,
+        const zwaan_paged_kv_params_t * paged_params,
+        zwaan_context_t **              out_ctx) {
+    clear_last_error_impl();
+    try {
+        const zwaan_paged_kv_params_t eff = paged_params ? *paged_params : zwaan_paged_kv_default_params();
+        if (paged_params && !validate_pod_in(paged_params, "zwaan_paged_kv_params_t")) {
+            return ZWAAN_STATUS_ABI_MISMATCH;
+        }
+        return create_context_impl(model, params, &eff, out_ctx);
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_context_create_paged");
         return ZWAAN_STATUS_INTERNAL_ERROR;
     }
 }

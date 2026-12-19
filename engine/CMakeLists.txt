@@ -44,7 +44,9 @@ add_library(zwaan_native_runtime_objs OBJECT
     src/zwaan_weight_loader.cpp
     src/zwaan_kv_cache.cpp
     src/zwaan_paged_kv_alloc.cpp
+    src/zwaan_paged_kv_seq.cpp
     src/zwaan_paged_kv_share.cpp
+    src/zwaan_paged_kv_migrate.cpp
     src/zwaan_qwen2_graph.cpp
     src/zwaan_qwen2_runner.cpp
     src/zwaan_qwen2_lifecycle_seq.cpp

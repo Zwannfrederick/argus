@@ -22,9 +22,9 @@ ZWAAN_API zwaan_status_t zwaan_kv_rollback(
     try {
         if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
         if (seq_id == -1) {
-            const int32_t n_seq_max = ctx->runner->kv_cache().n_seq_max();
+            const int32_t n_seq_max = ctx->runner->config().n_seq_max;
             for (int32_t s = 0; s < n_seq_max; ++s) {
-                if (!ctx->runner->kv_cache().is_seq_active(s)) { continue; }
+                if (!ctx->runner->is_seq_active(s)) { continue; }
                 auto r = ctx->runner->kv_rollback_seq(s, pos_min, pos_max);
                 if (!r.ok()) {
                     set_last_error(r.error);
@@ -53,7 +53,7 @@ ZWAAN_API zwaan_status_t zwaan_kv_seq_pos_max(
     try {
         if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
         if (!out_pos) { set_last_error("out_pos is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
-        if (!ctx->runner->kv_cache().is_seq_active(seq_id)) {
+        if (!ctx->runner->is_seq_active(seq_id)) {
             set_last_error("invalid or inactive seq_id");
             return ZWAAN_STATUS_INVALID_ARGUMENT;
         }
@@ -380,7 +380,7 @@ ZWAAN_API zwaan_status_t zwaan_context_get_telemetry(
         out_telemetry->last_logits_view_us = s.last_logits_d2h_us;
         out_telemetry->last_cancel_us      = s.last_cancel_us;
         out_telemetry->kv_mirror_cells     = 0;
-        out_telemetry->kv_total_cells      = static_cast<uint64_t>(ctx->runner->kv_cache().n_ctx());
+        out_telemetry->kv_total_cells      = static_cast<uint64_t>(ctx->runner->config().n_ctx);
         out_telemetry->p3_ready            = false;
         out_telemetry->context_invalid     = s.context_invalid;
         if (ctx->model && ctx->model->weights && ctx->model->weights->gpu_device()) {
@@ -395,6 +395,104 @@ ZWAAN_API zwaan_status_t zwaan_context_get_telemetry(
         return ZWAAN_STATUS_INTERNAL_ERROR;
     } catch (...) {
         set_last_error("unknown exception in zwaan_context_get_telemetry");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_seq_fork_prefix(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    src_seq_id,
+        zwaan_seq_id_t    dst_seq_id,
+        int32_t           prefix_len,
+        int32_t *         out_reused_tokens) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        if (!out_reused_tokens) { set_last_error("out_reused_tokens is null"); return ZWAAN_STATUS_INVALID_ARGUMENT; }
+        int32_t reused = 0;
+        auto r = ctx->runner->seq_fork_prefix(src_seq_id, dst_seq_id, prefix_len, reused);
+        if (!r.ok()) {
+            set_last_error(r.error);
+            return map_exec_status(r.status);
+        }
+        *out_reused_tokens = reused;
+        return ZWAAN_STATUS_OK;
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_seq_fork_prefix");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_kv_get_paged_stats(
+        const zwaan_context_t *  ctx,
+        zwaan_paged_kv_stats_t * out_stats) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        if (!validate_pod_out(out_stats, "zwaan_paged_kv_stats_t")) { return ZWAAN_STATUS_ABI_MISMATCH; }
+        if (!ctx->runner->uses_paged_kv()) {
+            set_last_error("context was not created with paged KV enabled");
+            return ZWAAN_STATUS_UNSUPPORTED;
+        }
+        const auto s = ctx->runner->paged_kv_cache().stats();
+        std::memset(out_stats, 0, sizeof(*out_stats));
+        out_stats->struct_size            = sizeof(zwaan_paged_kv_stats_t);
+        out_stats->abi_version            = ZWAAN_ENGINE_ABI_VERSION;
+        out_stats->block_size             = s.block_size;
+        out_stats->gpu_blocks_total       = s.gpu_blocks_total;
+        out_stats->gpu_blocks_used        = s.gpu_blocks_used;
+        out_stats->gpu_blocks_pinned      = s.gpu_blocks_pinned;
+        out_stats->host_blocks_total      = s.host_blocks_total;
+        out_stats->host_blocks_used       = s.host_blocks_used;
+        out_stats->host_blocks_pinned     = s.host_blocks_pinned;
+        out_stats->shared_blocks          = s.shared_blocks;
+        out_stats->cached_unreferenced    = s.cached_unreferenced;
+        out_stats->migrating_blocks       = s.migrating_blocks;
+        out_stats->gpu_bytes_total        = s.gpu_bytes_total;
+        out_stats->host_bytes_total       = s.host_bytes_total;
+        out_stats->logical_kv_bytes       = s.logical_kv_bytes;
+        out_stats->physical_kv_bytes_used = s.physical_kv_bytes_used;
+        out_stats->prefix_hits            = s.prefix_hits;
+        out_stats->prefix_misses          = s.prefix_misses;
+        out_stats->cow_copies             = s.cow_copies;
+        out_stats->cow_bytes              = s.cow_bytes;
+        out_stats->mig_h2d_count          = s.mig_h2d_count;
+        out_stats->mig_d2h_count          = s.mig_d2h_count;
+        out_stats->mig_bytes              = s.mig_bytes;
+        out_stats->evictions              = s.evictions;
+        out_stats->reclaims               = s.reclaims;
+        return ZWAAN_STATUS_OK;
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_kv_get_paged_stats");
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    }
+}
+
+ZWAAN_API zwaan_status_t zwaan_kv_migrate_seq(
+        zwaan_context_t * ctx,
+        zwaan_seq_id_t    seq_id,
+        uint32_t          target_tier) {
+    clear_last_error_impl();
+    try {
+        if (!ctx || !ctx->runner) { set_last_error("null context handle"); return ZWAAN_STATUS_INVALID_HANDLE; }
+        if (target_tier > 1u) {
+            set_last_error("invalid target_tier (expected 0=host or 1=gpu)");
+            return ZWAAN_STATUS_INVALID_ARGUMENT;
+        }
+        auto r = ctx->runner->kv_migrate_seq(seq_id, target_tier == 1u ? KvTier::Gpu : KvTier::Host, false);
+        if (!r.ok()) { set_last_error(r.error); }
+        return map_exec_status(r.status);
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        return ZWAAN_STATUS_INTERNAL_ERROR;
+    } catch (...) {
+        set_last_error("unknown exception in zwaan_kv_migrate_seq");
         return ZWAAN_STATUS_INTERNAL_ERROR;
     }
 }

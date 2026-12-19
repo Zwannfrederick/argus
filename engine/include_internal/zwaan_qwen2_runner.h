@@ -12,6 +12,7 @@
 
 #include "zwaan_buffer_pool.h"
 #include "zwaan_kv_cache.h"
+#include "zwaan_paged_kv.h"
 #include "zwaan_sampling.h"
 #include "zwaan_weight_loader.h"
 #include "ggml.h"
@@ -95,6 +96,18 @@ struct Qwen2ContextConfig {
     bool              kv_offload        = true;
     AttentionDispatch attn_dispatch     = AttentionDispatch::Auto;
     uint64_t          pool_budget_bytes = 0; // 0 = unlimited (governed by live VRAM admission)
+    // Opt-in Z2 heterogeneous paged KV cache (contiguous NativeKvCache remains default oracle).
+    bool              paged_kv           = false;
+    uint32_t          paged_block_size   = 16;
+    uint32_t          paged_gpu_blocks   = 0; // 0 = auto from n_ctx when GPU active
+    uint32_t          paged_host_blocks  = 0; // 0 = auto from n_ctx (host tier)
+    bool              paged_prefix_cache = true;
+    bool              paged_pinned_host  = true;
+    bool              paged_checksums    = false;
+    uint32_t          paged_max_cached_blocks = 0;
+    std::string       model_sha256;
+    std::string       model_revision;
+    std::string       adapter_id;
 };
 
 enum class ExecStatus : int32_t {
@@ -261,20 +274,36 @@ public:
     ExecResult reset();
     ExecResult kv_rollback(int32_t pos_min, int32_t pos_max);
     ExecResult kv_rollback_seq(int32_t seq_id, int32_t pos_min, int32_t pos_max);
-    int32_t    kv_pos_max(int32_t seq_id = 0) const { return kv_.seq_pos_max(seq_id); }
-    int32_t    kv_n_used() const { return kv_.n_used(); }
+    int32_t    kv_pos_max(int32_t seq_id = 0) const {
+        return cfg_.paged_kv ? pkv_.seq_pos_max(seq_id) : kv_.seq_pos_max(seq_id);
+    }
+    int32_t    kv_n_used() const;
+    bool       is_seq_active(int32_t seq_id) const {
+        return cfg_.paged_kv ? pkv_.is_seq_active(seq_id) : kv_.is_seq_active(seq_id);
+    }
+    int32_t    seq_n_used(int32_t seq_id) const {
+        return cfg_.paged_kv ? pkv_.seq_n_used(seq_id) : kv_.seq_n_used(seq_id);
+    }
 
     ExecResult seq_create(int32_t requested_seq_id, int32_t & out_seq_id);
     ExecResult seq_destroy(int32_t seq_id);
     ExecResult seq_reset(int32_t seq_id);
     ExecResult seq_set_seed(int32_t seq_id, uint32_t seed);
+    ExecResult seq_fork_prefix(int32_t src_seq_id, int32_t dst_seq_id, int32_t prefix_len, int32_t & out_reused_tokens);
+    ExecResult seq_set_isolation_domain(int32_t seq_id, const std::string & domain);
+    ExecResult seq_seal_prefix(int32_t seq_id, int32_t prefix_len);
+    ExecResult seq_attach_prefix(int32_t seq_id, const std::vector<int32_t> & tokens, int32_t & out_reused_tokens);
+    ExecResult kv_migrate_seq(int32_t seq_id, KvTier dst_tier, bool async_transfer = false);
 
     void cancel();
     void reset_cancel();
     void set_abort_callback(NativeAbortCallbackFn cb, void * user_data);
     void set_node_observer(NodeObserverFn observer, NodeFilterFn filter = {});
 
+    bool                       uses_paged_kv() const { return cfg_.paged_kv; }
     const NativeKvCache &      kv_cache() const { return kv_; }
+    const PagedKvCache &       paged_kv_cache() const { return pkv_; }
+    PagedKvCache &             paged_kv_cache() { return pkv_; }
     const ZwaanBufferPool &    buffer_pool() const { return pool_; }
     const Qwen2ContextConfig & config() const { return cfg_; }
     RunnerStats                stats() const;
@@ -322,6 +351,20 @@ private:
         const std::vector<int32_t> & out_ids);
     void set_cpu_threads(int32_t n_threads);
     bool check_aborted() const;
+    KvTier active_exec_tier() const { return cfg_.paged_kv ? pkv_.default_exec_tier() : (kv_.on_gpu() ? KvTier::Gpu : KvTier::Host); }
+    ggml_tensor * kv_k_rot() const { return cfg_.paged_kv ? pkv_.k_rot() : kv_.k_rot(); }
+    ggml_tensor * kv_v_rot() const { return cfg_.paged_kv ? pkv_.v_rot() : kv_.v_rot(); }
+    ggml_tensor * kv_k_layer(int32_t il) const { return cfg_.paged_kv ? pkv_.k_layer(il, pkv_.default_exec_tier()) : kv_.k_layer(il); }
+    ggml_tensor * kv_v_layer(int32_t il) const { return cfg_.paged_kv ? pkv_.v_layer(il, pkv_.default_exec_tier()) : kv_.v_layer(il); }
+    ggml_tensor * kv_build_k_read_view(ggml_context * ctx, int32_t il, int32_t n_kv) const {
+        return cfg_.paged_kv ? pkv_.build_k_read_view(ctx, il, pkv_.default_exec_tier(), n_kv) : kv_.build_k_read_view(ctx, il, n_kv);
+    }
+    ggml_tensor * kv_build_v_read_view(ggml_context * ctx, int32_t il, int32_t n_kv) const {
+        return cfg_.paged_kv ? pkv_.build_v_read_view(ctx, il, pkv_.default_exec_tier(), n_kv) : kv_.build_v_read_view(ctx, il, n_kv);
+    }
+    int32_t kv_tier_row_capacity() const {
+        return cfg_.paged_kv ? pkv_.tier_slot_capacity(pkv_.default_exec_tier()) : kv_.kv_size_padded();
+    }
 
     static bool ggml_abort_trampoline(void * data);
     static bool ggml_eval_observe_trampoline(ggml_tensor * t, bool ask, void * user_data);
@@ -341,6 +384,7 @@ private:
 
     ZwaanBufferPool           pool_;
     NativeKvCache             kv_;
+    PagedKvCache              pkv_;
     mutable std::vector<SequenceSamplerState> samplers_;
     std::vector<int32_t>      output_seq_ids_;
     std::vector<uint8_t>      graph_meta_buf_;
