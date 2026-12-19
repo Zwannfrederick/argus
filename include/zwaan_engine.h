@@ -77,7 +77,7 @@ extern "C" {
 /* Binary C ABI contract version (independent of product release versions). */
 #define ZWAAN_ENGINE_ABI_VERSION 1u
 /* Product release version string (distinct from ZWAAN_ENGINE_ABI_VERSION). */
-#define ZWAAN_PRODUCT_VERSION "0.1.0-alpha.3"
+#define ZWAAN_PRODUCT_VERSION "0.1.0-alpha.4"
 
 /* Opaque handles */
 typedef struct zwaan_engine  zwaan_engine_t;
@@ -536,6 +536,8 @@ ZWAAN_API zwaan_status_t zwaan_context_create_paged(
     const zwaan_paged_kv_params_t * paged_params,
     zwaan_context_t **              out_ctx);
 
+/* Explicit sequence-to-sequence prefix fork (prefix_len == -1 forks full src length).
+ * Does not enable automatic cross-request prefix caching. */
 ZWAAN_API zwaan_status_t zwaan_seq_fork_prefix(
     zwaan_context_t * ctx,
     zwaan_seq_id_t    src_seq_id,
@@ -547,7 +549,8 @@ ZWAAN_API zwaan_status_t zwaan_kv_get_paged_stats(
     const zwaan_context_t *  ctx,
     zwaan_paged_kv_stats_t * out_stats);
 
-/* target_tier: 0 = host, 1 = gpu */
+/* Synchronous sequence tier migration (target_tier: 0 = host, 1 = gpu).
+ * Waits for transfer completion before returning and invalidates borrowed logits. */
 ZWAAN_API zwaan_status_t zwaan_kv_migrate_seq(
     zwaan_context_t * ctx,
     zwaan_seq_id_t    seq_id,

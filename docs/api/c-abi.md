@@ -1,6 +1,6 @@
 # Public C99 ABI Reference (`include/zwaan_engine.h`)
 
-[`include/zwaan_engine.h`](../../include/zwaan_engine.h) is the single stable public native interface for Zwaan Inference (ABI v1, `41` `zwaan_*` symbols; decoupled from product release versions).
+[`include/zwaan_engine.h`](../../include/zwaan_engine.h) is the single stable public native interface for Zwaan Inference (ABI v1, `46` `zwaan_*` symbols; decoupled from product release versions).
 
 ## Core Contracts
 
@@ -11,7 +11,7 @@
    - `zwaan_model_t` -> owns immutable weights and tokenizer metadata
    - `zwaan_context_t` -> owns mutable KV/recurrent/staging execution state
    Destroy contexts before their parent model, and models before their parent engine. Freeing `NULL` is a safe no-op.
-4. **Borrowed Logits Lifetime:** `zwaan_logits_view_t.data` is borrowed from the context and valid **only** until the next mutating call (`zwaan_eval_*`, `zwaan_kv_rollback`, `zwaan_context_reset`, `zwaan_context_free`). Never write to or free `data`.
+4. **Borrowed Logits Lifetime:** `zwaan_logits_view_t.data` is borrowed from the context and valid **only** until the next mutating call (`zwaan_eval_*`, `zwaan_kv_rollback`, `zwaan_kv_migrate_seq`, `zwaan_context_reset`, `zwaan_context_free`). Never write to or free `data`.
 5. **Thread Safety:**
    - `zwaan_engine_t` and immutable `zwaan_model_t` are safe to share across threads.
    - `zwaan_context_t` requires external serialization per context (`Send + !Sync` in Rust), while independent contexts run concurrently.
@@ -46,3 +46,15 @@ int main(void) {
     return 0;
 }
 ```
+
+## Opt-In Paged KV Extensions (`v0.1.0-alpha.4`, Additive ABI v1)
+
+All `41` prior symbols and struct layouts remain unchanged. Five additive symbols enable opt-in paged KV (`paged_kv=false` remains default):
+
+- `zwaan_paged_kv_default_params()` — returns default-initialized `zwaan_paged_kv_params_t`.
+- `zwaan_context_create_paged(model, ctx_params, paged_params, out_ctx)` — validates `struct_size` / `abi_version` before dereferencing `paged_params`.
+- `zwaan_seq_fork_prefix(ctx, src_seq_id, dst_seq_id, prefix_len, out_reused_tokens)` — **explicit** sequence-to-sequence prefix fork (`prefix_len == -1` forks the full source length). Does **not** expose automatic cross-request prefix caching on the public C ABI.
+- `zwaan_kv_get_paged_stats(ctx, out_stats)` — distinguishes `logical_kv_bytes`, live block occupancy (`physical_kv_bytes_used`), and total backing tier reservation (`gpu_bytes_total`, `host_bytes_total`, including rotation buffers).
+- `zwaan_kv_migrate_seq(ctx, seq_id, target_tier)` — **strictly synchronous** migration (`0 = host`, `1 = gpu`); blocks until transfer and checksum verification finish before returning, and invalidates borrowed logits on success.
+
+In Python (`zwaan.NativeContext`), the corresponding wrappers are `create_context(..., paged_kv=PagedKvParams(...))`, `seq_fork_prefix`, `kv_migrate_seq`, and `paged_kv_stats`. Each guards with `hasattr` so loading an older `alpha.3` shared library raises `NativeEngineError` cleanly.
